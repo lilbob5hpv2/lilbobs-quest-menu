@@ -3598,7 +3598,7 @@ Il2Cpp.perform(() => {
         const SOUND_PAGE_SIZE = 18;
         const soundboard = {
             files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
-            request: null, types: [], name: "", path: "",
+            request: null, types: [], name: "", path: "", method: null, lastError: "",
             clip: null, audio: null, recorder: null, recorderOrig: null,
         };
         // ---- folder walking --------------------------------------------------
@@ -3831,15 +3831,79 @@ Il2Cpp.perform(() => {
                 console.log("[soundboard] nothing readable in " + soundboardMusicDir());
             return files.length;
         }
-        // Ask Unity for the clip. A container Unity cannot decode returns an
+        // The web-request classes live in their own assembly: find them by name in
+        // whichever assembly this build keeps them in.
+        function soundboardFindClass(name) {
+            try {
+                const asm = Il2Cpp.domain.assembly("UnityEngine.UnityWebRequestAudioModule");
+                const c = asm ? asm.image.class(name) : null;
+                if (c)
+                    return c;
+            }
+            catch (_) { }
+            for (const asm of Il2Cpp.domain.assemblies) {
+                try {
+                    const c = asm.image.tryClass(name);
+                    if (c)
+                        return c;
+                }
+                catch (_) { }
+            }
+            return null;
+        }
+        // Take the string overload: the class also has (Uri, AudioType), and
+        // handing it a string is what makes the call throw.
+        function soundboardGetAudioClip(uwrm) {
+            if (soundboard.method)
+                return soundboard.method;
+            try {
+                soundboard.method = uwrm.method("GetAudioClip", 2).overload("System.String", "UnityEngine.AudioType");
+            }
+            catch (_) {
+                try {
+                    soundboard.method = uwrm.method("GetAudioClip", 2);
+                }
+                catch (e2) {
+                    console.log("[soundboard] GetAudioClip: " + e2);
+                    soundboard.lastError = "GetAudioClip: " + e2;
+                    soundboard.method = null;
+                }
+            }
+            return soundboard.method;
+        }
+        // The AudioType as the runtime enum member, so the value matches this build.
+        const SOUND_TYPE_NAMES = {
+            1: "ACC", 2: "AIFF", 10: "IT", 12: "MOD", 13: "MPEG", 14: "OGGVORBIS",
+            17: "S3M", 20: "WAV", 21: "XM", 22: "XMA", 23: "VAG", 24: "AUDIOQUEUE",
+        };
+        function soundboardAudioType(m, type) {
+            try {
+                const enumCls = m.parameters[1].type.class;
+                const name = SOUND_TYPE_NAMES[type];
+                if (enumCls && name) {
+                    const f = enumCls.field(name);
+                    if (f)
+                        return f.value;
+                }
+            }
+            catch (_) { }
+            return type;
+        }
+        // Ask Unity for the clip. A container Unity cannot decode comes back as an
         // error, so the next AudioType for that extension is tried instead.
         function soundboardStart() {
+            const uwrm = soundboardFindClass("UnityEngine.Networking.UnityWebRequestMultimedia");
+            const m = uwrm ? soundboardGetAudioClip(uwrm) : null;
+            if (!m) {
+                soundboard.lastError = uwrm ? "no GetAudioClip" : "no UnityWebRequestMultimedia";
+                soundboard.status = "can't load " + soundboard.name;
+                return false;
+            }
             while (soundboard.types.length) {
                 const type = soundboard.types.shift();
                 try {
-                    const asm = Il2Cpp.domain.assembly("UnityEngine.UnityWebRequestAudioModule");
-                    const uwrm = asm.image.class("UnityEngine.Networking.UnityWebRequestMultimedia");
-                    const req = uwrm.method("GetAudioClip", 2).invoke(Il2Cpp.string("file://" + soundboard.path), type);
+                    const url = "file://" + encodeURI(soundboard.path);
+                    const req = m.invoke(Il2Cpp.string(url), soundboardAudioType(m, type));
                     if (!req || req.isNull())
                         continue;
                     req.method("SendWebRequest").invoke();
@@ -3848,7 +3912,8 @@ Il2Cpp.perform(() => {
                     return true;
                 }
                 catch (e) {
-                    console.log("[soundboard] request failed: " + e);
+                    soundboard.lastError = String(e);
+                    console.log("[soundboard] request failed (" + type + "): " + e);
                 }
             }
             soundboard.status = "can't load " + soundboard.name;
@@ -3856,6 +3921,7 @@ Il2Cpp.perform(() => {
         }
         function soundboardPlay(file) {
             soundboardStop();
+            soundboard.lastError = "";
             if (!file) {
                 sendNotification("No file", false, 3);
                 return;
@@ -3865,7 +3931,7 @@ Il2Cpp.perform(() => {
             const ext = file.path.slice(file.path.lastIndexOf(".") + 1).toLowerCase();
             soundboard.types = (SOUND_TYPES[ext] ?? [13, 20, 14]).slice();
             if (!soundboardStart())
-                sendNotification("Can't load " + file.name, false, 6);
+                sendNotification("Can't load " + file.name + (soundboard.lastError ? " - " + soundboard.lastError : ""), false, 10);
         }
         // The request finishes on Unity's side, so this runs every frame until
         // it is done rather than blocking.
@@ -3889,16 +3955,19 @@ Il2Cpp.perform(() => {
                 return;
             soundboard.request = null;
             if (error || !soundboardGetClip(req)) {
+                if (error)
+                    soundboard.lastError = error;
                 if (soundboardStart())
                     return;
-                sendNotification("Can't decode " + soundboard.name, false, 6);
+                sendNotification("Can't decode " + soundboard.name + (soundboard.lastError ? " - " + soundboard.lastError : ""), false, 10);
                 return;
             }
         }
         function soundboardGetClip(req) {
             try {
-                const asm = Il2Cpp.domain.assembly("UnityEngine.UnityWebRequestAudioModule");
-                const dh = asm.image.class("UnityEngine.Networking.DownloadHandlerAudioClip");
+                const dh = soundboardFindClass("UnityEngine.Networking.DownloadHandlerAudioClip");
+                if (!dh)
+                    return false;
                 const handler = req.method("get_downloadHandler").invoke();
                 let clip = null;
                 try {
@@ -4046,7 +4115,7 @@ Il2Cpp.perform(() => {
                 toolTip: "Says how many files were found and what the walk last failed on.",
                 method: () => {
                     const first = soundboard.files[0];
-                    sendNotification(soundboard.status + (first ? " - " + first.path : "") + (soundboard.error ? " - " + soundboard.error : ""), false, 10);
+                    sendNotification(soundboard.status + (first ? " - " + first.path : "") + (soundboard.error ? " - " + soundboard.error : "") + (soundboard.lastError ? " - " + soundboard.lastError : ""), false, 10);
                 },
             }),
             new ButtonInfo({
