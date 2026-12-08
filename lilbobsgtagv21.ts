@@ -1,28 +1,25 @@
-// lilbobsgtag - Combined v20
+// lilbobsgtag - Combined v21
 // Merged: ii's Quest Menu features + lilbobs improvements
 // TypeScript source for Frida / Il2Cpp
 //
-// Version counts up by one with every build that ships. Current: 20.
+// Version counts up by one with every build that ships. Current: 21.
 // The file name carries it too: lilbobsgtagv<version>.ts, so this build
-// ships as lilbobsgtagv20.ts and the next as lilbobsgtagv21.ts.
+// ships as lilbobsgtagv21.ts and the next as lilbobsgtagv22.ts.
 //
 // Fixes in this build:
+//   - Labels sit on their buttons again. The previous build positioned them
+//     with set_localPosition in canvas units, but the canvas hangs under a
+//     menu scaled [0.1, 0.3, 0.3825], so every label offset shrank by that
+//     factor and the page of text collapsed into a cluster at the panel
+//     centre, turned wrong side up. Placement is back on the world setters,
+//     the exact mechanism and coordinates the button cubes themselves use,
+//     so each label lands on its cube at x 0.11 - half a millimetre proud
+//     of the button face, i.e. just above the button itself.
 //   - Menu labels draw again. The old code built uGUI Text with a font from
 //     Resources.GetBuiltinResource("Arial.ttf"), which is null on a retail
 //     Gorilla Tag build: no glyph meshes, no exception, so the menu rendered
 //     as bare cubes with no text. Labels now go through TextMeshPro using the
 //     game's own font asset, with uGUI Text as a fallback.
-//   - Labels sit flush on the panel. They keep the original x 0.11 plane and
-//     get a material with the depth test disabled, instead of being pushed
-//     forward off the menu where perspective skews them.
-//   - Labels are centred on their own rect. The RectTransform a Graphic gets
-//     on a primitive has no centred pivot, so sizeDelta used to grow the rect
-//     away from the button centre and the glyphs centred inside it, landing
-//     every label half a rect up and sideways off its button. Anchors, pivot
-//     and local position are now pinned to the centre, and the rect is sized
-//     just inside the button face so long names no longer overhang it.
-//   - Label rotation and position are local, so the text travels, turns and
-//     scales with the panel instead of sitting at fixed world coordinates.
 //   - Tag All / Tag Gun now use the real VRRig list and the static
 //     GorillaGameModes.GameMode.ReportTag(NetPlayer) path, with the
 //     GameMode(Clone) RPC_ReportTag fallback.
@@ -36,7 +33,7 @@ declare const Il2Cpp: any;
 declare const console: any;
 declare const Java: any;
 
-const version = "20";
+const version = "21";
 let boardMaterial: any = null;
 let buttonClickDelay = 0.0;
 let menu: any = null;
@@ -386,9 +383,9 @@ Il2Cpp.perform(() => {
     }
 
     // ── Menu geometry ───────────────────────────────────────────────────────
-    // Labels belong on the same plane as the button cubes they name: the cube
-    // centre is at x 0.105 and the label plane at 0.11, exactly as the original
-    // menu had it.
+    // Labels belong just above the button cubes they name: the cube centre is
+    // at x 0.105 and its front face reaches ~0.1095, so the label plane at
+    // 0.11 floats half a millimetre off the face the player touches.
     //
     // Offsetting the label further forward to dodge the cube is the wrong fix.
     // That offset points at the viewer, so perspective makes the text render
@@ -792,33 +789,44 @@ Il2Cpp.perform(() => {
             return carrier;
         };
 
-        // A Graphic added to a CreatePrimitive object inherits a RectTransform
-        // whose anchors and pivot are not centred. sizeDelta then grows the rect
-        // away from the button centre and TMP centres its glyphs inside that
-        // rect, so every label lands half a rect up and sideways off its button.
-        // With the pivot centred, localPosition is the middle of the label.
+        // Placement uses the world setters, exactly like the button cubes:
+        // createObject places its objects with set_position/set_rotation in
+        // world space while the menu still sits at the origin, and only the
+        // menu's large non-uniform localScale [0.1, 0.3, 0.3825] turns those
+        // coordinates into panel layout afterwards. A set_localPosition in
+        // canvas units is a pre-scale coordinate, so the offsets meant to
+        // spread labels across the panel land a fraction of the distance and
+        // every label bunched into the middle of the menu. World coordinates
+        // are the same numbers the buttons were given, so each label lands
+        // square on the cube it names.
         const place = (graphic: any) => {
             const rectTransform = getComponent(graphic, RectTransform);
+
+            // Anchors and pivot are pinned to the centre before anything is
+            // sized or positioned. The glyphs are drawn centred inside the
+            // rect, and the rect grows from its pivot: with a corner pivot a
+            // [0.86, 0.072] rect extends half a width right and half a height
+            // up from the transform origin, which is the up-and-right float
+            // off the buttons an earlier build showed. With the pivot centred
+            // the transform position IS the middle of the label.
             const centre = vec2(0.5, 0.5);
             rectTransform.method("set_anchorMin").invoke(centre);
             rectTransform.method("set_anchorMax").invoke(centre);
             rectTransform.method("set_pivot").invoke(centre);
-            rectTransform.method("set_sizeDelta").invoke(sizeVec);
 
-            // localPosition, not position: the label has to travel, turn and
-            // scale with the panel it is printed on rather than hold fixed
-            // world coordinates of its own.
-            rectTransform.method("set_localPosition").invoke(vec3(LABEL_X, labelY, labelZ));
+            rectTransform.method("set_sizeDelta").invoke(sizeVec);
             rectTransform.method("set_localScale").invoke(oneVector);
 
-            const labelRotation = Quaternion.method("Euler").invoke(180.0, 90.0, 90.0);
-            try {
-                rectTransform.method("set_localRotation").invoke(labelRotation);
-            } catch (_) {
-                // Older bindings expose the world setter only; the carrier
-                // starts unrotated, so the two agree at build time.
-                rectTransform.method("set_rotation").invoke(labelRotation);
-            }
+            // World position: same call, same coordinate system as the button
+            // cubes, with LABEL_X lifting the label just off the button face.
+            rectTransform.method("set_position").invoke(vec3(LABEL_X, labelY, labelZ));
+
+            // World rotation, the orientation this menu's labels have always
+            // used; the menu is still unrotated at build time, and recenter
+            // carries children with it afterwards.
+            rectTransform.method("set_rotation").invoke(
+                Quaternion.method("Euler").invoke(180.0, 90.0, 90.0)
+            );
         };
 
         // Preferred path: TextMeshPro. Even with no explicit font it falls back
