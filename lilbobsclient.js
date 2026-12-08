@@ -802,6 +802,10 @@ Il2Cpp.perform(() => {
         }
         // Blocks the report button before its UI opens, on every class this build
         // still carries one on.
+        // A report goes out through MonkeAgent.SendReport(reason, userId,
+        // nickName), which is the call the menu this was ported from blocks.
+        // Blocking that is what actually stops a report; the report button only
+        // opens the panel.
         function safetyAntiReport(on) {
             if (!on) {
                 safetyUnhook("report");
@@ -809,8 +813,15 @@ Il2Cpp.perform(() => {
             }
             let hooked = 0;
             try {
-                const classes = (AssemblyCSharp && AssemblyCSharp.classes) ?? [];
-                for (const k of classes) {
+                if (MonkeAgent && safetyHook("report", MonkeAgent, "SendReport", 3, () => undefined))
+                    hooked++;
+            }
+            catch (e) {
+                console.log("[mods] anti report SendReport: " + e);
+            }
+            // also keep the panel from opening on this client
+            try {
+                for (const k of ((AssemblyCSharp && AssemblyCSharp.classes) ?? [])) {
                     if (!/report/i.test(k.name))
                         continue;
                     if (safetyHook("report", k, "PressedReportButton", 0, () => undefined))
@@ -821,6 +832,77 @@ Il2Cpp.perform(() => {
                 console.log("[mods] anti report scan: " + e);
             }
             return hooked;
+        }
+        // ---- report board watch ---------------------------------------------
+        // Anyone who comes within half a metre of a report board trips the
+        // disconnect, which is the same reaction the board is watched for.
+        const reportWatch = { on: false, points: [], nextScan: 0, radius: 0.5 };
+        function reportWatchScan() {
+            const pts = [];
+            // the scoreboard rows carry the report buttons
+            try {
+                if (GorillaReportButton) {
+                    const lines = Object.method("FindObjectsOfType").inflate(GorillaReportButton).invoke();
+                    for (let i = 0; i < lines.length; i++) {
+                        const p = getTransform(lines.get(i)).method("get_position").invoke();
+                        if (p && !p.isNull())
+                            pts.push([p.field("x").value, p.field("y").value, p.field("z").value]);
+                    }
+                }
+            }
+            catch (e) {
+                console.log("[mods] report watch buttons: " + e);
+            }
+            // and the board object itself, when this build names one
+            try {
+                if (pts.length === 0) {
+                    const sb = Object.method("FindObjectOfType")?.inflate(ScoreboardCls ?? GorillaReportButton)?.invoke();
+                    if (sb && !sb.isNull()) {
+                        const p = getTransform(sb).method("get_position").invoke();
+                        pts.push([p.field("x").value, p.field("y").value, p.field("z").value]);
+                    }
+                }
+            }
+            catch (_) { }
+            reportWatch.points = pts;
+            return pts.length;
+        }
+        function reportWatchTick() {
+            if (!reportWatch.on)
+                return;
+            if (frameCount >= reportWatch.nextScan) {
+                reportWatch.nextScan = frameCount + 300;
+                const n = reportWatchScan();
+                console.log("[mods] report watch: " + n + " board point(s)");
+            }
+            const pts = reportWatch.points;
+            if (!pts.length)
+                return;
+            try {
+                const rigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                for (let i = 0; i < rigs.length; i++) {
+                    const rig = rigs.get(i);
+                    if (playerIsLocal(rig))
+                        continue;
+                    const rp = getTransform(rig).method("get_position").invoke();
+                    if (!rp || rp.isNull())
+                        continue;
+                    const x = rp.field("x").value, y = rp.field("y").value, z = rp.field("z").value;
+                    for (const p of pts) {
+                        const d = Math.hypot(x - p[0], y - p[1], z - p[2]);
+                        if (d > reportWatch.radius)
+                            continue;
+                        reportWatch.on = false;
+                        console.log("[mods] report watch: a player is " + d.toFixed(2) + "m from the board - leaving");
+                        sendNotification("Someone at the report board - left", false, 6);
+                        globalThis.lilbobs.disconnect();
+                        return;
+                    }
+                }
+            }
+            catch (e) {
+                console.log("[mods] report watch: " + e);
+            }
         }
         // Drops kick / ban RPCs before this client acts on them.
         function safetyAntiRpcKick(on) {
@@ -2720,6 +2802,22 @@ Il2Cpp.perform(() => {
                 method: () => { },
             }),
             new ButtonInfo({
+                buttonText: "Board Watch",
+                isTogglable: true,
+                toolTip: "Leaves the lobby the moment another player comes within half a metre of a report board, then switches itself off.",
+                enableMethod: () => {
+                    reportWatch.on = true;
+                    reportWatch.nextScan = 0;
+                    const n = reportWatchScan();
+                    sendNotification(n ? "Watching " + n + " board point(s)" : "No report board found", n ? 4 : 8);
+                },
+                disableMethod: () => {
+                    reportWatch.on = false;
+                    sendNotification("Board watch off", false, 3);
+                },
+                method: () => { },
+            }),
+            new ButtonInfo({
                 buttonText: "Anti Report",
                 isTogglable: true,
                 toolTip: "Hooks the report button so its UI never opens, on every class this build carries one on.",
@@ -4497,6 +4595,8 @@ Il2Cpp.perform(() => {
             // soundboard: the clip request finishes on Unity's side
             soundboardPoll();
             micRoutePoll();
+            // anyone standing on a report board
+            reportWatchTick();
             try {
                 if (GunPointer != null) {
                     if (!(GunPointer.method("get_activeSelf").invoke())) {
