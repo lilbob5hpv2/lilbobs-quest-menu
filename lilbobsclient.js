@@ -49,7 +49,7 @@ const HAND_MEMBERS = [
     ["leftControllerTransform", "rightControllerTransform"],
 ];
 function ref(v) { return { v }; }
-const MOD_TABS = ["Movement", "Fun", "Tag", "Rig", "Visual", "FPS", "OP", "Master", "Safety", "Troll", "ESP", "Computer"].map(title => ({ title, mods: [] }));
+const MOD_TABS = ["Movement", "Fun", "Tag", "Rig", "Visual", "FPS", "OP", "Master", "Safety", "Troll", "ESP", "Sound", "Computer"].map(title => ({ title, mods: [] }));
 // ---- Computer tab state (written by the GT mod block, read by drawMenu) ----
 const CI = {
     roomInput: { v: "" }, // text the user is typing for room join
@@ -3557,28 +3557,440 @@ Il2Cpp.perform(() => {
                 },
             }),
         ];
+        // =========================================================================
+        // SOUND - server-sided soundboard, scanned out of the Downloads folder
+        // =========================================================================
+        // Every container the phone can decode is listed: Unity's AudioType per
+        // extension, and when one fails the next type for that extension is tried,
+        // so an m4a that is really an mp3 still plays. Server-sided means the
+        // clip is handed to the Photon Voice recorder, which the server relays,
+        // so everyone in the room hears it. Off, it plays locally only.
+        const SOUND_FOLDERS = ["/sdcard/Download", "/sdcard/Downloads", "/storage/emulated/0/Download"];
+        // MPEG 13, OGGVORBIS 14, WAV 20, AIFF 2, ACC 1, XM 21, IT 10, MOD 12, S3M 17, VAG 23
+        const SOUND_TYPES = {
+            mp3: [13, 20, 14], ogg: [14, 20, 13], oga: [14, 20, 13], wav: [20, 14, 13],
+            aif: [2, 20, 14], aiff: [2, 20, 14], m4a: [1, 13, 20], aac: [1, 13, 20],
+            mp4: [1, 13, 20], m4b: [1, 13, 20], xm: [21, 12, 13], it: [10, 12, 13],
+            mod: [12, 13, 20], s3m: [17, 12, 13], vag: [23, 20, 14],
+        };
+        const SOUND_PAGE_SIZE = 18;
+        const soundboard = {
+            files: [], page: 0, volume: 1.0, server: true, status: "not scanned",
+            request: null, types: [], name: "", path: "",
+            clip: null, audio: null, recorder: null, recorderOrig: null,
+        };
+        // Walk a folder, three levels deep, and collect every file path.
+        function soundboardCollect(dir, depth, out) {
+            if (depth > 3 || out.length > 400)
+                return out;
+            const files = [], subs = [];
+            try {
+                const Dir = Il2Cpp.corlib.class("System.IO.Directory");
+                const f = Dir.method("GetFiles", 2).invoke(Il2Cpp.string(dir), Il2Cpp.string("*"));
+                for (let i = 0; i < f.length; i++)
+                    files.push(String(f.get(i).toString()));
+                const d = Dir.method("GetDirectories", 1).invoke(Il2Cpp.string(dir));
+                for (let i = 0; i < d.length; i++)
+                    subs.push(String(d.get(i).toString()));
+            }
+            catch (e) {
+                // no System.IO on this build: the same directory through java.io
+                try {
+                    Java.perform(() => {
+                        const JFile = Java.use("java.io.File");
+                        const root = JFile.$new(dir);
+                        if (!root.exists())
+                            return;
+                        const list = root.listFiles();
+                        if (list == null)
+                            return;
+                        for (let i = 0; i < list.length; i++) {
+                            const entry = list[i];
+                            if (entry.isDirectory())
+                                subs.push(entry.getAbsolutePath());
+                            else
+                                files.push(entry.getAbsolutePath());
+                        }
+                    });
+                }
+                catch (_) {
+                    return out;
+                }
+            }
+            for (const p of files)
+                if (!out.includes(p))
+                    out.push(p);
+            for (const s of subs)
+                soundboardCollect(s, depth + 1, out);
+            return out;
+        }
+        function soundboardScan() {
+            const paths = [];
+            for (const dir of SOUND_FOLDERS)
+                soundboardCollect(dir, 0, paths);
+            const files = [], seen = new Set();
+            for (const p of paths) {
+                const dot = p.lastIndexOf(".");
+                const ext = dot < 0 ? "" : p.slice(dot + 1).toLowerCase();
+                if (!SOUND_TYPES[ext] || seen.has(p))
+                    continue;
+                seen.add(p);
+                files.push({ path: p, name: p.slice(p.lastIndexOf("/") + 1), ext });
+            }
+            files.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+            soundboard.files = files;
+            soundboard.page = 0;
+            soundboard.status = files.length + " files";
+            console.log("[soundboard] " + files.length + " audio files found");
+            return files.length;
+        }
+        // Ask Unity for the clip. A container Unity cannot decode returns an
+        // error, so the next AudioType for that extension is tried instead.
+        function soundboardStart() {
+            while (soundboard.types.length) {
+                const type = soundboard.types.shift();
+                try {
+                    const asm = Il2Cpp.domain.assembly("UnityEngine.UnityWebRequestAudioModule");
+                    const uwrm = asm.image.class("UnityEngine.Networking.UnityWebRequestMultimedia");
+                    const req = uwrm.method("GetAudioClip", 2).invoke(Il2Cpp.string("file://" + soundboard.path), type);
+                    if (!req || req.isNull())
+                        continue;
+                    req.method("SendWebRequest").invoke();
+                    soundboard.request = req;
+                    soundboard.status = "loading " + soundboard.name;
+                    return true;
+                }
+                catch (e) {
+                    console.log("[soundboard] request failed: " + e);
+                }
+            }
+            soundboard.status = "can't load " + soundboard.name;
+            return false;
+        }
+        function soundboardPlay(file) {
+            soundboardStop();
+            if (!file) {
+                sendNotification("No file", false, 3);
+                return;
+            }
+            soundboard.path = file.path;
+            soundboard.name = file.name;
+            const ext = file.path.slice(file.path.lastIndexOf(".") + 1).toLowerCase();
+            soundboard.types = (SOUND_TYPES[ext] ?? [13, 20, 14]).slice();
+            if (!soundboardStart())
+                sendNotification("Can't load " + file.name, false, 6);
+        }
+        // The request finishes on Unity's side, so this runs every frame until
+        // it is done rather than blocking.
+        function soundboardPoll() {
+            const req = soundboard.request;
+            if (!req)
+                return;
+            let done = false, error = "";
+            try {
+                done = !!req.method("get_isDone").invoke();
+                try {
+                    const e = req.method("get_error").invoke();
+                    error = e && !e.isNull() ? String(e.toString()) : "";
+                }
+                catch (_) { }
+            }
+            catch (_) {
+                return;
+            }
+            if (!done)
+                return;
+            soundboard.request = null;
+            if (error || !soundboardGetClip(req)) {
+                if (soundboardStart())
+                    return;
+                sendNotification("Can't decode " + soundboard.name, false, 6);
+                return;
+            }
+        }
+        function soundboardGetClip(req) {
+            try {
+                const asm = Il2Cpp.domain.assembly("UnityEngine.UnityWebRequestAudioModule");
+                const dh = asm.image.class("UnityEngine.Networking.DownloadHandlerAudioClip");
+                const handler = req.method("get_downloadHandler").invoke();
+                let clip = null;
+                try {
+                    clip = dh.method("GetContent", 1).invoke(handler);
+                }
+                catch (_) {
+                    clip = dh.method("get_audioClip", 1).invoke(handler);
+                }
+                if (!clip || clip.isNull())
+                    return false;
+                soundboard.clip = clip;
+                soundboardRoute(clip);
+                return true;
+            }
+            catch (e) {
+                console.log("[soundboard] clip: " + e);
+                return false;
+            }
+        }
+        function soundboardRoute(clip) {
+            if (soundboard.server && soundboardToRecorder(clip))
+                return;
+            soundboardLocally(clip);
+        }
+        // Server sided: the clip goes into the Photon Voice recorder, so the
+        // server relays it to everyone. The enum member is read off the runtime
+        // enum rather than guessed, so a build that numbers it differently works.
+        function soundboardToRecorder(clip) {
+            try {
+                if (soundboard.recorder == null || soundboard.recorder.handle.isNull()) {
+                    let recCls = null;
+                    for (const a of Il2Cpp.domain.assemblies) {
+                        try {
+                            recCls = a.image.tryClass("Photon.Voice.Unity.Recorder");
+                            if (recCls)
+                                break;
+                        }
+                        catch (_) { }
+                    }
+                    if (!recCls)
+                        return false;
+                    soundboard.recorder = Object.method("FindObjectOfType").inflate(recCls).invoke();
+                }
+                const rec = soundboard.recorder;
+                if (!rec || rec.handle.isNull())
+                    return false;
+                const cur = rec.method("get_SourceType").invoke();
+                if (soundboard.recorderOrig == null)
+                    soundboard.recorderOrig = cur;
+                let member = null;
+                try {
+                    member = cur.class.field("AudioClip").value;
+                }
+                catch (_) { }
+                if (member == null || member === undefined)
+                    member = 1; // Microphone 0, AudioClip 1 where it is a plain int
+                rec.method("set_SourceType").invoke(member);
+                rec.method("set_AudioClip").invoke(clip);
+                try {
+                    rec.method("StartRecording").invoke();
+                }
+                catch (_) { }
+                soundboard.status = "server: " + soundboard.name;
+                sendNotification("Everyone hears " + soundboard.name, false, 4);
+                return true;
+            }
+            catch (e) {
+                console.log("[soundboard] recorder: " + e);
+                return false;
+            }
+        }
+        function soundboardLocally(clip) {
+            try {
+                if (soundboard.audio == null || soundboard.audio.handle.isNull()) {
+                    const host = createObject(zeroVector, identityQuaternion, oneVector, 0, [0, 0, 0, 0]);
+                    soundboard.audio = addComponent(host, AudioSource);
+                }
+                const a = soundboard.audio;
+                if (!a || a.handle.isNull())
+                    return;
+                a.method("set_clip").invoke(clip);
+                a.method("set_loop").invoke(false);
+                a.method("set_volume").invoke(soundboard.volume);
+                try {
+                    a.method("set_spatialBlend").invoke(0.0);
+                }
+                catch (_) { }
+                a.method("Play").invoke();
+                soundboard.status = "local: " + soundboard.name;
+                sendNotification("Playing " + soundboard.name + " (local)", false, 4);
+            }
+            catch (e) {
+                console.log("[soundboard] local: " + e);
+            }
+        }
+        function soundboardStop() {
+            try {
+                if (soundboard.audio && !soundboard.audio.handle.isNull())
+                    soundboard.audio.method("Stop").invoke();
+            }
+            catch (_) { }
+            const rec = soundboard.recorder;
+            if (rec && !rec.handle.isNull()) {
+                try {
+                    rec.method("set_AudioClip").invoke(null);
+                }
+                catch (_) { }
+                try {
+                    if (soundboard.recorderOrig != null)
+                        rec.method("set_SourceType").invoke(soundboard.recorderOrig);
+                }
+                catch (_) { }
+            }
+            soundboard.recorderOrig = null;
+            soundboard.request = null;
+            soundboard.clip = null;
+        }
+        const SOUND = [
+            new ButtonInfo({
+                buttonText: "Rescan Downloads",
+                isTogglable: false,
+                toolTip: "Looks through /sdcard/Download and three levels of folders under it for audio files.",
+                method: () => {
+                    const n = soundboardScan();
+                    rebuildSoundboard();
+                    sendNotification(n + " audio files in Downloads", false, 4);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Stop Sound",
+                isTogglable: false,
+                toolTip: "Stops playback and hands the microphone back.",
+                method: () => {
+                    soundboardStop();
+                    sendNotification("Stopped", false, 2);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Replay",
+                isTogglable: false,
+                toolTip: "Plays the last file again.",
+                method: () => {
+                    if (!soundboard.path) {
+                        sendNotification("Nothing played yet", false, 3);
+                        return;
+                    }
+                    soundboardPlay({ path: soundboard.path, name: soundboard.name });
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Server-Sided",
+                isTogglable: true,
+                toolTip: "On: the clip goes through Photon Voice, so the server relays it and everyone hears it. Off: only you do.",
+                enableMethod: () => {
+                    soundboard.server = true;
+                    sendNotification("Server sided", false, 3);
+                },
+                disableMethod: () => {
+                    soundboard.server = false;
+                    sendNotification("Local only", false, 3);
+                },
+                method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Volume +",
+                isTogglable: false,
+                method: () => {
+                    soundboard.volume = Math.min(1.0, Math.round((soundboard.volume + 0.1) * 10) / 10);
+                    if (soundboard.audio && !soundboard.audio.handle.isNull())
+                        try {
+                            soundboard.audio.method("set_volume").invoke(soundboard.volume);
+                        }
+                        catch (_) { }
+                    sendNotification("Volume " + Math.round(soundboard.volume * 100) + "%", false, 2);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Volume -",
+                isTogglable: false,
+                method: () => {
+                    soundboard.volume = Math.max(0.1, Math.round((soundboard.volume - 0.1) * 10) / 10);
+                    if (soundboard.audio && !soundboard.audio.handle.isNull())
+                        try {
+                            soundboard.audio.method("set_volume").invoke(soundboard.volume);
+                        }
+                        catch (_) { }
+                    sendNotification("Volume " + Math.round(soundboard.volume * 100) + "%", false, 2);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Next Page",
+                isTogglable: false,
+                method: () => {
+                    const pages = Math.max(1, Math.ceil(soundboard.files.length / SOUND_PAGE_SIZE));
+                    soundboard.page = (soundboard.page + 1) % pages;
+                    rebuildSoundboard();
+                    sendNotification("Page " + (soundboard.page + 1) + "/" + pages, false, 2);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Prev Page",
+                isTogglable: false,
+                method: () => {
+                    const pages = Math.max(1, Math.ceil(soundboard.files.length / SOUND_PAGE_SIZE));
+                    soundboard.page = (soundboard.page + pages - 1) % pages;
+                    rebuildSoundboard();
+                    sendNotification("Page " + (soundboard.page + 1) + "/" + pages, false, 2);
+                },
+            }),
+        ];
         const CATEGORIES = [
             ["Movement", MOVEMENT], ["Fun", FUN], ["Tag", TAG], ["Rig", RIG], ["Visual", VISUAL], ["FPS", FPS], ["OP", OP],
-            ["Master", MASTER], ["Safety", SAFETY], ["Troll", TROLL], ["ESP", ESP],
+            ["Master", MASTER], ["Safety", SAFETY], ["Troll", TROLL], ["ESP", ESP], ["Sound", SOUND],
         ];
 
         const buttonMap = new Map();
         const allMods = [];
-        for (const [title, list] of CATEGORIES) {
-            const entries = [];
-            for (const b of list.filter(Boolean)) {
-                if (b.buttonText.startsWith("Exit "))
-                    continue; // old in-world navigation buttons
-                buttonMap.set(b.buttonText, b);
-                allMods.push(b);
-                const entry = {
-                    name: b.buttonText, tip: b.toolTip ?? "", togglable: b.isTogglable, enabled: false, on: { v: false }, errs: 0,
-                    run: b.method, enable: b.enableMethod, disable: b.disableMethod,
-                };
-                entry.src = b;
-                entries.push(entry);
+        // One place builds a menu entry, so the soundboard can add its own rows
+        // once the folder has been scanned.
+        function registerMod(title, b) {
+            if (!b || b.buttonText.startsWith("Exit "))
+                return null; // old in-world navigation buttons
+            const tab = MOD_TABS.find(t => t.title === title);
+            if (!tab)
+                return null;
+            buttonMap.set(b.buttonText, b);
+            allMods.push(b);
+            const entry = {
+                name: b.buttonText, tip: b.toolTip ?? "", togglable: b.isTogglable, enabled: false, on: { v: false }, errs: 0,
+                run: b.method, enable: b.enableMethod, disable: b.disableMethod,
+            };
+            entry.src = b;
+            tab.mods.push(entry);
+            return entry;
+        }
+        for (const [title, list] of CATEGORIES)
+            for (const b of list.filter(Boolean))
+                registerMod(title, b);
+        // The fixed soundboard rows stay; the file rows are rebuilt per page.
+        function rebuildSoundboard() {
+            const tab = MOD_TABS.find(t => t.title === "Sound");
+            if (!tab)
+                return;
+            for (let i = tab.mods.length - 1; i >= 0; i--)
+                if (tab.mods[i].file)
+                    tab.mods.splice(i, 1);
+            const files = soundboard.files;
+            const pages = Math.max(1, Math.ceil(files.length / SOUND_PAGE_SIZE));
+            if (soundboard.page >= pages)
+                soundboard.page = pages - 1;
+            if (soundboard.page < 0)
+                soundboard.page = 0;
+            const from = soundboard.page * SOUND_PAGE_SIZE;
+            const to = Math.min(files.length, from + SOUND_PAGE_SIZE);
+            for (let i = from; i < to; i++) {
+                const f = files[i];
+                const label = f.name.length > 30 ? f.name.slice(0, 27) + "..." : f.name;
+                const entry = registerMod("Sound", new ButtonInfo({
+                    buttonText: label,
+                    isTogglable: false,
+                    toolTip: f.name + " - " + f.path,
+                    method: () => soundboardPlay(f),
+                }));
+                if (entry)
+                    entry.file = f.path;
             }
-            MOD_TABS.find(t => t.title === title).mods.push(...entries);
+        }
+        // Look at the folder at load, and start with server-sided on.
+        try {
+            soundboardScan();
+            rebuildSoundboard();
+            const serverEntry = MOD_TABS.find(t => t.title === "Sound").mods.find(e => e.name === "Server-Sided");
+            if (serverEntry) {
+                serverEntry.enabled = true;
+                serverEntry.on.v = true;
+            }
+        }
+        catch (e) {
+            console.log("[soundboard] scan at load failed: " + e);
         }
         const getIndex = (t) => buttonMap.get(t);
         // keep ButtonInfo.enabled in sync with the checkbox state (the frame loop reads ButtonInfo.enabled)
@@ -3612,6 +4024,8 @@ Il2Cpp.perform(() => {
                 safetyHidePosition();
             if (time < safetyState.noTagUntil && frameCount % 5 === 0)
                 safetyUntagSelf();
+            // soundboard: the clip request finishes on Unity's side
+            soundboardPoll();
             try {
                 if (GunPointer != null) {
                     if (!(GunPointer.method("get_activeSelf").invoke())) {
