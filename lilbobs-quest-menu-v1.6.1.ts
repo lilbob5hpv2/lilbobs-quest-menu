@@ -3,6 +3,11 @@
 // TypeScript source for Frida / Il2Cpp
 //
 // Fixes in this build:
+//   - Menu labels draw again. The old code built uGUI Text with a font from
+//     Resources.GetBuiltinResource("Arial.ttf"), which is null on a retail
+//     Gorilla Tag build: no glyph meshes, no exception, so the menu rendered
+//     as bare cubes with no text. Labels now go through TextMeshPro using the
+//     game's own font asset, with uGUI Text as a fallback.
 //   - Tag All / Tag Gun now use the real VRRig list and the static
 //     GorillaGameModes.GameMode.ReportTag(NetPlayer) path, with the
 //     GameMode(Clone) RPC_ReportTag fallback.
@@ -144,7 +149,14 @@ Il2Cpp.perform(() => {
     const UnityEngineUIModule = Il2Cpp.domain.assembly("UnityEngine.UIModule").image;
     const UnityEngineTextRendering = Il2Cpp.domain.assembly("UnityEngine.TextRenderingModule").image;
     const PhotonUnityNetworking = Il2Cpp.domain.assembly("PhotonUnityNetworking").image;
-    const UnityTextMeshPro = Il2Cpp.domain.assembly("Unity.TextMeshPro").image;
+    // TMP may not be loaded yet when the script is injected. A failed lookup
+    // here must not abort the whole script, so it is resolved defensively.
+    let UnityTextMeshPro: any = null;
+    try { UnityTextMeshPro = Il2Cpp.domain.assembly("Unity.TextMeshPro").image; } catch (_) {}
+    function tryClass(image: any, name: string): any {
+        if (image == null) return null;
+        try { return image.class(name); } catch (_) { return null; }
+    }
 
     const ControllerInputPoller = AssemblyCSharp.class("ControllerInputPoller").field("instance").value;
     const GorillaTaggerClass = AssemblyCSharp.class("GorillaTagger");
@@ -192,7 +204,11 @@ Il2Cpp.perform(() => {
     const GraphicRaycaster = UnityEngineUI.class("UnityEngine.UI.GraphicRaycaster");
     const Text = UnityEngineUI.class("UnityEngine.UI.Text");
     const Font = UnityEngineTextRendering.class("UnityEngine.Font");
-    const TextMeshPro = UnityTextMeshPro.class("TMPro.TextMeshPro");
+    const TMP_Text = tryClass(UnityTextMeshPro, "TMPro.TMP_Text");
+    const TextMeshPro = tryClass(UnityTextMeshPro, "TMPro.TextMeshPro");
+    const TextMeshProUGUI = tryClass(UnityTextMeshPro, "TMPro.TextMeshProUGUI");
+    const TMP_FontAsset = tryClass(UnityTextMeshPro, "TMPro.TMP_FontAsset");
+    const TMP_Settings = tryClass(UnityTextMeshPro, "TMPro.TMP_Settings");
     const LineRenderer = UnityEngineCore.class("UnityEngine.LineRenderer");
     const AudioSourceClass = Il2Cpp.domain.assembly("UnityEngine.AudioModule").image.class("UnityEngine.AudioSource");
 
@@ -223,17 +239,148 @@ Il2Cpp.perform(() => {
     let punchLastRight: any[] = [];
 
     let righthand = false;
-    // Unity versions ship different built-in fonts. Arial.ttf exists on most
-    // Quest/IL2CPP builds, but newer Unity dropped it, which makes every
-    // menu label draw invisible (blank yellow cubes, no text). Try several
-    // common names and keep whatever resolves.
-    let arial: any = null;
-    for (const fontName of ["Arial.ttf", "LegacyRuntime.ttf", "LiberationSans-Regular.ttf", "LiberationSans.ttf"]) {
-        try {
-            const candidate = Resources.method("GetBuiltinResource", 1).inflate(Font).invoke(Il2Cpp.string(fontName));
-            if (candidate != null && !candidate.handle.isNull()) { arial = candidate; break; }
-        } catch (_) {}
+
+    // ── Text infrastructure ─────────────────────────────────────────────────
+    // Why the menu renders as bare cubes with no labels: a uGUI Text whose
+    // font is null builds zero glyph meshes. It does not throw, so renderMenu
+    // completes and every cube is created, but not one character is drawn.
+    // Gorilla Tag strips its legacy built-in font resources, so
+    // Resources.GetBuiltinResource("Arial.ttf") and every replacement for it
+    // come back null on a retail build.
+    //
+    // The game draws all of its own UI with TextMeshPro, so a TMP font asset
+    // with a baked atlas is always loaded by the time a menu can open. That is
+    // the primary source here; legacy Font objects are only a fallback.
+    const BUILTIN_FONT_NAMES = ["Arial.ttf", "LegacyRuntime.ttf", "LiberationSans-Regular.ttf", "LiberationSans.ttf"];
+    const PREFERRED_OS_FONTS = ["Roboto-Regular", "Roboto", "NotoSans-Regular", "Noto Sans", "DroidSans", "Droid Sans", "sans-serif", "Arial"];
+
+    // TextAlignmentOptions.Center: Horizontal.Center (2) | Vertical.Middle (512)
+    const TMP_ALIGN_CENTER = 514;
+
+    let legacyFont: any = null;
+    let tmpFontAsset: any = null;
+
+    function objectAlive(obj: any): boolean {
+        try { return obj != null && obj.handle != null && !obj.handle.isNull(); }
+        catch (_) { return false; }
     }
+
+    function findTMPFontAsset(): any {
+        // 1. TMP's own configured default. Every TMP label the game draws uses
+        //    this when no font is assigned, so it must be loaded and baked.
+        if (TMP_Settings != null) {
+            try {
+                const settings = TMP_Settings.method("get_defaultFontAsset").invoke();
+                if (objectAlive(settings)) return settings;
+            } catch (_) {}
+        }
+
+        // 2. Any TMP font asset already loaded, preferring one with a live atlas.
+        if (TMP_FontAsset != null) {
+            try {
+                const assets = Resources.method("FindObjectsOfTypeAll", 1).inflate(TMP_FontAsset).invoke();
+                let fallback: any = null;
+                for (let i = 0; i < assets.length; i++) {
+                    const asset = assets.get(i);
+                    if (!objectAlive(asset)) continue;
+                    try {
+                        const atlas = asset.method("get_atlasTexture").invoke();
+                        if (objectAlive(atlas)) return asset;
+                    } catch (_) {}
+                    if (fallback == null) fallback = asset;
+                }
+                if (objectAlive(fallback)) return fallback;
+            } catch (_) {}
+        }
+
+        // 3. Borrow the font off a TextMeshPro the game is already drawing.
+        if (TMP_Text != null) {
+            try {
+                const texts = Object.method("FindObjectsOfType").inflate(TMP_Text).invoke();
+                for (let i = 0; i < texts.length; i++) {
+                    const text = texts.get(i);
+                    if (!objectAlive(text)) continue;
+                    try {
+                        const font = text.method("get_font").invoke();
+                        if (objectAlive(font)) return font;
+                    } catch (_) {}
+                }
+            } catch (_) {}
+        }
+        return null;
+    }
+
+    function findLegacyFont(): any {
+        for (const name of BUILTIN_FONT_NAMES) {
+            try {
+                const font = Resources.method("GetBuiltinResource", 1).inflate(Font).invoke(Il2Cpp.string(name));
+                if (objectAlive(font)) return font;
+            } catch (_) {}
+        }
+        try {
+            const fonts = Resources.method("FindObjectsOfTypeAll", 1).inflate(Font).invoke();
+            for (let i = 0; i < fonts.length; i++) {
+                const font = fonts.get(i);
+                if (objectAlive(font)) return font;
+            }
+        } catch (_) {}
+
+        // Android always has system fonts even when Unity's built-ins are gone.
+        const installed: string[] = [];
+        try {
+            const names = Font.method("GetOSInstalledFontNames").invoke();
+            for (let i = 0; i < names.length; i++) {
+                const name = names.get(i);
+                if (name != null) installed.push(name.toString());
+            }
+        } catch (_) {}
+
+        const preferred: string[] = [];
+        for (const wanted of PREFERRED_OS_FONTS) {
+            const match = installed.find(real => real.toLowerCase().indexOf(wanted.toLowerCase()) !== -1);
+            if (match) preferred.push(match);
+        }
+        for (const name of preferred.concat(installed).concat(PREFERRED_OS_FONTS)) {
+            try {
+                const font = Font.method("CreateDynamicFontFromOSFont", 2).invoke(Il2Cpp.string(name), 64);
+                if (objectAlive(font)) return font;
+            } catch (_) {}
+        }
+        return null;
+    }
+
+    // Resolution stays lazy: assets may not be loaded when the script is
+    // injected, but they are by the time the menu opens.
+    function ensureFonts(): void {
+        if (!objectAlive(tmpFontAsset)) tmpFontAsset = findTMPFontAsset();
+        if (!objectAlive(legacyFont)) legacyFont = findLegacyFont();
+    }
+
+    // One console line on the first label, naming the font that actually got
+    // used. Cheap, and it turns "no text on screen" into a diagnosable report.
+    let fontReported = false;
+    function reportFontOnce(font: any, kind: string): void {
+        if (fontReported) return;
+        fontReported = true;
+        try {
+            const name = font.method("get_name").invoke();
+            console.log(`[lilbobs] menu labels using ${kind} font: ${name != null ? name.toString() : "unnamed"}`);
+        } catch (_) {
+            console.log(`[lilbobs] menu labels using ${kind} font`);
+        }
+    }
+
+    // ── Menu geometry ───────────────────────────────────────────────────────
+    // Every solid in the menu lives inside local x 0.05..0.15: the backing slab
+    // spans 0.05..0.15 and each button cube spans 0.06..0.15. The original
+    // layout put labels at x 0.11, i.e. inside the cube volume, and relied on
+    // the UI shader ignoring the depth buffer to keep them visible. TMP's
+    // distance-field shader does test depth, so labels at 0.11 would be hidden
+    // by the cube they belong to. 0.16 is one millimetre in front of the
+    // front-most face, which makes visibility a property of the geometry
+    // instead of a property of whichever shader ended up on the material.
+    const LABEL_X = 0.16;
+    const LABEL_SIZE: [number, number] = [1, 0.1];
 
     function vec3(x: number, y: number, z: number): any {
         try {
@@ -572,32 +719,119 @@ Il2Cpp.perform(() => {
         return obj;
     }
 
+    // `pos` still carries the caller's y/z from the original layout; the x
+    // component is replaced with LABEL_X so every label keeps its original
+    // placement relative to the cube it labels.
     function renderMenuText(
         canvasObject: any,
         text = "",
         color: any = color4(1, 1, 1, 1),
         pos: any = zeroVector,
-        size: any = [1, 0.1]
+        size: any = LABEL_SIZE
     ) {
-        const _rmt_obj = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0] as [number, number, number, number], getTransform(canvasObject));
-        Destroy(getComponent(_rmt_obj, BoxCollider));
-        const title = addComponent(_rmt_obj, Text);
-        title.method("set_text").invoke(Il2Cpp.string(text));
-        if (arial != null && !arial.handle.isNull()) {
-            try { title.method("set_font").invoke(arial); } catch (_) {}
-        }
-        title.method("set_fontSize").invoke(1);
-        title.method("set_color").invoke(color);
-        title.method("set_fontStyle").invoke(2);
-        title.method("set_alignment").invoke(4);
-        title.method("set_resizeTextForBestFit").invoke(true);
-        title.method("set_resizeTextMinSize").invoke(0);
-        const rectTransform = getComponent(title, RectTransform);
+        ensureFonts();
+
+        const labelY = Array.isArray(pos) ? pos[1] : 0;
+        const labelZ = Array.isArray(pos) ? pos[2] : 0;
         const sizeVec = Array.isArray(size) ? vec2(size[0], size[1]) : size;
-        const posVec = Array.isArray(pos) ? vec3(pos[0], pos[1], pos[2]) : pos;
-        rectTransform.method("set_sizeDelta").invoke(sizeVec);
-        rectTransform.method("set_position").invoke(posVec);
-        rectTransform.method("set_rotation").invoke(Quaternion.method("Euler").invoke(180.0, 90.0, 90.0));
+
+        // Each attempt builds its own carrier because a rejected attempt is
+        // destroyed, and Unity defers that destruction to the end of frame.
+        const buildCarrier = () => {
+            const carrier = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0] as [number, number, number, number], getTransform(canvasObject));
+            Destroy(getComponent(carrier, BoxCollider));
+            return carrier;
+        };
+
+        const place = (graphic: any) => {
+            const rectTransform = getComponent(graphic, RectTransform);
+            rectTransform.method("set_sizeDelta").invoke(sizeVec);
+            rectTransform.method("set_position").invoke(vec3(LABEL_X, labelY, labelZ));
+            rectTransform.method("set_rotation").invoke(Quaternion.method("Euler").invoke(180.0, 90.0, 90.0));
+        };
+
+        // Preferred path: TextMeshPro. Even with no explicit font it falls back
+        // to TMP_Settings' configured default, which the game must have for its
+        // own UI to draw at all.
+        //
+        // The UGUI variant is tried first: it draws through a CanvasRenderer and
+        // so is unaffected by the carrier's MeshRenderer, which createObject
+        // disables for alpha-0 objects. The 3D variant draws through that very
+        // MeshRenderer, so it is only usable once the renderer is re-enabled.
+        for (const tmpType of [TextMeshProUGUI, TextMeshPro]) {
+            if (tmpType == null || tmpType == undefined) continue;
+            const carrier = buildCarrier();
+            try {
+                const label = addComponent(carrier, tmpType);
+                if (!objectAlive(label)) {
+                    Destroy(carrier);
+                    continue;
+                }
+
+                // TMP_Text (3D) renders with the GameObject's own MeshRenderer.
+                const carrierRenderer = getComponent(carrier, Renderer);
+                if (objectAlive(carrierRenderer)) {
+                    try { carrierRenderer.method("set_enabled").invoke(true); } catch (_) {}
+                }
+
+                if (objectAlive(tmpFontAsset)) label.method("set_font").invoke(tmpFontAsset);
+                label.method("set_text").invoke(Il2Cpp.string(text));
+                label.method("set_color").invoke(color);
+                label.method("set_alignment").invoke(TMP_ALIGN_CENTER);
+                try { label.method("set_enableWordWrapping").invoke(false); } catch (_) {
+                    try { label.method("set_textWrapping").invoke(0); } catch (_) {}
+                }
+                try { label.method("set_raycastTarget").invoke(false); } catch (_) {}
+                // Auto-sizing makes the exact font size irrelevant: the glyphs
+                // always fit the 1 x 0.1 rect they are given.
+                label.method("set_enableAutoSizing").invoke(true);
+                label.method("set_fontSizeMin").invoke(0.05);
+                label.method("set_fontSizeMax").invoke(40);
+
+                place(label);
+                try { label.method("ForceMeshUpdate").invoke(); } catch (_) {}
+
+                const appliedFont = label.method("get_font").invoke();
+                if (!objectAlive(appliedFont)) {
+                    Destroy(carrier);
+                    continue;
+                }
+                // TMP draws depth-tested and the menu's own cubes sit behind
+                // the label plane, so nothing here forces a draw ordering.
+                reportFontOnce(appliedFont, "TMP");
+                return;
+            } catch (error) {
+                Destroy(carrier);
+                console.error("TMP label failed:", error);
+            }
+        }
+
+        // Fallback: legacy uGUI Text, only usable when a real Font resolved.
+        if (objectAlive(legacyFont)) {
+            const carrier = buildCarrier();
+            try {
+                const label = addComponent(carrier, Text);
+                label.method("set_font").invoke(legacyFont);
+                label.method("set_text").invoke(Il2Cpp.string(text));
+                label.method("set_color").invoke(color);
+                label.method("set_fontSize").invoke(1);
+                label.method("set_fontStyle").invoke(2);
+                label.method("set_alignment").invoke(4);
+                label.method("set_resizeTextForBestFit").invoke(true);
+                label.method("set_resizeTextMinSize").invoke(0);
+                label.method("set_resizeTextMaxSize").invoke(500);
+                try { label.method("set_raycastTarget").invoke(false); } catch (_) {}
+
+                place(label);
+                reportFontOnce(legacyFont, "legacy");
+                return;
+            } catch (error) {
+                Destroy(carrier);
+                console.error("uGUI label failed:", error);
+            }
+        }
+
+        console.error("No usable font on this build; label skipped:", text);
     }
 
     function sendNotification(NotificationText: string, requiresReload = true, clearTime = 5) {
