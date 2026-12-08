@@ -3582,7 +3582,9 @@ Il2Cpp.perform(() => {
             { dir: "/storage/emulated/0", max: 2 },
         ];
         // Created at load so there is somewhere to drop music on a fresh install.
+        // files/il2cpp/soundboard is the folder the menu already reads from.
         const SOUND_MKDIRS = [
+            "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files/il2cpp/soundboard",
             "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files/Music",
             "/storage/emulated/0/Android/data/com.AnotherAxiom.GorillaTag/files/Music",
         ];
@@ -3903,7 +3905,7 @@ Il2Cpp.perform(() => {
                 const type = soundboard.types.shift();
                 try {
                     const url = "file://" + encodeURI(soundboard.path);
-                    const req = m.invoke(Il2Cpp.string(url), soundboardAudioType(m, type));
+                    const req = m.invoke(Il2Cpp.string(url), type);
                     if (!req || req.isNull()) {
                         soundboard.lastError = "no request (" + (SOUND_TYPE_NAMES[type] ?? type) + ")";
                         console.log("[soundboard] GetAudioClip returned null for " + url);
@@ -3995,10 +3997,12 @@ Il2Cpp.perform(() => {
                 const handler = req.method("get_downloadHandler").invoke();
                 let clip = null;
                 try {
-                    clip = dh.method("GetContent", 1).invoke(handler);
+                    // the handler carries the clip: get_audioClip() takes no argument
+                    clip = handler.method("get_audioClip").invoke();
                 }
                 catch (_) {
-                    clip = dh.method("get_audioClip", 1).invoke(handler);
+                    // older builds only expose the static reader, which wants the request
+                    clip = dh.method("GetContent", 1).invoke(req);
                 }
                 if (!clip || clip.isNull())
                     return false;
