@@ -1,6 +1,8 @@
-// lilbobs Quest Menu - Combined v1.6.1
+// lilbobgtag - Combined v20
 // Merged: ii's Quest Menu features + lilbobs improvements
 // TypeScript source for Frida / Il2Cpp
+//
+// Version counts up by one with every build that ships. Current: 20.
 //
 // Fixes in this build:
 //   - Menu labels draw again. The old code built uGUI Text with a font from
@@ -32,7 +34,7 @@ declare const Il2Cpp: any;
 declare const console: any;
 declare const Java: any;
 
-const version = "1.6.1";
+const version = "20";
 let boardMaterial: any = null;
 let buttonClickDelay = 0.0;
 let menu: any = null;
