@@ -3565,16 +3565,26 @@ Il2Cpp.perform(() => {
         // so an m4a that is really an mp3 still plays. Server-sided means the
         // clip is handed to the Photon Voice recorder, which the server relays,
         // so everyone in the room hears it. Off, it plays locally only.
+        // The game's own files folder needs no storage permission, so it is walked
+        // first; Download is only readable when this build holds all-files access.
         const SOUND_ROOTS = [
+            { dir: "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files/Music", max: 3 },
+            { dir: "/storage/emulated/0/Android/data/com.AnotherAxiom.GorillaTag/files/Music", max: 3 },
+            { dir: "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files/il2cpp/soundboard", max: 2 },
+            { dir: "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files", max: 3 },
             { dir: "/sdcard/Download", max: 3 },
             { dir: "/sdcard/Downloads", max: 3 },
             { dir: "/storage/emulated/0/Download", max: 3 },
             { dir: "/storage/emulated/0/Downloads", max: 3 },
             { dir: "/storage/emulated/0/Music", max: 2 },
             { dir: "/sdcard/Music", max: 2 },
-            { dir: "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files", max: 2 },
             { dir: "/sdcard", max: 2 },
             { dir: "/storage/emulated/0", max: 2 },
+        ];
+        // Created at load so there is somewhere to drop music on a fresh install.
+        const SOUND_MKDIRS = [
+            "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files/Music",
+            "/storage/emulated/0/Android/data/com.AnotherAxiom.GorillaTag/files/Music",
         ];
         // Folders that hold no music and would eat the walk.
         const SOUND_SKIP = new Set(["Android", "DCIM", "Pictures", ".thumbnails", "Movies", "Alarms", "Ringtones", "Notifications"]);
@@ -3587,7 +3597,7 @@ Il2Cpp.perform(() => {
         };
         const SOUND_PAGE_SIZE = 18;
         const soundboard = {
-            files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "",
+            files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
             request: null, types: [], name: "", path: "",
             clip: null, audio: null, recorder: null, recorderOrig: null,
         };
@@ -3741,11 +3751,65 @@ Il2Cpp.perform(() => {
             }
             return out;
         }
+        // The app's own files folder, straight from Unity, so the path is right
+        // whatever the package name is.
+        let soundboardBaseDir = null;
+        function soundboardBase() {
+            if (soundboardBaseDir !== null)
+                return soundboardBaseDir;
+            soundboardBaseDir = "";
+            try {
+                const App = cls(UnityEngineCore, "UnityEngine.Application");
+                if (App) {
+                    const p = App.method("get_persistentDataPath").invoke();
+                    if (p && !p.isNull())
+                        soundboardBaseDir = String(p.content);
+                }
+            }
+            catch (_) { }
+            if (!soundboardBaseDir)
+                soundboardBaseDir = "/storage/emulated/0/Android/data/com.AnotherAxiom.GorillaTag/files";
+            return soundboardBaseDir;
+        }
+        function soundboardMusicDir() {
+            return soundboardBase() + "/Music";
+        }
+        // Create the folder music goes in, so it exists on a fresh install.
+        function soundboardEnsureDirs() {
+            const mk = soundboardExport("mkdir");
+            if (!mk)
+                return 0;
+            const dirs = [soundboardMusicDir(), ...SOUND_MKDIRS];
+            let made = 0;
+            for (const dir of dirs) {
+                try {
+                    const fn = new NativeFunction(mk, "int", ["pointer", "int"]);
+                    if (fn(Memory.allocUtf8String(dir), 0o771) === 0)
+                        made++;
+                }
+                catch (e) {
+                    soundboard.error = "mkdir " + dir + ": " + e;
+                }
+            }
+            return made;
+        }
         function soundboardScan() {
             const paths = [];
             soundboard.error = "";
-            for (const root of SOUND_ROOTS)
+            soundboard.root = "";
+            soundboardEnsureDirs();
+            const roots = [
+                { dir: soundboardMusicDir(), max: 3 },
+                { dir: soundboardBase(), max: 3 },
+                { dir: soundboardBase() + "/il2cpp/soundboard", max: 2 },
+                ...SOUND_ROOTS,
+            ];
+            for (const root of roots) {
+                const before = paths.length;
                 soundboardCollect(root.dir, 0, root.max, paths);
+                if (paths.length > before && !soundboard.root)
+                    soundboard.root = root.dir;
+            }
             const files = [];
             for (const p of paths) {
                 const dot = p.lastIndexOf(".");
@@ -3757,12 +3821,14 @@ Il2Cpp.perform(() => {
             files.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
             soundboard.files = files;
             soundboard.page = 0;
-            soundboard.status = files.length + " files";
-            console.log("[soundboard] " + files.length + " audio files found");
+            soundboard.status = files.length + " files" + (files.length ? " from " + soundboard.root : "");
+            console.log("[soundboard] " + files.length + " audio files found" + (files.length ? " in " + soundboard.root : ""));
             if (files.length)
                 console.log("[soundboard] first: " + files[0].path);
             else if (soundboard.error)
                 console.log("[soundboard] " + soundboard.error);
+            else
+                console.log("[soundboard] nothing readable in " + soundboardMusicDir());
             return files.length;
         }
         // Ask Unity for the clip. A container Unity cannot decode returns an
@@ -3961,7 +4027,17 @@ Il2Cpp.perform(() => {
                     if (n)
                         sendNotification(n + " audio files, " + (Math.ceil(n / SOUND_PAGE_SIZE)) + " page(s)", false, 4);
                     else
-                        sendNotification("0 files" + (soundboard.error ? ": " + soundboard.error : " in Download"), false, 10);
+                        sendNotification("0 files - put audio in files/Music" + (soundboard.error ? " (" + soundboard.error + ")" : ""), false, 10);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Music Folder",
+                isTogglable: false,
+                toolTip: "The folder the game can always read. Drop audio there, then Rescan.",
+                method: () => {
+                    const dir = soundboardMusicDir();
+                    console.log("[soundboard] put audio in " + dir);
+                    sendNotification(dir, false, 10);
                 },
             }),
             new ButtonInfo({
