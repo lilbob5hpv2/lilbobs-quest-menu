@@ -3598,7 +3598,7 @@ Il2Cpp.perform(() => {
         const SOUND_PAGE_SIZE = 18;
         const soundboard = {
             files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
-            request: null, types: [], name: "", path: "", method: null, lastError: "",
+            request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0,
             clip: null, audio: null, recorder: null, recorderOrig: null,
         };
         // ---- folder walking --------------------------------------------------
@@ -3904,8 +3904,11 @@ Il2Cpp.perform(() => {
                 try {
                     const url = "file://" + encodeURI(soundboard.path);
                     const req = m.invoke(Il2Cpp.string(url), soundboardAudioType(m, type));
-                    if (!req || req.isNull())
+                    if (!req || req.isNull()) {
+                        soundboard.lastError = "no request (" + (SOUND_TYPE_NAMES[type] ?? type) + ")";
+                        console.log("[soundboard] GetAudioClip returned null for " + url);
                         continue;
+                    }
                     req.method("SendWebRequest").invoke();
                     soundboard.request = req;
                     soundboard.status = "loading " + soundboard.name;
@@ -3919,15 +3922,36 @@ Il2Cpp.perform(() => {
             soundboard.status = "can't load " + soundboard.name;
             return false;
         }
+        // Can this process open the file at all? Scoped storage lets the listing
+        // succeed and the read fail, which is worth saying plainly rather than
+        // reporting it as a decode failure.
+        function soundboardReadable(path) {
+            try {
+                const bytes = File.readAllBytes(path);
+                return bytes ? bytes.length : 0;
+            }
+            catch (e) {
+                console.log("[soundboard] read " + path + ": " + e);
+                return -1;
+            }
+        }
         function soundboardPlay(file) {
             soundboardStop();
             soundboard.lastError = "";
+            soundboard.size = 0;
             if (!file) {
                 sendNotification("No file", false, 3);
                 return;
             }
             soundboard.path = file.path;
             soundboard.name = file.name;
+            const size = soundboardReadable(file.path);
+            if (size <= 0) {
+                soundboard.lastError = size < 0 ? "file unreadable (permission)" : "empty file";
+                sendNotification("Can't load " + file.name + " - " + soundboard.lastError, false, 10);
+                return;
+            }
+            soundboard.size = size;
             const ext = file.path.slice(file.path.lastIndexOf(".") + 1).toLowerCase();
             soundboard.types = (SOUND_TYPES[ext] ?? [13, 20, 14]).slice();
             if (!soundboardStart())
@@ -4107,6 +4131,39 @@ Il2Cpp.perform(() => {
                     const dir = soundboardMusicDir();
                     console.log("[soundboard] put audio in " + dir);
                     sendNotification(dir, false, 10);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Debug Sound",
+                isTogglable: false,
+                toolTip: "Prints the last track, its size, the path and what the load failed on.",
+                method: () => {
+                    const msg = (soundboard.name || "(none)") + " " + (soundboard.size ? Math.round(soundboard.size / 1024) + "kb" : "0kb") +
+                        " - " + soundboard.status + " - " + (soundboard.lastError || "no error");
+                    console.log("[soundboard] " + msg + " - " + soundboard.path);
+                    sendNotification(msg, false, 10);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Storage Access",
+                isTogglable: false,
+                toolTip: "Opens this app's storage settings, so all-files access can be granted and the real Downloads folder becomes readable.",
+                method: () => {
+                    try {
+                        Java.perform(() => {
+                            const Intent = Java.use("android.content.Intent");
+                            const Uri = Java.use("android.net.Uri");
+                            const ctx = Java.use("android.app.ActivityThread").currentApplication().getApplicationContext();
+                            const i = Intent.$new("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", Uri.parse("package:" + ctx.getPackageName()));
+                            i.addFlags(0x10000000);
+                            ctx.startActivity(i);
+                        });
+                        sendNotification("Grant all files access, then Rescan", false, 6);
+                    }
+                    catch (e) {
+                        console.log("[soundboard] storage settings: " + e);
+                        sendNotification("Couldn't open storage settings", false, 6);
+                    }
                 },
             }),
             new ButtonInfo({
