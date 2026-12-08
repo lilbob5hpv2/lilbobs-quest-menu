@@ -863,15 +863,28 @@ Il2Cpp.perform(() => {
         // ---- what the title bar and the console call -------------------------
         globalThis.lilbobs = {
             disconnect: () => {
+                let left = false;
+                // LeaveRoom alone waits on a server round trip, so the room can
+                // still hold you for a moment. Disconnect closes the socket now,
+                // which is what drops you out of the lobby instantly.
                 try {
-                    PhotonNetwork.method("LeaveRoom", 1).invoke(true);
-                    console.log("[Lilbobs] Left the room.");
-                    return true;
+                    PhotonNetwork.method("LeaveRoom", 0).invoke();
+                    left = true;
                 }
-                catch (e) {
-                    console.log("[Lilbobs] Disconnect failed: " + e);
-                    return false;
+                catch (_) { }
+                try {
+                    PhotonNetwork.method("Disconnect", 0).invoke();
+                    left = true;
                 }
+                catch (_) {
+                    try {
+                        PhotonNetwork.method("LeaveRoom", 1).invoke(true);
+                        left = true;
+                    }
+                    catch (_) { }
+                }
+                console.log("[Lilbobs] Disconnected from the lobby.");
+                return left;
             },
             reconnect: () => {
                 try {
@@ -5193,13 +5206,14 @@ Il2Cpp.perform(() => {
         // the bar itself goes down first, so the buttons that sit on it draw over it
         const focused = mouseWin === w || dragWin === w;
         RR(0, 0, w.W, th, focused ? C.TitleBgActive : C.TitleBg, L_FRAME, 2, w.collapsed ? ALL_CORNERS : TOP_CORNERS);
-        // Title bar buttons live at the right edge: Disconnect on the main
-        // window, and X when the window was opened with a close ref.
-        let closeW = 0;
-        const disW = (w.order === 0 && !w.hud) ? textW("Disconnect") + 20 : 0;
-        if (disW) {
-            closeW += disW + 6;
-            const dx2 = w.W - closeW, dh2 = th - 8;
+        // Disconnect sits right after the title, so it stays on screen even when
+        // the window is wider than the view. The X stays at the right edge, for a
+        // window opened with a close ref.
+        const titleW = textW(title);
+        let disW = 0;
+        if (w.order === 0 && !w.hud) {
+            disW = textW("Disconnect") + 20;
+            const dx2 = th + titleW + 12, dh2 = th - 8;
             const db2 = behavior(title + "/##disconnect", dx2, 4, disW, dh2);
             RR(dx2, 4, disW, dh2, db2.held ? C.ButtonActive : db2.hov ? C.ButtonHovered : C.Button, L_FILL);
             T(dx2, 4, disW, dh2, "Disconnect", C.Text, ALIGN_CENTER, L_FRAME);
@@ -5209,11 +5223,13 @@ Il2Cpp.perform(() => {
                     left = !!(globalThis.lilbobs && globalThis.lilbobs.disconnect());
                 }
                 catch (_) { }
-                notify(left ? "Disconnected from the room" : "Not in a room", 3);
+                notify(left ? "Disconnected" : "Not in a room", 3);
             }
+            disW += 12;
         }
+        let closeW = 0;
         if (open) {
-            closeW += th;
+            closeW = th;
             const cb = behavior(title + "/##close", w.W - closeW, 0, th, th);
             if (cb.hov)
                 RR(w.W - closeW + 4, 4, th - 8, th - 8, cb.held ? C.ButtonActive : C.ButtonHovered, L_FILL);
@@ -5221,11 +5237,10 @@ Il2Cpp.perform(() => {
             if (cb.clicked)
                 open.v = false;
         }
-        const titleW = textW(title);
         let discordW = 0;
         if (w.order === 0 && DISCORD_URL) {
             discordW = textW("Discord") + 22;
-            const dx = th + titleW + 12, dh = th - 8;
+            const dx = th + titleW + 12 + disW, dh = th - 8;
             const db = behavior(title + "/##discord", dx, 4, discordW, dh);
             RR(dx, 4, discordW, dh, db.hov || db.held ? C.DiscordHovered : C.Discord, L_FILL);
             T(dx, 4, discordW, dh, "Discord", C.Text, ALIGN_CENTER, L_FRAME);
@@ -5239,7 +5254,7 @@ Il2Cpp.perform(() => {
             }
             discordW += 12;
         }
-        const tbx = th + titleW + 12 + discordW;
+        const tbx = th + titleW + 12 + disW + discordW;
         const tb = behavior(title + "/##title", tbx, 0, w.W - tbx - closeW, th);
         if (tb.hov && io.pressed && activeId === title + "/##title" && !isWrist(w)) {
             dragWin = w;
