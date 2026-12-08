@@ -360,6 +360,22 @@ Il2Cpp.perform(() => {
         const Text = UnityEngineUI.class("UnityEngine.UI.Text");
         const Font = UnityEngineTextRendering.class("UnityEngine.Font");
         const TextMeshPro = UnityTextMeshPro.class("TMPro.TextMeshPro");
+        // Handles the tabs below use that the original script never declared:
+        // TextMesh for the name tags, MeshRenderer for chams, AudioSource for
+        // the mute mods, Hashtable for the custom-properties spoof and the
+        // scoreboard class the anti-report hook reads.
+        const TextMesh = UnityEngineTextRendering.class("UnityEngine.TextMesh");
+        const MeshRenderer = UnityEngineCore.class("UnityEngine.MeshRenderer");
+        const AudioSource = (() => {
+            try {
+                return Il2Cpp.domain.assembly("UnityEngine.AudioModule").image.class("UnityEngine.AudioSource");
+            }
+            catch (_) {
+                return null;
+            }
+        })();
+        const Hashtable = Il2Cpp.corlib.class("System.Collections.Hashtable");
+        const GorillaScoreboard = AssemblyCSharp.class("GorillaScoreboard");
         const GorillaTagger = GorillaTaggerClass.field("_instance").value;
         const GorillaParent = GorillaParentClass.field("instance").value;
         const MonkeAgentInst = MonkeAgent.field("instance").value;
@@ -531,7 +547,25 @@ Il2Cpp.perform(() => {
             return GameObject.method("Find", 1).invoke(Il2Cpp.string(obj));
         }
         function playerIsLocal(player) {
+            if (player == null || player.handle.isNull())
+                return false;
             return player.method("get_isLocal").invoke();
+        }
+        function inRoom() {
+            try {
+                return !!PhotonNetwork.method("get_InRoom").invoke();
+            }
+            catch (_) {
+                return false;
+            }
+        }
+        function isFrozen() {
+            try {
+                return !!GTPlayer.field("disableMovement").value;
+            }
+            catch (_) {
+                return false;
+            }
         }
         function setPlayerName(name) {
             GorillaComputer.field("currentName").value = Il2Cpp.string(name);
@@ -669,12 +703,16 @@ Il2Cpp.perform(() => {
                     finalDistance = distance;
                 }
             }
-            let EndPosition;
-            if (gunLocked) {
+            let EndPosition = null;
+            if (gunLocked && lockTarget != null && !lockTarget.isNull()) {
                 EndPosition = getTransform(lockTarget).method("get_position").invoke();
             }
-            else {
+            else if (finalRay != null) {
                 EndPosition = finalRay.method("get_point").invoke();
+            }
+            // nothing hit: aim the pointer out into the sky instead of throwing on a null ray
+            if (EndPosition == null) {
+                EndPosition = Vector3.method("op_Addition").invoke(StartPosition, Vector3.method("op_Multiply").invoke(Direction, 512));
             }
             if (Vector3.method("op_Equality").invoke(EndPosition, zeroVector)) {
                 const farDirection = Vector3.method("op_Multiply").invoke(Direction, 512);
@@ -802,7 +840,7 @@ Il2Cpp.perform(() => {
                 this.method = config.method;
                 this.enableMethod = config.enableMethod;
                 this.disableMethod = config.disableMethod;
-                this.isTogglable = config.isTogglable ?? true;
+                this.isTogglable = config.isTogglable ?? config.isToggable ?? config.togglable ?? true;
                 this.toolTip = config.toolTip ?? undefined;
                 this.enabled = config.enabled ?? false;
             }
@@ -3055,6 +3093,64 @@ Il2Cpp.perform(() => {
         let nameTagObjects = [];
         let espFrameCount = 0;
         let espRigCache = [];
+        let chamsFrameCount = 0;
+        let nameTagFrameCount = 0;
+        let chamsRigs = [];
+        // Apply the through-wall shader to every remote rig and remember who was
+        // touched, so the disable path can put the normal shader back.
+        function chamsApply() {
+            const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+            for (let i = 0; i < all.length; i++) {
+                const rig = all.get(i);
+                if (playerIsLocal(rig))
+                    continue;
+                let known = false;
+                for (const r of chamsRigs)
+                    if (r.handle.equals(rig.handle)) {
+                        known = true;
+                        break;
+                    }
+                if (known)
+                    continue;
+                const renderers = rig.method("GetComponentsInChildren", 1).inflate(MeshRenderer).invoke();
+                for (let r = 0; r < renderers.length; r++) {
+                    const mat = renderers.get(r).method("get_material").invoke();
+                    mat.method("set_shader").invoke(TextShader);
+                }
+                chamsRigs.push(rig);
+            }
+        }
+        // Rebuild the name tags: 20 labels at most, and it picks up players who
+        // joined after the toggle. The host stays opaque so the renderer that
+        // TextMesh drives is never disabled, unlike the alpha-0 version.
+        function refreshNameTags() {
+            for (const entry of nameTagObjects)
+                try {
+                    Destroy(entry.host);
+                }
+                catch (_) { }
+            nameTagObjects = [];
+            const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+            for (let i = 0; i < all.length; i++) {
+                const rig = all.get(i);
+                if (playerIsLocal(rig))
+                    continue;
+                const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [1, 1, 1, 1]);
+                const label = addComponent(host, TextMesh);
+                if (!label)
+                    continue;
+                const name = rig.method("get_Creator")?.invoke()?.method("get_NickName")?.invoke()?.toString() ?? "Player";
+                label.method("set_text")?.invoke(Il2Cpp.string(name));
+                label.method("set_characterSize")?.invoke(0.07);
+                label.method("set_color")?.invoke([1, 1, 1, 1]);
+                const mr = getComponent(host, MeshRenderer);
+                if (mr) {
+                    mr.method("set_enabled").invoke(true);
+                    mr.method("get_material").invoke().method("set_shader").invoke(TextShader);
+                }
+                nameTagObjects.push({ host, rig });
+            }
+        }
         const ESP = [
             new ButtonInfo({
                 buttonText: "Tracers",
@@ -3191,23 +3287,23 @@ Il2Cpp.perform(() => {
                 isTogglable: true,
                 toolTip: "Renders all other players in their own colour through walls.",
                 enableMethod: () => {
+                    chamsFrameCount = 0;
+                    chamsRigs = [];
                     try {
-                        const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                        for (let i = 0; i < all.length; i++) {
-                            const rig = all.get(i);
-                            if (playerIsLocal(rig))
-                                continue;
-                            const renderers = rig.method("GetComponentsInChildren", 1).inflate(MeshRenderer).invoke();
-                            for (let r = 0; r < renderers.length; r++) {
-                                const rend = renderers.get(r);
-                                const mat = rend.method("get_material").invoke();
-                                mat.method("set_shader").invoke(TextShader);
-                            }
-                        }
+                        chamsApply();
                     }
                     catch (e) {
                         console.log("[Lilbobs] Chams: " + e);
                     }
+                },
+                // re-run the sweep so players who join later get the shader too
+                method: () => {
+                    if (chamsFrameCount++ % 45 !== 0)
+                        return;
+                    try {
+                        chamsApply();
+                    }
+                    catch (e) { }
                 },
                 disableMethod: () => {
                     try {
@@ -3225,37 +3321,29 @@ Il2Cpp.perform(() => {
                         }
                     }
                     catch (e) { }
+                    chamsRigs = [];
                 },
-                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "NameTag ESP",
                 isTogglable: true,
                 toolTip: "Shows player names above their heads, visible through walls.",
                 enableMethod: () => {
+                    nameTagFrameCount = 0;
                     try {
-                        const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                        for (let i = 0; i < all.length; i++) {
-                            const rig = all.get(i);
-                            if (playerIsLocal(rig))
-                                continue;
-                            const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
-                            const label = addComponent(host, TextMesh);
-                            const name = rig.method("get_Creator")?.invoke()?.method("get_NickName")?.invoke()?.toString() ?? "Player";
-                            label.method("set_text")?.invoke(Il2Cpp.string(name));
-                            label.method("set_characterSize")?.invoke(0.07);
-                            label.method("set_color")?.invoke([1, 1, 1, 1]);
-                            const mat = label.method("GetComponent", 1)?.inflate(MeshRenderer)?.invoke()?.method("get_material")?.invoke();
-                            if (mat)
-                                mat.method("set_shader")?.invoke(TextShader);
-                            nameTagObjects.push({ host, rig });
-                        }
+                        refreshNameTags();
                     }
                     catch (e) {
                         console.log("[Lilbobs] NameTag ESP enable: " + e);
                     }
                 },
                 method: () => {
+                    // rebuild now and then, so a player who joins still gets a tag
+                    if (nameTagFrameCount++ % 90 === 0)
+                        try {
+                            refreshNameTags();
+                        }
+                        catch (_) { }
                     for (const entry of nameTagObjects) {
                         try {
                             const pos = getTransform(entry.rig).method("get_position").invoke();

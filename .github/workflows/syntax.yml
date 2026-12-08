@@ -1,0 +1,18 @@
+name: syntax
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # parses the script without running it, so a stray brace or a broken
+      # template literal shows up with its line number
+      - name: Parse lilbobsclient.js
+        run: node --check lilbobsclient.js
