@@ -5190,6 +5190,9 @@ Il2Cpp.perform(() => {
         const arrow = behavior(title + "/##collapse", 0, 0, th, th);
         if (arrow.clicked)
             w.collapsed = !w.collapsed;
+        // the bar itself goes down first, so the buttons that sit on it draw over it
+        const focused = mouseWin === w || dragWin === w;
+        RR(0, 0, w.W, th, focused ? C.TitleBgActive : C.TitleBg, L_FRAME, 2, w.collapsed ? ALL_CORNERS : TOP_CORNERS);
         // Title bar buttons live at the right edge: Disconnect on the main
         // window, and X when the window was opened with a close ref.
         let closeW = 0;
@@ -5244,8 +5247,6 @@ Il2Cpp.perform(() => {
             dragLX = mouseX;
             dragLY = mouseY;
         }
-        const focused = mouseWin === w || dragWin === w;
-        RR(0, 0, w.W, th, focused ? C.TitleBgActive : C.TitleBg, L_FRAME, 2, w.collapsed ? ALL_CORNERS : TOP_CORNERS);
         if (arrow.hov)
             RR(4, 4, th - 8, th - 8, C.ButtonHovered, L_FILL);
         T(0, 0, th, th, w.collapsed ? "\u25BA" : "\u25BC", C.Text, ALIGN_CENTER, L_FRAME);
