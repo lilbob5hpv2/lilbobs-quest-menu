@@ -814,35 +814,80 @@ Il2Cpp.perform(() => {
             console.log("[Lilbobs Client] colour send path: " + colorSend.path);
             return colorSend;
         }
+        // The TypeScript menu sends the colour with the rig's SendRPC wrapper and
+        // Il2Cpp.reference(..., FLOAT) arguments, and a colour sent that way is
+        // seen by everyone. That is the first path tried here; the game's own
+        // sender and the bare PhotonView are the fallbacks for builds that no
+        // longer carry that wrapper.
+        function floatArray(values) {
+            try {
+                return Il2Cpp.array(SystemObject, values.map((v) => Il2Cpp.reference(v, Il2Cpp.Type.Enum.FLOAT)));
+            }
+            catch (_) {
+                return Il2Cpp.array(SystemObject, values);
+            }
+        }
+        // one line per failing path, not one per frame
+        const colorSendLogged = {};
+        function logColorSend(what, e) {
+            if (colorSendLogged[what])
+                return;
+            colorSendLogged[what] = true;
+            console.log("[Lilbobs Client] colour " + what + ": " + e);
+        }
         function sendColor(color) {
             if (!inRoom())
                 return false;
-            const r = clampColor(color[0]), g = clampColor(color[1]), b = clampColor(color[2]);
+            const rgb = [clampColor(color[0]), clampColor(color[1]), clampColor(color[2])];
             const path = resolveColorSend();
+            const name = path.rpc || "RPC_InitializeNoobMaterial";
+            let rig = null;
             try {
-                if (path.sender && path.onTagger) {
-                    GorillaTagger.method(path.sender, 3).invoke(r, g, b);
-                    return true;
-                }
-                const rig = GorillaTagger.method("get_myVRRig").invoke();
+                rig = GorillaTagger.method("get_myVRRig").invoke();
                 if (!rig || rig.isNull())
-                    return false;
-                // the game's own sender: it builds the RPC arguments itself,
-                // so the three floats stay floats on the wire
-                if (path.sender) {
-                    rig.method(path.sender, 3).invoke(r, g, b);
+                    rig = null;
+            }
+            catch (e) {
+                logColorSend("rig", e);
+            }
+            // 1. the rig's own SendRPC wrapper, the call the TypeScript menu
+            //    makes: it resolves the overload and takes the arg array as is
+            if (rig) {
+                try {
+                    rig.method("SendRPC", 3)
+                        .overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                        .invoke(Il2Cpp.string(name), 0, floatArray(rgb));
                     return true;
                 }
+                catch (e) {
+                    logColorSend("send", e);
+                }
+            }
+            // 2. the game's own sender: it builds the RPC arguments itself, so
+            //    the three floats are marshalled as floats by the game
+            if (path.sender && (path.onTagger || rig)) {
+                try {
+                    (path.onTagger ? GorillaTagger : rig).method(path.sender, 3)
+                        .invoke(rgb[0], rgb[1], rgb[2]);
+                    return true;
+                }
+                catch (e) {
+                    logColorSend("sender", e);
+                }
+            }
+            // 3. the rig's PhotonView, for a rig that has neither wrapper
+            if (!rig)
+                return false;
+            try {
                 const view = rigPhotonView(rig);
                 if (!view)
                     return false;
                 view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
-                    .invoke(Il2Cpp.string(path.rpc || "RPC_InitializeNoobMaterial"), 0,
-                        Il2Cpp.array(SystemObject, [r, g, b]));
+                    .invoke(Il2Cpp.string(name), 0, floatArray(rgb));
                 return true;
             }
             catch (e) {
-                console.log("[Lilbobs Client] colour RPC: " + e);
+                logColorSend("view", e);
                 return false;
             }
         }
@@ -2380,9 +2425,14 @@ Il2Cpp.perform(() => {
                 isTogglable: true,
                 toolTip: "Cycles your colour through the rainbow. Your rig is painted every frame and the colour goes to everyone once a second.",
                 enableMethod: () => {
-                    // says which VRRig path this build offered, so a build where
-                    // the colour still will not travel is visible in the log
-                    sendNotification("RGB Monke: " + resolveColorSend().path);
+                    // paint and send straight away, and say which VRRig path this
+                    // build offered, so a build where the colour still will not
+                    // travel shows it in the log
+                    const path = resolveColorSend();
+                    const rgb = hueToRgb(rgbMonkeHue);
+                    paintRig(rgb);
+                    const sent = inRoom() ? sendColor(rgb) : false;
+                    sendNotification("RGB Monke: " + path.path + (sent ? ", sent" : ", no room"));
                 },
                 method: () => {
                     rgbMonkeHue = (rgbMonkeHue + 0.06 * Math.max(0.001, deltaTime)) % 1.0;
