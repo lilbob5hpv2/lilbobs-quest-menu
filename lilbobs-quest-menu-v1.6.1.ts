@@ -8,6 +8,9 @@
 //     Gorilla Tag build: no glyph meshes, no exception, so the menu rendered
 //     as bare cubes with no text. Labels now go through TextMeshPro using the
 //     game's own font asset, with uGUI Text as a fallback.
+//   - Labels sit flush on the panel. They keep the original x 0.11 plane and
+//     get a material with the depth test disabled, instead of being pushed
+//     forward off the menu where perspective skews them.
 //   - Tag All / Tag Gun now use the real VRRig list and the static
 //     GorillaGameModes.GameMode.ReportTag(NetPlayer) path, with the
 //     GameMode(Clone) RPC_ReportTag fallback.
@@ -371,16 +374,44 @@ Il2Cpp.perform(() => {
     }
 
     // ── Menu geometry ───────────────────────────────────────────────────────
-    // Every solid in the menu lives inside local x 0.05..0.15: the backing slab
-    // spans 0.05..0.15 and each button cube spans 0.06..0.15. The original
-    // layout put labels at x 0.11, i.e. inside the cube volume, and relied on
-    // the UI shader ignoring the depth buffer to keep them visible. TMP's
-    // distance-field shader does test depth, so labels at 0.11 would be hidden
-    // by the cube they belong to. 0.16 is one millimetre in front of the
-    // front-most face, which makes visibility a property of the geometry
-    // instead of a property of whichever shader ended up on the material.
-    const LABEL_X = 0.16;
+    // Labels belong on the same plane as the button cubes they name: the cube
+    // centre is at x 0.105 and the label plane at 0.11, exactly as the original
+    // menu had it.
+    //
+    // Offsetting the label further forward to dodge the cube is the wrong fix.
+    // That offset points at the viewer, so perspective makes the text render
+    // larger than its button and slide sideways off it. Visibility is handled
+    // in forceLabelVisible() by making the text ignore the depth buffer
+    // instead, which is what the original uGUI shader did implicitly.
+    const LABEL_X = 0.11;
     const LABEL_SIZE: [number, number] = [1, 0.1];
+
+    // UnityEngine.Rendering.CompareFunction.Always. A label shares its plane
+    // with the cube it names, so with a normal depth test the cube wins and the
+    // text disappears inside it. The original menu never hit this because the
+    // uGUI text shader does not write or test depth; TMP does. Setting _ZTest
+    // reproduces the old behaviour without moving the label off the panel.
+    const ZTEST_ALWAYS = 8;
+
+    // A TMP label shares its font asset's material with every other label, so
+    // the override has to go on the per-object instance. TMP's fontMaterial
+    // getter creates that instance on first access; fontSharedMaterial is the
+    // shared one and must not be touched, or the game's own UI would inherit
+    // the change too.
+    function forceLabelVisible(graphic: any): void {
+        try {
+            const material = graphic.method("get_fontMaterial").invoke();
+            if (!objectAlive(material)) return;
+
+            // Always pass the depth test, and never write depth, so a label
+            // draws over the panel it is printed on instead of being buried in
+            // it.
+            try { material.method("SetInt").invoke(Il2Cpp.string("_ZTest"), ZTEST_ALWAYS); } catch (_) {}
+            try { material.method("SetInt").invoke(Il2Cpp.string("_ZWrite"), 0); } catch (_) {}
+        } catch (_) {
+            // uGUI Text path: no font material; its shader already ignores depth.
+        }
+    }
 
     function vec3(x: number, y: number, z: number): any {
         try {
@@ -796,8 +827,10 @@ Il2Cpp.perform(() => {
                     Destroy(carrier);
                     continue;
                 }
-                // TMP draws depth-tested and the menu's own cubes sit behind
-                // the label plane, so nothing here forces a draw ordering.
+                // The label shares its plane with the button cube it names, so
+                // the depth test is disabled on its material rather than moving
+                // the label forward off the panel.
+                forceLabelVisible(label);
                 reportFontOnce(appliedFont, "TMP");
                 return;
             } catch (error) {
