@@ -836,7 +836,7 @@ Il2Cpp.perform(() => {
         // ---- report board watch ---------------------------------------------
         // Anyone who comes within half a metre of a report board trips the
         // disconnect, which is the same reaction the board is watched for.
-        const reportWatch = { on: false, points: [], nextScan: 0, radius: 0.5 };
+        const reportWatch = { on: false, points: [], nextScan: 0, radius: 0.5, rigs: [], nextRigs: 0 };
         function reportWatchScan() {
             const pts = [];
             // the scoreboard rows carry the report buttons
@@ -871,37 +871,53 @@ Il2Cpp.perform(() => {
             if (!reportWatch.on)
                 return;
             if (frameCount >= reportWatch.nextScan) {
-                reportWatch.nextScan = frameCount + 300;
+                reportWatch.nextScan = frameCount + 600;
                 const n = reportWatchScan();
                 console.log("[mods] report watch: " + n + " board point(s)");
             }
             const pts = reportWatch.points;
             if (!pts.length)
                 return;
-            try {
-                const rigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                for (let i = 0; i < rigs.length; i++) {
-                    const rig = rigs.get(i);
-                    if (playerIsLocal(rig))
-                        continue;
-                    const rp = getTransform(rig).method("get_position").invoke();
+            // The rig list refreshes on its own timer: FindObjectsOfType over the
+            // whole scene every frame is what made this lag. The transforms are
+            // cached with it, so the frame only reads positions.
+            if (frameCount >= reportWatch.nextRigs) {
+                reportWatch.nextRigs = frameCount + 30;
+                const rigs = [];
+                try {
+                    const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                    for (let i = 0; i < all.length; i++) {
+                        const rig = all.get(i);
+                        if (!rig || rig.isNull() || playerIsLocal(rig))
+                            continue;
+                        const t = getTransform(rig);
+                        if (t && !t.isNull())
+                            rigs.push(t);
+                    }
+                }
+                catch (_) { }
+                reportWatch.rigs = rigs;
+            }
+            const r = reportWatch.radius, r2 = r * r;
+            for (const t of reportWatch.rigs) {
+                try {
+                    const rp = t.method("get_position").invoke();
                     if (!rp || rp.isNull())
                         continue;
                     const x = rp.field("x").value, y = rp.field("y").value, z = rp.field("z").value;
                     for (const p of pts) {
-                        const d = Math.hypot(x - p[0], y - p[1], z - p[2]);
-                        if (d > reportWatch.radius)
+                        const dx = x - p[0], dy = y - p[1], dz = z - p[2];
+                        if (dx * dx + dy * dy + dz * dz > r2)
                             continue;
                         reportWatch.on = false;
-                        console.log("[mods] report watch: a player is " + d.toFixed(2) + "m from the board - leaving");
+                        reportWatch.rigs = [];
+                        console.log("[mods] report watch: a player is " + Math.sqrt(dx * dx + dy * dy + dz * dz).toFixed(2) + "m from the board - leaving");
                         sendNotification("Someone at the report board - left", false, 6);
                         globalThis.lilbobs.disconnect();
                         return;
                     }
                 }
-            }
-            catch (e) {
-                console.log("[mods] report watch: " + e);
+                catch (_) { }
             }
         }
         // Drops kick / ban RPCs before this client acts on them.
@@ -4117,7 +4133,7 @@ Il2Cpp.perform(() => {
         // Writes the track's samples into the microphone clip the game itself
         // records from, so the voice pipeline sends it as your voice. That is the
         // route that goes through your mic rather than around it.
-        const micRoute = { on: false, clip: null, samples: null, count: 0, channels: 1, rate: 0, pos: 0, buf: null, bufBase: null, bufLen: 0, frame: 0 };
+        const micRoute = { on: false, clip: null, samples: null, count: 0, channels: 1, rate: 0, pos: 0, buf: null, bufBase: null, bufLen: 0, out: null, frame: 0 };
         // An Il2Cpp float[] with its data pointer, for AudioClip GetData/SetData.
         function soundboardFloatArray(count) {
             const arr = Il2Cpp.array(Il2Cpp.corlib.class("System.Single"), Math.max(1, count));
@@ -4190,12 +4206,13 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
-        // Every other frame the clip is filled again, so wherever the recorder is
-        // reading from it, it gets the track.
+        // Every fourth frame the clip is filled again, so wherever the recorder is
+        // reading from it, it is reading the track. The buffers are made once:
+        // allocating and copying sample by sample is what made this lag.
         function micRoutePoll() {
             if (!micRoute.on || !micRoute.samples)
                 return;
-            if (micRoute.frame++ % 2 !== 0)
+            if (micRoute.frame++ % 4 !== 0)
                 return;
             const target = micRouteTarget();
             if (!target)
@@ -4207,11 +4224,17 @@ Il2Cpp.perform(() => {
                     micRoute.buf = made.arr;
                     micRoute.bufBase = made.base;
                     micRoute.bufLen = total;
+                    micRoute.out = null;
                 }
-                const out = new Float32Array(total);
-                const src = micRoute.samples, len = src.length;
-                for (let i = 0; i < total; i++)
-                    out[i] = src[(micRoute.pos + i) % len];
+                if (!micRoute.out || micRoute.out.length !== total)
+                    micRoute.out = new Float32Array(total);
+                const out = micRoute.out, src = micRoute.samples, len = src.length;
+                // two copies instead of a modulo per sample
+                const start = micRoute.pos % len;
+                const head = Math.min(len - start, total);
+                out.set(src.subarray(start, start + head), 0);
+                if (head < total)
+                    out.set(src.subarray(0, total - head), head);
                 micRoute.bufBase.writeByteArray(out.buffer);
                 target.method("SetData", 2).invoke(micRoute.buf, 0);
                 micRoute.pos = (micRoute.pos + total) % len;
