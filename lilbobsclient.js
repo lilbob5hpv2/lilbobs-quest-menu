@@ -287,16 +287,21 @@ Il2Cpp.perform(() => {
         let currentNotification = "";
         let notifactionResetTime = 0;
         // ---- il2cpp lookups ----------------------------------------------
-        const images = {
-            "Assembly-CSharp": Il2Cpp.domain.assembly("Assembly-CSharp").image,
-            "UnityEngine.CoreModule": Il2Cpp.domain.assembly("UnityEngine.CoreModule").image,
-            "UnityEngine.PhysicsModule": Il2Cpp.domain.assembly("UnityEngine.PhysicsModule").image,
-            "UnityEngine.UIModule": Il2Cpp.domain.assembly("UnityEngine.UIModule").image,
-            "UnityEngine.UI": Il2Cpp.domain.assembly("UnityEngine.UI").image,
-            "UnityEngine.TextRenderingModule": Il2Cpp.domain.assembly("UnityEngine.TextRenderingModule").image,
-            "PhotonUnityNetworking": Il2Cpp.domain.assembly("PhotonUnityNetworking").image,
-            "Unity.TextMeshPro": Il2Cpp.domain.assembly("Unity.TextMeshPro").image,
-        };
+        // One assembly that this build does not ship must not take the rest of
+        // the menu with it, so each image is resolved on its own.
+        const images = {};
+        for (const name of ["Assembly-CSharp", "UnityEngine.CoreModule", "UnityEngine.PhysicsModule",
+            "UnityEngine.UIModule", "UnityEngine.UI", "UnityEngine.TextRenderingModule",
+            "PhotonUnityNetworking", "Unity.TextMeshPro"]) {
+            try {
+                const asm = Il2Cpp.domain.assembly(name);
+                images[name] = asm ? asm.image : null;
+            }
+            catch (e) {
+                console.log("[mods] assembly not in this build: " + name);
+                images[name] = null;
+            }
+        }
         const AssemblyCSharp = images["Assembly-CSharp"];
         const UnityEngineCore = images["UnityEngine.CoreModule"];
         const UnityEnginePhysics = images["UnityEngine.PhysicsModule"];
@@ -317,19 +322,60 @@ Il2Cpp.perform(() => {
             }
             return pollerInstance;
         }
-        const GorillaTaggerClass = AssemblyCSharp.class("GorillaTagger");
-        const GTPlayerClass = AssemblyCSharp.class("GorillaLocomotion.GTPlayer");
-        const VRRig = AssemblyCSharp.class("VRRig");
-        const MonkeAgent = AssemblyCSharp.class("MonkeAgent");
-        const GorillaParentClass = AssemblyCSharp.class("GorillaParent");
-        const NetworkSystemClass = AssemblyCSharp.class("NetworkSystem");
-        const GorillaReportButton = AssemblyCSharp.class("GorillaReportButton");
-        const FreeHoverboardManager = AssemblyCSharp.class("FreeHoverboardManager").method("get_instance").invoke();
-        const GameMode = AssemblyCSharp.class("GorillaGameModes.GameMode");
-        const FriendshipGroupDetection = AssemblyCSharp.class("GorillaTagScripts.FriendshipGroupDetection").method("get_Instance").invoke();
-        const GorillaVelocityTracker = AssemblyCSharp.class("GorillaLocomotion.Climbing.GorillaVelocityTracker");
-        const PhotonNetwork = PhotonUnityNetworking.class("Photon.Pun.PhotonNetwork");
-        const RpcTarget = PhotonUnityNetworking.class("Photon.Pun.RpcTarget");
+        // A class that isn't in this build must not take the whole menu down.
+        // cls() returns null instead of throwing and get() swallows a missing
+        // instance, so a renamed or stripped class only switches off the mods
+        // that need it - the menu itself still opens.
+        function cls(asmOrImage, name) {
+            try {
+                return asmOrImage.class(name);
+            }
+            catch (e) {
+                console.log("[mods] class not in this build: " + name);
+                return null;
+            }
+        }
+        function get(fn, what) {
+            try {
+                const v = fn();
+                if (v === undefined || v === null)
+                    throw new Error("null");
+                return v;
+            }
+            catch (e) {
+                console.log("[mods] " + what + " unavailable (" + e + ")");
+                return null;
+            }
+        }
+        // GTPlayer has been Player on some builds
+        const GorillaTaggerClass = cls(AssemblyCSharp, "GorillaTagger");
+        const GTPlayerClass = cls(AssemblyCSharp, "GorillaLocomotion.GTPlayer") ?? cls(AssemblyCSharp, "Player");
+        const VRRig = cls(AssemblyCSharp, "VRRig");
+        const MonkeAgent = cls(AssemblyCSharp, "MonkeAgent");
+        const GorillaParentClass = cls(AssemblyCSharp, "GorillaParent");
+        const NetworkSystemClass = cls(AssemblyCSharp, "NetworkSystem");
+        const GorillaReportButton = cls(AssemblyCSharp, "GorillaReportButton");
+        const FreeHoverboardManager = get(() => cls(AssemblyCSharp, "FreeHoverboardManager").method("get_instance").invoke(), "FreeHoverboardManager");
+        const GameMode = cls(AssemblyCSharp, "GorillaGameModes.GameMode");
+        const FriendshipGroupDetection = get(() => cls(AssemblyCSharp, "GorillaTagScripts.FriendshipGroupDetection").method("get_Instance").invoke(), "FriendshipGroupDetection");
+        const GorillaVelocityTracker = cls(AssemblyCSharp, "GorillaLocomotion.Climbing.GorillaVelocityTracker");
+        const PhotonNetwork = cls(PhotonUnityNetworking, "Photon.Pun.PhotonNetwork");
+        const RpcTarget = cls(PhotonUnityNetworking, "Photon.Pun.RpcTarget");
+        const ScoreboardCls = (() => {
+            for (const n of ["GorillaScoreboard", "GorillaScoreBoard", "GorillaPlayerScoreboardLine", "GorillaScoreboardLine", "GorillaReportButton"]) {
+                const k = cls(AssemblyCSharp, n);
+                if (k)
+                    return k;
+            }
+            // last resort: whatever this build calls its scoreboard class
+            try {
+                for (const k of AssemblyCSharp.classes)
+                    if (/score ?board/i.test(k.name))
+                        return k;
+            }
+            catch (_) { }
+            return null;
+        })();
         const GameObject = UnityEngineCore.class("UnityEngine.GameObject");
         const Object = UnityEngineCore.class("UnityEngine.Object");
         const SystemObject = Il2Cpp.corlib.class("System.Object");
@@ -359,7 +405,7 @@ Il2Cpp.perform(() => {
         const GraphicRaycaster = UnityEngineUI.class("UnityEngine.UI.GraphicRaycaster");
         const Text = UnityEngineUI.class("UnityEngine.UI.Text");
         const Font = UnityEngineTextRendering.class("UnityEngine.Font");
-        const TextMeshPro = UnityTextMeshPro.class("TMPro.TextMeshPro");
+        const TextMeshPro = cls(UnityTextMeshPro, "TMPro.TextMeshPro");
         // Handles the tabs below use that the original script never declared:
         // TextMesh for the name tags, MeshRenderer for chams, AudioSource for
         // the mute mods, Hashtable for the custom-properties spoof and the
@@ -368,23 +414,23 @@ Il2Cpp.perform(() => {
         const MeshRenderer = UnityEngineCore.class("UnityEngine.MeshRenderer");
         const AudioSource = (() => {
             try {
-                return Il2Cpp.domain.assembly("UnityEngine.AudioModule").image.class("UnityEngine.AudioSource");
+                const asm = Il2Cpp.domain.assembly("UnityEngine.AudioModule");
+                return asm ? asm.image.class("UnityEngine.AudioSource") : null;
             }
             catch (_) {
                 return null;
             }
         })();
         const Hashtable = Il2Cpp.corlib.class("System.Collections.Hashtable");
-        const GorillaScoreboard = AssemblyCSharp.class("GorillaScoreboard");
-        const GorillaTagger = GorillaTaggerClass.field("_instance").value;
-        const GorillaParent = GorillaParentClass.field("instance").value;
-        const MonkeAgentInst = MonkeAgent.field("instance").value;
-        const NetworkSystem = NetworkSystemClass.field("Instance").value;
-        const rigidbody = GorillaTagger.field("<rigidbody>k__BackingField").value;
-        const LocalRig = GorillaTagger.field("offlineVRRig").value;
-        const GTPlayer = GTPlayerClass.field("_instance").value;
-        const GorillaComputer = Il2Cpp.domain.assembly("Assembly-CSharp").image.class("GorillaNetworking.GorillaComputer").field("instance").value;
-        const GorillaComputerCls = AssemblyCSharp.class("GorillaNetworking.GorillaComputer");
+        const GorillaTagger = get(() => GorillaTaggerClass.field("_instance").value, "GorillaTagger");
+        const GorillaParent = get(() => GorillaParentClass.field("instance").value, "GorillaParent");
+        const MonkeAgentInst = get(() => MonkeAgent.field("instance").value, "MonkeAgent");
+        const NetworkSystem = get(() => NetworkSystemClass.field("Instance").value, "NetworkSystem");
+        const rigidbody = get(() => GorillaTagger.field("<rigidbody>k__BackingField").value, "local rigidbody");
+        const LocalRig = get(() => GorillaTagger.field("offlineVRRig").value, "offlineVRRig");
+        const GTPlayer = get(() => GTPlayerClass.field("_instance").value, "GTPlayer");
+        const GorillaComputerCls = cls(AssemblyCSharp, "GorillaNetworking.GorillaComputer");
+        const GorillaComputer = get(() => GorillaComputerCls.field("instance").value, "GorillaComputer");
         // ---- Computer Interface implementation (dump-verified) ----------------
         // screenText is a GorillaText object (field: currentText : string)
         // JoinQueue(string queue, bool leaveBeforeJoin) - real join method
@@ -503,14 +549,14 @@ Il2Cpp.perform(() => {
         // -----------------------------------------------------------------------
         const UberShader = Shader.method("Find").invoke(Il2Cpp.string("GorillaTag/UberShader"));
         const TextShader = Shader.method("Find").invoke(Il2Cpp.string("GUI/Text Shader"));
-        const GorillaSurfaceOverride = AssemblyCSharp.class("GorillaSurfaceOverride");
+        const GorillaSurfaceOverride = cls(AssemblyCSharp, "GorillaSurfaceOverride");
         const zeroVector = Vector3.field("zeroVector").value;
         const oneVector = Vector3.field("oneVector").value;
         const identityQuaternion = Quaternion.field("identityQuaternion").value;
-        const leftHandTransform = GorillaTagger.field("leftHandTransform").value;
-        const rightHandTransform = GorillaTagger.field("rightHandTransform").value;
-        const headCollider = GorillaTagger.field("headCollider").value;
-        const bodyCollider = GorillaTagger.field("bodyCollider").value;
+        const leftHandTransform = get(() => GorillaTagger.field("leftHandTransform").value, "leftHandTransform");
+        const rightHandTransform = get(() => GorillaTagger.field("rightHandTransform").value, "rightHandTransform");
+        const headCollider = get(() => GorillaTagger.field("headCollider").value, "headCollider");
+        const bodyCollider = get(() => GorillaTagger.field("bodyCollider").value, "bodyCollider");
         const punchLastLeft = [zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector];
         const punchLastRight = [zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector];
         let LPrev = Vector3.field("zeroVector").value;
@@ -519,10 +565,19 @@ Il2Cpp.perform(() => {
         let RVel = Vector3.field("zeroVector").value;
         let AvgVel = Vector3.field("zeroVector").value;
         let righthand = false;
-        const arial = Resources
-            .method("GetBuiltinResource", 1)
-            .inflate(Font)
-            .invoke(Il2Cpp.string("Arial.ttf"));
+        // Arial is stripped on a retail build, so this handle is allowed to come
+        // back null instead of aborting the whole mod block at load.
+        const arial = (() => {
+            try {
+                return Resources
+                    .method("GetBuiltinResource", 1)
+                    .inflate(Font)
+                    .invoke(Il2Cpp.string("Arial.ttf"));
+            }
+            catch (_) {
+                return null;
+            }
+        })();
         // ---- helpers ------------------------------------------------------
         function Destroy(object) {
             Object.method("Destroy", 1).invoke(object);
@@ -602,7 +657,7 @@ Il2Cpp.perform(() => {
         // Client-sided cosmetics: CosmeticSwapper.SwapInCosmetic renders a cosmetic on a rig
         // locally without the networked equip/ownership RPC, so only you see it and it isn't
         // saved or broadcast to other players.
-        const CosmeticSwapperClass = AssemblyCSharp.class("GorillaTag.Cosmetics.CosmeticSwapper");
+        const CosmeticSwapperClass = cls(AssemblyCSharp, "GorillaTag.Cosmetics.CosmeticSwapper");
         function previewCosmeticLocally(cosmeticId) {
             try {
                 const instances = Object.method("FindObjectsOfType").inflate(CosmeticSwapperClass).invoke();
@@ -2486,7 +2541,11 @@ Il2Cpp.perform(() => {
                 toolTip: "Disconnects you the instant someone opens the report UI on your scoreboard row.",
                 method: () => {
                     try {
-                        const scr = Object.method("FindObjectOfType")?.inflate(GorillaScoreboard)?.invoke();
+                        if (ScoreboardCls == null) {
+                            console.log("[Lilbobs] Anti Report: no scoreboard class in this build.");
+                            return;
+                        }
+                        const scr = Object.method("FindObjectOfType")?.inflate(ScoreboardCls)?.invoke();
                         if (!scr || scr.handle.isNull())
                             return;
                         const reportHook = scr.method("PressedReportButton", 0);
@@ -3393,8 +3452,9 @@ Il2Cpp.perform(() => {
                     e.src.enabled = e.togglable && e.enabled;
         }
         // ---- per-frame driver (same hook point the original client used) --------
-        const LateUpdate = GTPlayer.method("LateUpdate");
-        LateUpdate.implementation = function () {
+        const LateUpdate = GTPlayer != null ? GTPlayer.method("LateUpdate") : null;
+        if (LateUpdate != null)
+            LateUpdate.implementation = function () {
             const poller = getPoller();
             if (poller != null) {
                 leftPrimary = poller.field("leftControllerPrimaryButton").value;
@@ -3505,8 +3565,9 @@ Il2Cpp.perform(() => {
             return lateUpdateResult;
         };
         console.log("[mods] loaded " + allMods.length + " mods");
-        // Custom boards
-        {
+        // Custom boards and the motd text: this whole section is optional, so an
+        // object path that differs on this build only loses the boards.
+        try {
             let boardIndex = 0;
             const forest = getTransform(getObject("Environment Objects/LocalObjects_Prefab/TreeRoom"));
             const childCount = forest.method("get_childCount").invoke();
@@ -3584,6 +3645,9 @@ Il2Cpp.perform(() => {
             catch (e) {
                 console.log("[Lilbobs Client] Welcome/Code of Conduct board rewrite failed: " + e);
             }
+        }
+        catch (e) {
+            console.log("[Lilbobs Client] boards/motd rewrite failed: " + e);
         }
         // ---- expose CI to REPL (ci.joinRoom / ci.setName / etc.) ----
         globalThis.ci = {
