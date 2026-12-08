@@ -11,6 +11,14 @@
 //   - Labels sit flush on the panel. They keep the original x 0.11 plane and
 //     get a material with the depth test disabled, instead of being pushed
 //     forward off the menu where perspective skews them.
+//   - Labels are centred on their own rect. The RectTransform a Graphic gets
+//     on a primitive has no centred pivot, so sizeDelta used to grow the rect
+//     away from the button centre and the glyphs centred inside it, landing
+//     every label half a rect up and sideways off its button. Anchors, pivot
+//     and local position are now pinned to the centre, and the rect is sized
+//     just inside the button face so long names no longer overhang it.
+//   - Label rotation and position are local, so the text travels, turns and
+//     scales with the panel instead of sitting at fixed world coordinates.
 //   - Tag All / Tag Gun now use the real VRRig list and the static
 //     GorillaGameModes.GameMode.ReportTag(NetPlayer) path, with the
 //     GameMode(Clone) RPC_ReportTag fallback.
@@ -384,7 +392,13 @@ Il2Cpp.perform(() => {
     // in forceLabelVisible() by making the text ignore the depth buffer
     // instead, which is what the original uGUI shader did implicitly.
     const LABEL_X = 0.11;
-    const LABEL_SIZE: [number, number] = [1, 0.1];
+
+    // A button face is 0.9 long and 0.08 thick. The label rect is turned
+    // Euler(180, 90, 90), which maps its own x onto the button's length and
+    // its own y onto the button's thickness, so these are the same axes the
+    // old [1, 0.1] was measured in: slightly over the face in both, which is
+    // why long names ran past the ends of their button. Just inside instead.
+    const LABEL_SIZE: [number, number] = [0.86, 0.072];
 
     // UnityEngine.Rendering.CompareFunction.Always. A label shares its plane
     // with the cube it names, so with a normal depth test the cube wins and the
@@ -774,11 +788,33 @@ Il2Cpp.perform(() => {
             return carrier;
         };
 
+        // A Graphic added to a CreatePrimitive object inherits a RectTransform
+        // whose anchors and pivot are not centred. sizeDelta then grows the rect
+        // away from the button centre and TMP centres its glyphs inside that
+        // rect, so every label lands half a rect up and sideways off its button.
+        // With the pivot centred, localPosition is the middle of the label.
         const place = (graphic: any) => {
             const rectTransform = getComponent(graphic, RectTransform);
+            const centre = vec2(0.5, 0.5);
+            rectTransform.method("set_anchorMin").invoke(centre);
+            rectTransform.method("set_anchorMax").invoke(centre);
+            rectTransform.method("set_pivot").invoke(centre);
             rectTransform.method("set_sizeDelta").invoke(sizeVec);
-            rectTransform.method("set_position").invoke(vec3(LABEL_X, labelY, labelZ));
-            rectTransform.method("set_rotation").invoke(Quaternion.method("Euler").invoke(180.0, 90.0, 90.0));
+
+            // localPosition, not position: the label has to travel, turn and
+            // scale with the panel it is printed on rather than hold fixed
+            // world coordinates of its own.
+            rectTransform.method("set_localPosition").invoke(vec3(LABEL_X, labelY, labelZ));
+            rectTransform.method("set_localScale").invoke(oneVector);
+
+            const labelRotation = Quaternion.method("Euler").invoke(180.0, 90.0, 90.0);
+            try {
+                rectTransform.method("set_localRotation").invoke(labelRotation);
+            } catch (_) {
+                // Older bindings expose the world setter only; the carrier
+                // starts unrotated, so the two agree at build time.
+                rectTransform.method("set_rotation").invoke(labelRotation);
+            }
         };
 
         // Preferred path: TextMeshPro. Even with no explicit font it falls back
@@ -1761,29 +1797,29 @@ Il2Cpp.perform(() => {
             addComponent(canvasObject, GraphicRaycaster);
             canvas.method("set_renderMode").invoke(2);
             canvasScaler.method("set_dynamicPixelsPerUnit").invoke(1000.0);
-            renderMenuText(canvasObject, menuName + `<color=grey>[</color><color=white>${currentPage + 1}</color><color=grey>]</color>`, textColor, [0.11, 0, 0.175], [1, 0.1]);
+            renderMenuText(canvasObject, menuName + `<color=grey>[</color><color=white>${currentPage + 1}</color><color=grey>]</color>`, textColor, [0.11, 0, 0.175]);
             if (time > notifactionResetTime) currentNotification = "";
-            renderMenuText(canvasObject, currentNotification, textColor, [0.11, 0, 0.275], [1, 0.1]);
+            renderMenuText(canvasObject, currentNotification, textColor, [0.11, 0, 0.275]);
             const disconnectButton = createObject([0.1, 0.0, 0.225], identityQuaternion, [0.09, 0.9, 0.08], 3, buttonColor, getTransform(menu));
             disconnectButton.method("set_name").invoke(Il2Cpp.string("@Disconnect"));
             addComponent(disconnectButton, GorillaReportButton);
             getComponent(disconnectButton, BoxCollider).method("set_isTrigger").invoke(true);
-            renderMenuText(canvasObject, "Disconnect", textColor, [0.11, 0, 0.225], [1, 0.1]);
+            renderMenuText(canvasObject, "Disconnect", textColor, [0.11, 0, 0.225]);
             const returnButton = createObject([0.1, -0.175, -0.225], identityQuaternion, [0.09, 0.09, 0.09], 3, buttonColor, getTransform(menu));
             returnButton.method("set_name").invoke(Il2Cpp.string("@GlobalReturn"));
             addComponent(returnButton, GorillaReportButton);
             getComponent(returnButton, BoxCollider).method("set_isTrigger").invoke(true);
-            renderMenuText(canvasObject, "<", textColor, [0.11, -0.175, -0.225], [1, 0.1]);
+            renderMenuText(canvasObject, "<", textColor, [0.11, -0.175, -0.225]);
             const prevPageBtn = createObject([0.1, 0.2, 0], identityQuaternion, [0.09, 0.2, 0.9], 3, buttonColor, getTransform(menu));
             prevPageBtn.method("set_name").invoke(Il2Cpp.string("@PreviousPage"));
             addComponent(prevPageBtn, GorillaReportButton);
             getComponent(prevPageBtn, BoxCollider).method("set_isTrigger").invoke(true);
-            renderMenuText(canvasObject, "<", textColor, [0.11, 0.2, 0], [1, 0.1]);
+            renderMenuText(canvasObject, "<", textColor, [0.11, 0.2, 0]);
             const nextPageBtn = createObject([0.1, -0.2, 0], identityQuaternion, [0.09, 0.2, 0.9], 3, buttonColor, getTransform(menu));
             nextPageBtn.method("set_name").invoke(Il2Cpp.string("@NextPage"));
             addComponent(nextPageBtn, GorillaReportButton);
             getComponent(nextPageBtn, BoxCollider).method("set_isTrigger").invoke(true);
-            renderMenuText(canvasObject, ">", textColor, [0.11, -0.2, 0], [1, 0.1]);
+            renderMenuText(canvasObject, ">", textColor, [0.11, -0.2, 0]);
             let i = 0;
             const targetMods = buttons[currentCategory].slice(currentPage * 8).slice(0, 8);
             const favorited: string[] = [];
@@ -1794,7 +1830,7 @@ Il2Cpp.perform(() => {
                 button.method("set_name").invoke(Il2Cpp.string("@" + buttonData.buttonText));
                 addComponent(button, GorillaReportButton);
                 getComponent(button, BoxCollider).method("set_isTrigger").invoke(true);
-                renderMenuText(canvasObject, buttonData.buttonText, favorited.includes(buttonData.buttonText) ? favTextColor : textColor, [0.11, 0, 0.13 - (i * 0.04)], [1, 0.1]);
+                renderMenuText(canvasObject, buttonData.buttonText, favorited.includes(buttonData.buttonText) ? favTextColor : textColor, [0.11, 0, 0.13 - (i * 0.04)]);
                 updateButtonColor(button, buttonData);
                 i++;
             });
