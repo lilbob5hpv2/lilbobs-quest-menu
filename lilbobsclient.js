@@ -851,7 +851,14 @@ Il2Cpp.perform(() => {
                 safetyUnhook("ping");
                 return false;
             }
-            return safetyHook("ping", PhotonNetwork, "GetPing", 0, (orig, self) => (Number(orig.call(self)) || 0) + extra);
+            return safetyHook("ping", PhotonNetwork, "GetPing", 0, (orig, self) => {
+                try {
+                    return (Number(orig.call(self)) || 0) + extra;
+                }
+                catch (_) {
+                    return extra;
+                }
+            });
         }
         // ---- what the title bar and the console call -------------------------
         globalThis.lilbobs = {
