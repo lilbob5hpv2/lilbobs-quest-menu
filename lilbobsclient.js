@@ -708,6 +708,193 @@ Il2Cpp.perform(() => {
         function serialize() {
             PhotonNetwork.method("RunViewUpdate").invoke();
         }
+        // ---- safety module --------------------------------------------------
+        // What the Safety tab does, on this client only: it changes what this
+        // client sends or shows, or hooks its own UI. Nothing here reaches
+        // another player's machine.
+        const safetyState = { antiTag: false, noTagUntil: 0 };
+        const safetyHands = { L: null, R: null };
+        const safetyHooks = { report: [], kick: [], platform: [], ping: [] };
+        function safetyLocalPlayer() {
+            try {
+                const np = NetworkSystem.method("get_LocalPlayer").invoke();
+                if (np && !np.isNull())
+                    return np;
+            }
+            catch (_) { }
+            try {
+                return PhotonNetwork.method("get_LocalPlayer").invoke();
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        function safetyInfection() {
+            try {
+                const gm = GameMode.method("get_Instance").invoke();
+                if (!gm || gm.isNull())
+                    return null;
+                return gm.field("infection").value ?? gm.field("infectedPlayers").value ?? null;
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        function safetyUntagSelf() {
+            const me = safetyLocalPlayer(), inf = safetyInfection();
+            if (!me || !inf)
+                return false;
+            try {
+                inf.method("Remove", 1).invoke(me);
+                return true;
+            }
+            catch (_) {
+                return false;
+            }
+        }
+        // Push the networked rig out of tag range, flush the view update, put it
+        // back where the headset says it is - so no one's hit test lands on you.
+        function safetyHidePosition() {
+            try {
+                const t = getTransform(LocalRig);
+                const real = t.method("get_position").invoke();
+                if (!real || real.isNull())
+                    return;
+                t.method("set_position").invoke([real.field("x").value, -9999, real.field("z").value]);
+                serialize();
+                t.method("set_position").invoke(real);
+            }
+            catch (_) { }
+        }
+        // Hook one method into a bucket, so that bucket can be reverted on its own.
+        function safetyHook(bucket, klass, name, argc, replacement) {
+            if (klass == null)
+                return false;
+            try {
+                const m = klass.method(name, argc);
+                if (!m)
+                    return false;
+                const addr = m.virtualAddress;
+                const orig = m.implementation;
+                m.implementation = function (...args) {
+                    return replacement(orig, this, args);
+                };
+                safetyHooks[bucket].push(addr);
+                return true;
+            }
+            catch (e) {
+                console.log("[mods] safety: can't hook " + name + " (" + e + ")");
+                return false;
+            }
+        }
+        function safetyUnhook(bucket) {
+            for (const addr of safetyHooks[bucket]) {
+                try {
+                    Interceptor.revert(addr);
+                }
+                catch (_) { }
+            }
+            try {
+                Interceptor.flush();
+            }
+            catch (_) { }
+            safetyHooks[bucket] = [];
+        }
+        // Blocks the report button before its UI opens, on every class this build
+        // still carries one on.
+        function safetyAntiReport(on) {
+            if (!on) {
+                safetyUnhook("report");
+                return 0;
+            }
+            let hooked = 0;
+            try {
+                const classes = (AssemblyCSharp && AssemblyCSharp.classes) ?? [];
+                for (const k of classes) {
+                    if (!/report/i.test(k.name))
+                        continue;
+                    if (safetyHook("report", k, "PressedReportButton", 0, () => undefined))
+                        hooked++;
+                }
+            }
+            catch (e) {
+                console.log("[mods] anti report scan: " + e);
+            }
+            return hooked;
+        }
+        // Drops kick / ban RPCs before this client acts on them.
+        function safetyAntiRpcKick(on) {
+            if (!on) {
+                safetyUnhook("kick");
+                return false;
+            }
+            const pv = cls(PhotonUnityNetworking, "Photon.Pun.PhotonView");
+            return safetyHook("kick", pv, "RPC", 3, (orig, self, args) => {
+                const n = String(args[0] ?? "").toLowerCase();
+                if (/kick|disconnect|ban/.test(n))
+                    return undefined;
+                return orig.apply(self, args);
+            });
+        }
+        // The platform a client reports is built from SystemInfo.deviceModel.
+        function safetyPlatformSpoof(on) {
+            const si = cls(UnityEngineCore, "UnityEngine.SystemInfo");
+            if (!on) {
+                safetyUnhook("platform");
+                return false;
+            }
+            return safetyHook("platform", si, "get_deviceModel", 0, () => Il2Cpp.string("Quest 2"));
+        }
+        // The ping the scoreboard reads comes from PhotonNetwork.GetPing.
+        function safetyPingSpoof(on, extra = 120) {
+            if (!on) {
+                safetyUnhook("ping");
+                return false;
+            }
+            return safetyHook("ping", PhotonNetwork, "GetPing", 0, (orig, self) => (Number(orig.call(self)) || 0) + extra);
+        }
+        // ---- what the title bar and the console call -------------------------
+        globalThis.lilbobs = {
+            disconnect: () => {
+                try {
+                    PhotonNetwork.method("LeaveRoom", 1).invoke(true);
+                    console.log("[Lilbobs] Left the room.");
+                    return true;
+                }
+                catch (e) {
+                    console.log("[Lilbobs] Disconnect failed: " + e);
+                    return false;
+                }
+            },
+            reconnect: () => {
+                try {
+                    const room = PhotonNetwork.method("get_CurrentRoom").invoke();
+                    const name = room && !room.isNull() ? room.method("get_Name").invoke().toString() : "";
+                    PhotonNetwork.method("LeaveRoom", 1).invoke(true);
+                    if (!name)
+                        return false;
+                    setTimeout(() => {
+                        try {
+                            PhotonNetwork.method("ReconnectAndRejoin").invoke();
+                        }
+                        catch (_) {
+                            try {
+                                PhotonNetwork.method("JoinRoom", 1).invoke(Il2Cpp.string(name));
+                            }
+                            catch (_) { }
+                        }
+                    }, 1500);
+                    console.log("[Lilbobs] Reconnecting to " + name);
+                    return true;
+                }
+                catch (e) {
+                    console.log("[Lilbobs] Reconnect failed: " + e);
+                    return false;
+                }
+            },
+            untagSelf: safetyUntagSelf,
+        };
+        console.log("[Lilbobs] safety ready: lilbobs.disconnect() / lilbobs.reconnect() / lilbobs.untagSelf()");
         function createMaterial(shader) {
             const material = Material.new();
             return Material.method("CreateWithShader").invoke(material, shader);
@@ -2488,80 +2675,43 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Anti Tag",
                 isTogglable: true,
-                toolTip: "Tells master you are far outside the map so no tag is ever in range.",
-                enableMethod: () => { try {
-                    globalThis.__antiTagEnabled = true;
-                }
-                catch (_) { } },
-                disableMethod: () => { try {
-                    globalThis.__antiTagEnabled = false;
-                }
-                catch (_) { } },
-                method: () => {
-                    if (!globalThis.__antiTagEnabled)
-                        return;
-                    try {
-                        const pos = getTransform(GorillaTagger).method("get_position").invoke();
-                        getTransform(LocalRig).method("set_position").invoke([pos.field("x").value, -9999, pos.field("z").value]);
-                        serialize();
-                        sendAllOutgoing();
-                        getTransform(LocalRig).method("set_position").invoke(pos);
-                    }
-                    catch (_) { }
+                toolTip: "Keeps your networked rig out of tag range, so a tag never lands. Runs on this client only.",
+                enableMethod: () => {
+                    safetyState.antiTag = true;
+                    sendNotification("Anti Tag on");
                 },
+                disableMethod: () => {
+                    safetyState.antiTag = false;
+                    sendNotification("Anti Tag off");
+                },
+                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "No Tag On Join",
                 isTogglable: true,
-                toolTip: "Prevents you from being tagged the moment you join an infected room.",
+                toolTip: "Pulls you back out of the infection list for five seconds after you switch it on, so joining mid-round does not stick.",
                 enableMethod: () => {
-                    try {
-                        const hook = GameMode.method("OnJoinedRoom", 0);
-                        if (hook) {
-                            globalThis.__origOnJoin = hook.implementation;
-                            hook.implementation = function () { };
-                        }
-                    }
-                    catch (_) { }
+                    safetyState.noTagUntil = time + 5.0;
+                    sendNotification("No tag on join: 5s");
                 },
                 disableMethod: () => {
-                    try {
-                        const hook = GameMode.method("OnJoinedRoom", 0);
-                        if (hook && globalThis.__origOnJoin) {
-                            hook.implementation = globalThis.__origOnJoin;
-                        }
-                    }
-                    catch (_) { }
+                    safetyState.noTagUntil = 0;
                 },
                 method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Anti Report",
                 isTogglable: true,
-                toolTip: "Disconnects you the instant someone opens the report UI on your scoreboard row.",
-                method: () => {
-                    try {
-                        if (ScoreboardCls == null) {
-                            console.log("[Lilbobs] Anti Report: no scoreboard class in this build.");
-                            return;
-                        }
-                        const scr = Object.method("FindObjectOfType")?.inflate(ScoreboardCls)?.invoke();
-                        if (!scr || scr.handle.isNull())
-                            return;
-                        const reportHook = scr.method("PressedReportButton", 0);
-                        if (reportHook && !globalThis.__antiReportHooked) {
-                            globalThis.__antiReportHooked = true;
-                            const orig = reportHook.implementation;
-                            reportHook.implementation = function () {
-                                try {
-                                    PhotonNetwork.method("LeaveRoom", 0).invoke();
-                                }
-                                catch (_) { }
-                            };
-                        }
-                    }
-                    catch (_) { }
+                toolTip: "Hooks the report button so its UI never opens, on every class this build carries one on.",
+                enableMethod: () => {
+                    const n = safetyAntiReport(true);
+                    sendNotification(n ? "Anti Report: " + n + " hooked" : "Anti Report: no report button here", n ? 4 : 8);
                 },
+                disableMethod: () => {
+                    safetyAntiReport(false);
+                    sendNotification("Anti Report off");
+                },
+                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Semi Anti Ban",
@@ -2586,96 +2736,78 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Anti Predictions",
                 isTogglable: true,
-                toolTip: "Eases your hand positions so anything predicting them has far less to go on.",
+                toolTip: "Eases your hand positions onto a slower path, so anything predicting them has less to go on.",
                 method: () => {
                     try {
-                        const lp = leftHandTransform.method("get_position").invoke();
-                        const rp = rightHandTransform.method("get_position").invoke();
-                        const ease = 0.05;
-                        leftHandTransform.method("set_position").invoke([
-                            lp.field("x").value * (1 - ease), lp.field("y").value * (1 - ease), lp.field("z").value * (1 - ease)
-                        ]);
-                        rightHandTransform.method("set_position").invoke([
-                            rp.field("x").value * (1 - ease), rp.field("y").value * (1 - ease), rp.field("z").value * (1 - ease)
-                        ]);
-                    }
-                    catch (_) { }
-                },
-            }),
-            new ButtonInfo({
-                buttonText: "Anti RPC Kick",
-                isTogglable: true,
-                toolTip: "Blocks RPC calls that kick you from the room.",
-                enableMethod: () => {
-                    try {
-                        const pv = PhotonNetwork.method("get_LocalPlayer")?.invoke();
-                        if (!pv)
-                            return;
-                        const hook = PhotonView.method("RPC", 3);
-                        if (hook) {
-                            globalThis.__origRPC = hook.implementation;
-                            hook.implementation = function (name, target, params) {
-                                const n = name?.toString() ?? "";
-                                if (n === "KickPlayer" || n === "ForceDisconnect")
-                                    return;
-                                globalThis.__origRPC?.call(this, name, target, params);
-                            };
+                        // the reported hands trail the real ones instead of being
+                        // scaled toward the world origin
+                        const ease = 0.35;
+                        for (const hand of [{ t: leftHandTransform, k: "L" }, { t: rightHandTransform, k: "R" }]) {
+                            const p = hand.t.method("get_position").invoke();
+                            const real = [p.field("x").value, p.field("y").value, p.field("z").value];
+                            const prev = safetyHands[hand.k];
+                            const sm = prev
+                                ? [prev[0] + (real[0] - prev[0]) * ease, prev[1] + (real[1] - prev[1]) * ease, prev[2] + (real[2] - prev[2]) * ease]
+                                : [real[0], real[1], real[2]];
+                            safetyHands[hand.k] = sm;
+                            hand.t.method("set_position").invoke(sm);
                         }
                     }
                     catch (_) { }
                 },
                 disableMethod: () => {
-                    try {
-                        const hook = PhotonView.method("RPC", 3);
-                        if (hook && globalThis.__origRPC)
-                            hook.implementation = globalThis.__origRPC;
-                    }
-                    catch (_) { }
+                    safetyHands.L = null;
+                    safetyHands.R = null;
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Anti RPC Kick",
+                isTogglable: true,
+                toolTip: "Drops RPCs whose name says kick, disconnect or ban before this client acts on them.",
+                enableMethod: () => {
+                    sendNotification(safetyAntiRpcKick(true) ? "Anti RPC Kick on" : "Anti RPC Kick: no PhotonView", 6);
+                },
+                disableMethod: () => {
+                    safetyAntiRpcKick(false);
+                    sendNotification("Anti RPC Kick off");
                 },
                 method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Platform Spoof",
                 isTogglable: true,
-                toolTip: "Claims Quest 2 on the scoreboard regardless of your actual headset.",
+                toolTip: "Reports Quest 2 as your headset: SystemInfo.deviceModel is hooked and the custom property is rewritten.",
                 enableMethod: () => {
+                    const ok = safetyPlatformSpoof(true);
                     try {
-                        const localPlayer = PhotonNetwork.method("get_LocalPlayer")?.invoke();
-                        if (localPlayer) {
-                            globalThis.__origPlatform = localPlayer.method("get_CustomProperties")?.invoke()?.method("get_Item", 1)?.invoke(Il2Cpp.string("platform"))?.toString();
-                            localPlayer.method("SetCustomProperties", 1)?.invoke(Il2Cpp.object(Hashtable, { platform: "Quest 2" }));
+                        const lp = PhotonNetwork.method("get_LocalPlayer").invoke();
+                        if (lp && !lp.isNull()) {
+                            const ht = Hashtable.new();
+                            ht.method("set_Item", 2).invoke(Il2Cpp.string("platform"), Il2Cpp.string("Quest 2"));
+                            lp.method("SetCustomProperties", 1).invoke(ht);
                         }
                     }
                     catch (_) { }
+                    sendNotification(ok ? "Platform: Quest 2" : "Platform: no SystemInfo", ok ? 4 : 8);
                 },
                 disableMethod: () => {
-                    try {
-                        const localPlayer = PhotonNetwork.method("get_LocalPlayer")?.invoke();
-                        const orig = globalThis.__origPlatform;
-                        if (localPlayer && orig)
-                            localPlayer.method("SetCustomProperties", 1)?.invoke(Il2Cpp.object(Hashtable, { platform: orig }));
-                    }
-                    catch (_) { }
+                    safetyPlatformSpoof(false);
+                    sendNotification("Platform spoof off");
                 },
                 method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Ping Spoof",
                 isTogglable: true,
-                toolTip: "Writes timestamps back so the network reads extra fake ping.",
-                enableMethod: () => { globalThis.__pingSpoofEnabled = true; },
-                disableMethod: () => { globalThis.__pingSpoofEnabled = false; },
-                method: () => {
-                    if (!globalThis.__pingSpoofEnabled)
-                        return;
-                    try {
-                        // write a stale timestamp into the network serializer offset
-                        const nc = PhotonNetwork.method("get_NetworkingClient")?.invoke();
-                        if (nc)
-                            nc.field("lastUpdateTickCount").value = (nc.field("lastUpdateTickCount").value ?? 0) - 200;
-                    }
-                    catch (_) { }
+                toolTip: "Adds 120 ms to the ping the scoreboard reads.",
+                enableMethod: () => {
+                    sendNotification(safetyPingSpoof(true, 120) ? "Ping +120 ms" : "Ping spoof: no GetPing", 6);
                 },
+                disableMethod: () => {
+                    safetyPingSpoof(false);
+                    sendNotification("Ping spoof off");
+                },
+                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Delay Players",
@@ -2706,43 +2838,27 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Disconnect",
                 isTogglable: false,
-                toolTip: "Disconnects you from the current room.",
+                toolTip: "Leaves the lobby. Same as the Disconnect button in the title bar.",
                 method: () => {
+                    let left = false;
                     try {
-                        PhotonNetwork.method("LeaveRoom", 0).invoke();
+                        left = globalThis.lilbobs.disconnect();
                     }
-                    catch (e) {
-                        console.log("[Lilbobs] Disconnect: " + e);
-                    }
+                    catch (_) { }
+                    sendNotification(left ? "Disconnected" : "Not in a room", 3);
                 },
             }),
             new ButtonInfo({
                 buttonText: "Reconnect",
                 isTogglable: false,
-                toolTip: "Leaves and retries the same room until it lets you back in.",
+                toolTip: "Leaves and rejoins the room you were in.",
                 method: () => {
+                    let ok = false;
                     try {
-                        const room = PhotonNetwork.method("get_CurrentRoom")?.invoke();
-                        const roomName = room?.method("get_Name")?.invoke()?.toString() ?? "";
-                        globalThis.__reconnectRoom = roomName;
-                        PhotonNetwork.method("LeaveRoom", 0).invoke();
-                        const interval = setInterval(() => {
-                            try {
-                                if (!PhotonNetwork.method("get_InRoom")?.invoke()) {
-                                    PhotonNetwork.method("JoinRoom", 1)?.invoke(Il2Cpp.string(globalThis.__reconnectRoom ?? ""));
-                                }
-                                else {
-                                    clearInterval(interval);
-                                }
-                            }
-                            catch (_) {
-                                clearInterval(interval);
-                            }
-                        }, 2000);
+                        ok = globalThis.lilbobs.reconnect();
                     }
-                    catch (e) {
-                        console.log("[Lilbobs] Reconnect: " + e);
-                    }
+                    catch (_) { }
+                    sendNotification(ok ? "Reconnecting" : "No room to rejoin", 4);
                 },
             }),
         ];
@@ -3470,6 +3586,12 @@ Il2Cpp.perform(() => {
             time = Time.method("get_time").invoke();
             frameCount++;
             syncEnabled();
+            // safety: keep the networked rig out of tag range, and pull yourself
+            // back out of the infection list for a moment after enabling it
+            if (safetyState.antiTag)
+                safetyHidePosition();
+            if (time < safetyState.noTagUntil && frameCount % 5 === 0)
+                safetyUntagSelf();
             try {
                 if (GunPointer != null) {
                     if (!(GunPointer.method("get_activeSelf").invoke())) {
@@ -5061,13 +5183,31 @@ Il2Cpp.perform(() => {
         const arrow = behavior(title + "/##collapse", 0, 0, th, th);
         if (arrow.clicked)
             w.collapsed = !w.collapsed;
+        // Title bar buttons live at the right edge: Disconnect on the main
+        // window, and X when the window was opened with a close ref.
         let closeW = 0;
+        const disW = (w.order === 0 && !w.hud) ? textW("Disconnect") + 20 : 0;
+        if (disW) {
+            closeW += disW + 6;
+            const dx2 = w.W - closeW, dh2 = th - 8;
+            const db2 = behavior(title + "/##disconnect", dx2, 4, disW, dh2);
+            RR(dx2, 4, disW, dh2, db2.held ? C.ButtonActive : db2.hov ? C.ButtonHovered : C.Button, L_FILL);
+            T(dx2, 4, disW, dh2, "Disconnect", C.Text, ALIGN_CENTER, L_FRAME);
+            if (db2.clicked) {
+                let left = false;
+                try {
+                    left = !!(globalThis.lilbobs && globalThis.lilbobs.disconnect());
+                }
+                catch (_) { }
+                notify(left ? "Disconnected from the room" : "Not in a room", 3);
+            }
+        }
         if (open) {
-            closeW = th;
-            const cb = behavior(title + "/##close", w.W - th, 0, th, th);
+            closeW += th;
+            const cb = behavior(title + "/##close", w.W - closeW, 0, th, th);
             if (cb.hov)
-                RR(w.W - th + 4, 4, th - 8, th - 8, cb.held ? C.ButtonActive : C.ButtonHovered, L_FILL);
-            T(w.W - th, 0, th, th, "X", C.Text, ALIGN_CENTER, L_FRAME);
+                RR(w.W - closeW + 4, 4, th - 8, th - 8, cb.held ? C.ButtonActive : C.ButtonHovered, L_FILL);
+            T(w.W - closeW, 0, th, th, "X", C.Text, ALIGN_CENTER, L_FRAME);
             if (cb.clicked)
                 open.v = false;
         }
