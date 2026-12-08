@@ -16,3 +16,47 @@ jobs:
       # template literal shows up with its line number
       - name: Parse lilbobsclient.js
         run: node --check lilbobsclient.js
+      # no-undef: every identifier the script reads has to be declared, which is
+      # how a class handle or helper that was never bound gets caught without
+      # loading the game. Frida's own globals are listed below.
+      - name: Undefined identifiers
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i --no-audit --no-fund eslint@9 >/dev/null 2>&1
+          cat > eslint.config.mjs <<'EOF'
+          export default [
+            {
+              files: ["lilbobsclient.js"],
+              languageOptions: {
+                ecmaVersion: 2023,
+                sourceType: "script",
+                globals: {
+                  Il2Cpp: "readonly",
+                  Memory: "readonly",
+                  Interceptor: "readonly",
+                  Process: "readonly",
+                  Module: "readonly",
+                  NativeFunction: "readonly",
+                  File: "readonly",
+                  Java: "readonly",
+                  console: "readonly",
+                  globalThis: "readonly",
+                  setTimeout: "readonly",
+                  clearTimeout: "readonly",
+                  setInterval: "readonly",
+                  clearInterval: "readonly",
+                },
+              },
+              rules: {
+                "no-undef": "error",
+                "no-redeclare": "error",
+                "no-dupe-keys": "error",
+                "no-unreachable": "error",
+                "no-func-assign": "error",
+                "valid-typeof": "error",
+                "no-unused-vars": "off",
+              },
+            },
+          ];
+          EOF
+          npx eslint lilbobsclient.js
