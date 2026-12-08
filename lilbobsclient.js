@@ -705,7 +705,12 @@ Il2Cpp.perform(() => {
             }
         }
         let rgbMonkeHue = 0.0;
-        let rgbMonkeAt = 0.0;
+        // Frame-count throttle, not Unity Time.time: Time.time resets when the
+        // scene reloads on a server hop, which stranded rgbMonkeAt in the old
+        // timeline and paused the colour RPC for minutes. frameCount never
+        // resets, and a room change re-arms an immediate send into the new room.
+        let rgbMonkeNextSend = 0;
+        let rgbMonkeRoom = null;
         function hueToRgb(h) {
             const i = Math.floor(h * 6) % 6;
             const f = h * 6 - Math.floor(h * 6);
@@ -754,19 +759,86 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs Client] colour save: " + e);
             }
         }
-        // Network: the server relays it to everyone in the room.
+        // Network: which VRRig method actually puts the colour out on this build.
+        // Read off the class once instead of assumed, because the two possible
+        // paths behave very differently:
+        //  - the public sender (InitializeNoobMaterial) does the RPC itself and
+        //    marshals its own (float, float, float) arguments, so the floats
+        //    arrive as floats;
+        //  - hand-building the RPC means passing a System.Object[], and a JS
+        //    number boxed in there is a double, which the receiving [PunRPC]
+        //    cannot cast to float, so it throws and drops the colour. That is
+        //    what left the colour only showing after a hop, when the room
+        //    re-initialised the rig from the saved colour instead.
+        const colorSend = { sender: undefined, onTagger: false, rpc: undefined, path: "" };
+        function resolveColorSend() {
+            if (colorSend.sender !== undefined)
+                return colorSend;
+            colorSend.sender = null;
+            colorSend.onTagger = false;
+            colorSend.rpc = null;
+            try {
+                // the sender sits on VRRig on most builds and on the tagger on
+                // some, so both classes are read once
+                const scan = (klass) => {
+                    if (!klass)
+                        return false;
+                    for (const m of klass.methods) {
+                        if (!/noob ?material|initiali[sz]e ?noob/i.test(m.name))
+                            continue;
+                        if (/^rpc_/i.test(m.name)) {
+                            // the Local/Offline handlers only repaint the
+                            // sender's own rig, so they are not the broadcast
+                            if (!/local|offline/i.test(m.name) && !colorSend.rpc)
+                                colorSend.rpc = m.name;
+                            continue;
+                        }
+                        // the Local/Offline variants only repaint your own rig,
+                        // and a 4-argument one wants a PhotonMessageInfo we
+                        // cannot build, so neither can carry the colour out
+                        if (/local|offline/i.test(m.name) || m.parameterCount !== 3)
+                            continue;
+                        colorSend.sender = m.name;
+                        return true;
+                    }
+                    return false;
+                };
+                if (!scan(VRRig) && scan(GorillaTaggerClass))
+                    colorSend.onTagger = true;
+            }
+            catch (e) {
+                console.log("[Lilbobs Client] colour send scan: " + e);
+            }
+            colorSend.path = colorSend.sender ? "sender " + colorSend.sender
+                : colorSend.rpc ? "rpc " + colorSend.rpc : "none (saved colour only)";
+            console.log("[Lilbobs Client] colour send path: " + colorSend.path);
+            return colorSend;
+        }
         function sendColor(color) {
             if (!inRoom())
                 return false;
+            const r = clampColor(color[0]), g = clampColor(color[1]), b = clampColor(color[2]);
+            const path = resolveColorSend();
             try {
-                const objectArray = Il2Cpp.array(SystemObject, [
-                    Il2Cpp.reference(clampColor(color[0]), Il2Cpp.Type.Enum.FLOAT),
-                    Il2Cpp.reference(clampColor(color[1]), Il2Cpp.Type.Enum.FLOAT),
-                    Il2Cpp.reference(clampColor(color[2]), Il2Cpp.Type.Enum.FLOAT)
-                ]);
-                GorillaTagger.method("get_myVRRig").invoke().method("SendRPC", 3)
-                    .overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
-                    .invoke(Il2Cpp.string("RPC_InitializeNoobMaterial"), 0, objectArray);
+                if (path.sender && path.onTagger) {
+                    GorillaTagger.method(path.sender, 3).invoke(r, g, b);
+                    return true;
+                }
+                const rig = GorillaTagger.method("get_myVRRig").invoke();
+                if (!rig || rig.isNull())
+                    return false;
+                // the game's own sender: it builds the RPC arguments itself,
+                // so the three floats stay floats on the wire
+                if (path.sender) {
+                    rig.method(path.sender, 3).invoke(r, g, b);
+                    return true;
+                }
+                const view = rigPhotonView(rig);
+                if (!view)
+                    return false;
+                view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                    .invoke(Il2Cpp.string(path.rpc || "RPC_InitializeNoobMaterial"), 0,
+                        Il2Cpp.array(SystemObject, [r, g, b]));
                 return true;
             }
             catch (e) {
@@ -2307,17 +2379,38 @@ Il2Cpp.perform(() => {
                 buttonText: "RGB Monke",
                 isTogglable: true,
                 toolTip: "Cycles your colour through the rainbow. Your rig is painted every frame and the colour goes to everyone once a second.",
+                enableMethod: () => {
+                    // says which VRRig path this build offered, so a build where
+                    // the colour still will not travel is visible in the log
+                    sendNotification("RGB Monke: " + resolveColorSend().path);
+                },
                 method: () => {
                     rgbMonkeHue = (rgbMonkeHue + 0.06 * Math.max(0.001, deltaTime)) % 1.0;
                     const rgb = hueToRgb(rgbMonkeHue);
                     // paint every frame: that costs nothing
                     paintRig(rgb);
-                    // the network once a second, and PlayerPrefs only once when
-                    // the toggle is switched off, so nothing hits the disk here
-                    if (time >= rgbMonkeAt) {
-                        rgbMonkeAt = time + 1.0;
-                        sendColor(rgb);
+                    // Re-arm as soon as the room changes (server hop), so the
+                    // new room gets the current colour straight away. The shade
+                    // is saved here too, once per hop: a room initialises your
+                    // rig from the saved colour, and the hop happens before the
+                    // send below can reach the new room.
+                    if (frameCount % 30 === 0) {
+                        let room = "";
+                        try {
+                            const cr = PhotonNetwork.method("get_CurrentRoom").invoke();
+                            room = (cr && !cr.isNull()) ? String(cr.method("get_Name").invoke()) : "";
+                        }
+                        catch (_) { }
+                        if (room !== rgbMonkeRoom) {
+                            rgbMonkeRoom = room;
+                            rgbMonkeNextSend = 0;
+                            saveColor(rgb);
+                        }
                     }
+                    // the network about once a second (the disk is written only
+                    // when the toggle is switched off and once per hop)
+                    if (frameCount >= rgbMonkeNextSend && sendColor(rgb))
+                        rgbMonkeNextSend = frameCount + 60;
                 },
                 disableMethod: () => {
                     saveColor(hueToRgb(rgbMonkeHue));
