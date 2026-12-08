@@ -3565,7 +3565,19 @@ Il2Cpp.perform(() => {
         // so an m4a that is really an mp3 still plays. Server-sided means the
         // clip is handed to the Photon Voice recorder, which the server relays,
         // so everyone in the room hears it. Off, it plays locally only.
-        const SOUND_FOLDERS = ["/sdcard/Download", "/sdcard/Downloads", "/storage/emulated/0/Download"];
+        const SOUND_ROOTS = [
+            { dir: "/sdcard/Download", max: 3 },
+            { dir: "/sdcard/Downloads", max: 3 },
+            { dir: "/storage/emulated/0/Download", max: 3 },
+            { dir: "/storage/emulated/0/Downloads", max: 3 },
+            { dir: "/storage/emulated/0/Music", max: 2 },
+            { dir: "/sdcard/Music", max: 2 },
+            { dir: "/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files", max: 2 },
+            { dir: "/sdcard", max: 2 },
+            { dir: "/storage/emulated/0", max: 2 },
+        ];
+        // Folders that hold no music and would eat the walk.
+        const SOUND_SKIP = new Set(["Android", "DCIM", "Pictures", ".thumbnails", "Movies", "Alarms", "Ringtones", "Notifications"]);
         // MPEG 13, OGGVORBIS 14, WAV 20, AIFF 2, ACC 1, XM 21, IT 10, MOD 12, S3M 17, VAG 23
         const SOUND_TYPES = {
             mp3: [13, 20, 14], ogg: [14, 20, 13], oga: [14, 20, 13], wav: [20, 14, 13],
@@ -3575,14 +3587,92 @@ Il2Cpp.perform(() => {
         };
         const SOUND_PAGE_SIZE = 18;
         const soundboard = {
-            files: [], page: 0, volume: 1.0, server: true, status: "not scanned",
+            files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "",
             request: null, types: [], name: "", path: "",
             clip: null, audio: null, recorder: null, recorderOrig: null,
         };
-        // Walk a folder, three levels deep, and collect every file path.
-        function soundboardCollect(dir, depth, out) {
-            if (depth > 3 || out.length > 400)
-                return out;
+        // ---- folder walking --------------------------------------------------
+        // libc first: opendir/readdir need neither the Java bridge nor System.IO,
+        // so the walk works whatever this build strips.
+        const soundboardLibc = { opendir: null, readdir: null, closedir: null, checked: false };
+        function soundboardExport(name) {
+            try {
+                if (typeof Module.findGlobalExportByName === "function")
+                    return Module.findGlobalExportByName(name);
+            }
+            catch (_) { }
+            try {
+                if (typeof Module.findExportByName === "function")
+                    return Module.findExportByName(null, name);
+            }
+            catch (_) { }
+            return null;
+        }
+        function soundboardLibcReady() {
+            if (soundboardLibc.checked)
+                return soundboardLibc.opendir != null;
+            soundboardLibc.checked = true;
+            try {
+                const op = soundboardExport("opendir");
+                const rd = soundboardExport("readdir");
+                const cl = soundboardExport("closedir");
+                if (op && rd) {
+                    soundboardLibc.opendir = new NativeFunction(op, "pointer", ["pointer"]);
+                    soundboardLibc.readdir = new NativeFunction(rd, "pointer", ["pointer"]);
+                    soundboardLibc.closedir = cl ? new NativeFunction(cl, "int", ["pointer"]) : null;
+                }
+            }
+            catch (e) {
+                console.log("[soundboard] libc: " + e);
+            }
+            return soundboardLibc.opendir != null;
+        }
+        function soundboardListDir(dir) {
+            if (!soundboardLibcReady())
+                return null;
+            const handle = soundboardLibc.opendir(Memory.allocUtf8String(dir));
+            if (handle.isNull())
+                return null;
+            const files = [], subs = [];
+            try {
+                for (let i = 0; i < 4000; i++) {
+                    const ent = soundboardLibc.readdir(handle);
+                    if (ent.isNull())
+                        break;
+                    const type = ent.add(18).readU8();
+                    const name = ent.add(19).readUtf8String() ?? "";
+                    if (!name || name === "." || name === "..")
+                        continue;
+                    const full = dir + "/" + name;
+                    if (type === 4) {
+                        subs.push(full);
+                    }
+                    else if (type === 8) {
+                        files.push(full);
+                    }
+                    else {
+                        // d_type unknown on some filesystems: a folder is one
+                        // that opendir accepts
+                        const probe = soundboardLibc.opendir(Memory.allocUtf8String(full));
+                        if (probe.isNull()) {
+                            files.push(full);
+                        }
+                        else {
+                            subs.push(full);
+                            if (soundboardLibc.closedir)
+                                soundboardLibc.closedir(probe);
+                        }
+                    }
+                }
+            }
+            finally {
+                if (soundboardLibc.closedir)
+                    soundboardLibc.closedir(handle);
+            }
+            return { files, subs };
+        }
+        // System.IO, then java.io, for a folder libc refused.
+        function soundboardOtherListDir(dir) {
             const files = [], subs = [];
             try {
                 const Dir = Il2Cpp.corlib.class("System.IO.Directory");
@@ -3592,49 +3682,76 @@ Il2Cpp.perform(() => {
                 const d = Dir.method("GetDirectories", 1).invoke(Il2Cpp.string(dir));
                 for (let i = 0; i < d.length; i++)
                     subs.push(String(d.get(i).toString()));
+                if (files.length || subs.length)
+                    return { files, subs };
             }
             catch (e) {
-                // no System.IO on this build: the same directory through java.io
-                try {
-                    Java.perform(() => {
-                        const JFile = Java.use("java.io.File");
-                        const root = JFile.$new(dir);
-                        if (!root.exists())
-                            return;
-                        const list = root.listFiles();
-                        if (list == null)
-                            return;
-                        for (let i = 0; i < list.length; i++) {
-                            const entry = list[i];
-                            if (entry.isDirectory())
-                                subs.push(entry.getAbsolutePath());
-                            else
-                                files.push(entry.getAbsolutePath());
-                        }
-                    });
-                }
-                catch (_) {
-                    return out;
-                }
+                soundboard.error = "System.IO " + dir + ": " + e;
             }
-            for (const p of files)
-                if (!out.includes(p))
-                    out.push(p);
-            for (const s of subs)
-                soundboardCollect(s, depth + 1, out);
+            try {
+                Java.perform(() => {
+                    const JFile = Java.use("java.io.File");
+                    const root = JFile.$new(dir);
+                    if (!root.exists())
+                        return;
+                    const list = root.listFiles();
+                    if (list == null)
+                        return;
+                    for (let i = 0; i < list.length; i++) {
+                        const entry = list[i];
+                        if (entry.isDirectory())
+                            subs.push(entry.getAbsolutePath());
+                        else
+                            files.push(entry.getAbsolutePath());
+                    }
+                });
+            }
+            catch (e) {
+                soundboard.error = "java.io " + dir + ": " + e;
+            }
+            return files.length || subs.length ? { files, subs } : null;
+        }
+        // Walk a folder and keep only the audio it holds, so the cap counts
+        // songs rather than every file on the phone.
+        function soundboardCollect(dir, depth, max, out) {
+            if (depth > max || out.length > 400)
+                return out;
+            let listing = null;
+            try {
+                listing = soundboardListDir(dir);
+            }
+            catch (e) {
+                soundboard.error = "list " + dir + ": " + e;
+            }
+            if (!listing)
+                listing = soundboardOtherListDir(dir);
+            if (!listing)
+                return out;
+            for (const p of listing.files) {
+                const dot = p.lastIndexOf(".");
+                const ext = dot < 0 ? "" : p.slice(dot + 1).toLowerCase();
+                if (!SOUND_TYPES[ext] || out.includes(p))
+                    continue;
+                out.push(p);
+            }
+            for (const s of listing.subs) {
+                if (SOUND_SKIP.has(s.slice(s.lastIndexOf("/") + 1)))
+                    continue;
+                soundboardCollect(s, depth + 1, max, out);
+            }
             return out;
         }
         function soundboardScan() {
             const paths = [];
-            for (const dir of SOUND_FOLDERS)
-                soundboardCollect(dir, 0, paths);
-            const files = [], seen = new Set();
+            soundboard.error = "";
+            for (const root of SOUND_ROOTS)
+                soundboardCollect(root.dir, 0, root.max, paths);
+            const files = [];
             for (const p of paths) {
                 const dot = p.lastIndexOf(".");
                 const ext = dot < 0 ? "" : p.slice(dot + 1).toLowerCase();
-                if (!SOUND_TYPES[ext] || seen.has(p))
+                if (!SOUND_TYPES[ext])
                     continue;
-                seen.add(p);
                 files.push({ path: p, name: p.slice(p.lastIndexOf("/") + 1), ext });
             }
             files.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
@@ -3642,6 +3759,10 @@ Il2Cpp.perform(() => {
             soundboard.page = 0;
             soundboard.status = files.length + " files";
             console.log("[soundboard] " + files.length + " audio files found");
+            if (files.length)
+                console.log("[soundboard] first: " + files[0].path);
+            else if (soundboard.error)
+                console.log("[soundboard] " + soundboard.error);
             return files.length;
         }
         // Ask Unity for the clip. A container Unity cannot decode returns an
@@ -3837,7 +3958,19 @@ Il2Cpp.perform(() => {
                 method: () => {
                     const n = soundboardScan();
                     rebuildSoundboard();
-                    sendNotification(n + " audio files in Downloads", false, 4);
+                    if (n)
+                        sendNotification(n + " audio files, " + (Math.ceil(n / SOUND_PAGE_SIZE)) + " page(s)", false, 4);
+                    else
+                        sendNotification("0 files" + (soundboard.error ? ": " + soundboard.error : " in Download"), false, 10);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Scan Info",
+                isTogglable: false,
+                toolTip: "Says how many files were found and what the walk last failed on.",
+                method: () => {
+                    const first = soundboard.files[0];
+                    sendNotification(soundboard.status + (first ? " - " + first.path : "") + (soundboard.error ? " - " + soundboard.error : ""), false, 10);
                 },
             }),
             new ButtonInfo({
