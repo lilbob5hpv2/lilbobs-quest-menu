@@ -1,12 +1,18 @@
-// lilbobsgtag - Combined v21
+// lilbobsgtag - Combined v22
 // Merged: ii's Quest Menu features + lilbobs improvements
 // TypeScript source for Frida / Il2Cpp
 //
-// Version counts up by one with every build that ships. Current: 21.
+// Version counts up by one with every build that ships. Current: 22.
 // The file name carries it too: lilbobsgtagv<version>.ts, so this build
-// ships as lilbobsgtagv21.ts and the next as lilbobsgtagv22.ts.
+// ships as lilbobsgtagv22.ts and the next as lilbobsgtagv23.ts.
 //
 // Fixes in this build:
+//   - The script no longer dies at boot when the game has not loaded yet.
+//     The old build gave up 10 seconds in if libil2cpp.so was not loaded
+//     ("is the app running?"), which killed every hook before it ran: no
+//     menu, no button, no Tag All, nothing. The script now boots and, if
+//     the module is not up yet, waits and retries until the game is really
+//     running, then hooks everything.
 //   - Labels sit on their buttons again. The previous build positioned them
 //     with set_localPosition in canvas units, but the canvas hangs under a
 //     menu scaled [0.1, 0.3, 0.3825], so every label offset shrank by that
@@ -33,7 +39,7 @@ declare const Il2Cpp: any;
 declare const console: any;
 declare const Java: any;
 
-const version = "21";
+const version = "22";
 let boardMaterial: any = null;
 let buttonClickDelay = 0.0;
 let menu: any = null;
@@ -153,7 +159,11 @@ let micWaitFrames = 0;
 let lineRenderHolder: any = null;
 let linePool: any[] = [];
 
-Il2Cpp.perform(() => {
+// Boot. The whole setup lives in main() so it can be retried: if the game
+// has not loaded libil2cpp.so yet when the script is injected, giving up
+// after ten seconds is what broke the menu. Instead we retry every three
+// seconds until the module is up, then hook everything.
+function main(): void {
     const AssemblyCSharp = Il2Cpp.domain.assembly("Assembly-CSharp").image;
     const UnityEngineCore = Il2Cpp.domain.assembly("UnityEngine.CoreModule").image;
     const UnityEnginePhysics = Il2Cpp.domain.assembly("UnityEngine.PhysicsModule").image;
@@ -2228,4 +2238,21 @@ Il2Cpp.perform(() => {
     lilbobs menu v${version} - Combined Edition
     Yellow theme active | ${buttons.flat().length} total mods
 `);
-});
+}
+
+let bootAttempts = 0;
+function boot(): void {
+    bootAttempts++;
+    try {
+        Il2Cpp.perform(main).catch((error: any) => {
+            console.error(`[lilbobs] game not ready yet (attempt ${bootAttempts}), retrying in 3s: ${error}`);
+            setTimeout(boot, 3000);
+        });
+    } catch (error: any) {
+        console.error(`[lilbobs] game not ready yet (attempt ${bootAttempts}), retrying in 3s: ${error}`);
+        setTimeout(boot, 3000);
+    }
+}
+
+console.log("[lilbobs] script loaded - waiting for the game to start...");
+boot();
