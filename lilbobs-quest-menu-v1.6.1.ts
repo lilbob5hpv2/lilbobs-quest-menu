@@ -223,7 +223,17 @@ Il2Cpp.perform(() => {
     let punchLastRight: any[] = [];
 
     let righthand = false;
-    const arial = Resources.method("GetBuiltinResource", 1).inflate(Font).invoke(Il2Cpp.string("Arial.ttf"));
+    // Unity versions ship different built-in fonts. Arial.ttf exists on most
+    // Quest/IL2CPP builds, but newer Unity dropped it, which makes every
+    // menu label draw invisible (blank yellow cubes, no text). Try several
+    // common names and keep whatever resolves.
+    let arial: any = null;
+    for (const fontName of ["Arial.ttf", "LegacyRuntime.ttf", "LiberationSans-Regular.ttf", "LiberationSans.ttf"]) {
+        try {
+            const candidate = Resources.method("GetBuiltinResource", 1).inflate(Font).invoke(Il2Cpp.string(fontName));
+            if (candidate != null && !candidate.handle.isNull()) { arial = candidate; break; }
+        } catch (_) {}
+    }
 
     function vec3(x: number, y: number, z: number): any {
         try {
@@ -573,7 +583,9 @@ Il2Cpp.perform(() => {
         Destroy(getComponent(_rmt_obj, BoxCollider));
         const title = addComponent(_rmt_obj, Text);
         title.method("set_text").invoke(Il2Cpp.string(text));
-        title.method("set_font").invoke(arial);
+        if (arial != null && !arial.handle.isNull()) {
+            try { title.method("set_font").invoke(arial); } catch (_) {}
+        }
         title.method("set_fontSize").invoke(1);
         title.method("set_color").invoke(color);
         title.method("set_fontStyle").invoke(2);
