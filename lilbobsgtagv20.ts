@@ -1,8 +1,10 @@
-// lilbobgtag - Combined v20
+// lilbobsgtag - Combined v20
 // Merged: ii's Quest Menu features + lilbobs improvements
 // TypeScript source for Frida / Il2Cpp
 //
 // Version counts up by one with every build that ships. Current: 20.
+// The file name carries it too: lilbobsgtagv<version>.ts, so this build
+// ships as lilbobsgtagv20.ts and the next as lilbobsgtagv21.ts.
 //
 // Fixes in this build:
 //   - Menu labels draw again. The old code built uGUI Text with a font from
