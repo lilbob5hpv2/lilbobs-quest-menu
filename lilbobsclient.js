@@ -254,6 +254,7 @@ Il2Cpp.perform(() => {
         let previousDash = false;
         let closePosition = null;
         let tagGunDelay = 0.0;
+        let tagAuraAt = 0.0;
         let tagAllDelay = 0.0;
         let teleportGunDelay = 0.0;
         let idGunDelay = 0.0;
@@ -632,15 +633,71 @@ Il2Cpp.perform(() => {
         // ---- helpers for the new Overpowered tab (readable names, not obfuscated) ----
         const PhotonView = PhotonUnityNetworking.class("Photon.Pun.PhotonView");
         let kickGunPrevTrigger = false;
+        // The rig's own PhotonView, read off the field the game keeps it in, then
+        // through GetComponent as the fallback.
+        function rigPhotonView(rig) {
+            try {
+                let view = null;
+                try {
+                    view = rig.field("photonView").value;
+                }
+                catch (_) { }
+                if (!view || view.isNull())
+                    view = rig.method("GetComponent", 1).inflate(PhotonView).invoke();
+                return view && !view.isNull() ? view : null;
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        // The NetPlayer behind a rig.
+        function rigNetPlayer(rig) {
+            try {
+                const np = rig.method("get_Creator").invoke();
+                return np && !np.isNull() ? np : null;
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        // Kicking is master authority: take the master client, then close their
+        // connection. On a build that answers kicks through the game mode, that
+        // RPC is tried too.
         function kickPlayer(rig) {
             try {
-                const view = rig.method("GetComponent", 1).inflate(PhotonView).invoke();
-                const owner = view.method("get_Owner").invoke();
-                if (owner == null || owner.isNull())
+                const player = rigNetPlayer(rig);
+                if (!player)
                     return false;
-                PhotonNetwork.method("SetMasterClient").invoke(PhotonNetwork.method("get_LocalPlayer").invoke());
-                PhotonNetwork.method("CloseConnection").invoke(owner);
-                return true;
+                const view = rigPhotonView(rig);
+                let owner = player;
+                try {
+                    if (view)
+                        owner = view.method("get_Owner").invoke();
+                }
+                catch (_) { }
+                if (!owner || owner.isNull())
+                    return false;
+                try {
+                    const isMaster = !!PhotonNetwork.method("get_IsMasterClient").invoke();
+                    if (!isMaster) {
+                        PhotonNetwork.method("SetMasterClient").invoke(PhotonNetwork.method("get_LocalPlayer").invoke());
+                        sendAllOutgoing();
+                    }
+                }
+                catch (_) { }
+                try {
+                    PhotonNetwork.method("CloseConnection").invoke(owner);
+                    sendAllOutgoing();
+                    return true;
+                }
+                catch (e) {
+                    console.log("[Lilbobs Client] CloseConnection: " + e);
+                }
+                for (const name of gameModeRPCNames(/kick|disconnect/i)) {
+                    if (sendGameModeRPC(name, [owner]))
+                        return true;
+                }
+                return false;
             }
             catch (e) {
                 console.log("[Lilbobs Client] Kick failed: " + e);
@@ -648,6 +705,7 @@ Il2Cpp.perform(() => {
             }
         }
         let rgbMonkeHue = 0.0;
+        let rgbMonkeAt = 0.0;
         function hueToRgb(h) {
             const i = Math.floor(h * 6) % 6;
             const f = h * 6 - Math.floor(h * 6);
@@ -672,19 +730,30 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs Client] Client-sided cosmetic preview failed: " + e);
             }
         }
-        function setPlayerColor(color) {
+        // send === false paints this client only: the network call is the part
+        // that has to be rationed, the local rig is free.
+        function setPlayerColor(color, send = true) {
             PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("redValue"), color[0]);
             PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("greenValue"), color[1]);
             PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("blueValue"), color[2]);
             PlayerPrefs.method("Save").invoke();
             GorillaTagger.method("UpdateColor").invoke(color[0], color[1], color[2]);
-            const objectArray = Il2Cpp.array(SystemObject, [
-                Il2Cpp.reference(color[0], Il2Cpp.Type.Enum.FLOAT),
-                Il2Cpp.reference(color[1], Il2Cpp.Type.Enum.FLOAT),
-                Il2Cpp.reference(color[2], Il2Cpp.Type.Enum.FLOAT)
-            ]);
-            const method = GorillaTagger.method("get_myVRRig").invoke().method("SendRPC", 3).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]");
-            method.invoke(Il2Cpp.string("RPC_InitializeNoobMaterial"), 0, objectArray);
+            if (!send)
+                return;
+            try {
+                const objectArray = Il2Cpp.array(SystemObject, [
+                    Il2Cpp.reference(color[0], Il2Cpp.Type.Enum.FLOAT),
+                    Il2Cpp.reference(color[1], Il2Cpp.Type.Enum.FLOAT),
+                    Il2Cpp.reference(color[2], Il2Cpp.Type.Enum.FLOAT)
+                ]);
+                const method = GorillaTagger.method("get_myVRRig").invoke().method("SendRPC", 3).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]");
+                // RpcTarget 0 is everyone: the server relays it, so other players
+                // see the colour rather than just this client
+                method.invoke(Il2Cpp.string("RPC_InitializeNoobMaterial"), 0, objectArray);
+            }
+            catch (e) {
+                console.log("[Lilbobs Client] colour RPC: " + e);
+            }
         }
         function getTransform(obj) {
             return obj.method("get_transform").invoke();
@@ -707,6 +776,158 @@ Il2Cpp.perform(() => {
         }
         function serialize() {
             PhotonNetwork.method("RunViewUpdate").invoke();
+        }
+        // ---- game mode calls that do not need master --------------------------
+        // These go out on the GameMode(Clone) view with the master as the
+        // target, so the master applies them for you. That is the same route the
+        // TypeScript menu uses for RPC_ReportTag, and it is why tagging, freezing
+        // and slowing work whatever your role in the room is.
+        function gameModeObject() {
+            try {
+                const go = GameObject.method("Find", 1).invoke(Il2Cpp.string("Player Objects/RigCache/Network Parent/GameMode(Clone)"));
+                if (go && !go.isNull())
+                    return go;
+            }
+            catch (_) { }
+            try {
+                const gm = GameMode ? GameMode.method("get_Instance").invoke() : null;
+                if (gm && !gm.isNull())
+                    return gm.method("get_gameObject").invoke();
+            }
+            catch (_) { }
+            return null;
+        }
+        function gameModeView() {
+            try {
+                const go = gameModeObject();
+                if (!go)
+                    return null;
+                const view = getComponent(go, PhotonView);
+                return view && !view.isNull() ? view : null;
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        // target 2 is the master client
+        function sendGameModeRPC(name, args, target = 2) {
+            try {
+                const view = gameModeView();
+                if (!view)
+                    return false;
+                view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                    .invoke(Il2Cpp.string(name), target, Il2Cpp.array(SystemObject, args));
+                sendAllOutgoing();
+                return true;
+            }
+            catch (e) {
+                console.log("[mods] " + name + " failed: " + e);
+                return false;
+            }
+        }
+        // The RPC names this build actually carries, read off the class instead
+        // of guessed.
+        const gameModeRPCCache = {};
+        function gameModeRPCNames(pattern) {
+            const key = String(pattern);
+            if (gameModeRPCCache[key])
+                return gameModeRPCCache[key];
+            const names = [];
+            try {
+                if (GameMode) {
+                    for (const m of GameMode.methods) {
+                        if (!/^rpc_/i.test(m.name) || !pattern.test(m.name))
+                            continue;
+                        names.push(m.name);
+                    }
+                }
+            }
+            catch (_) { }
+            gameModeRPCCache[key] = names;
+            if (!names.length)
+                console.log("[mods] no game mode RPC matches " + key);
+            return names;
+        }
+        // Tag a rig through the game mode, whatever your role is. The rig is put
+        // under the target and flushed, so the master's range check passes, then
+        // it is put back.
+        function reportTagRig(rig) {
+            if (!rig || rig.handle.isNull())
+                return false;
+            const netPlayer = rigNetPlayer(rig);
+            let wasEnabled = true;
+            try {
+                wasEnabled = LocalRig.method("get_enabled").invoke();
+            }
+            catch (_) { }
+            try {
+                LocalRig.method("set_enabled").invoke(false);
+                const targetPosition = getTransform(rig).method("get_position").invoke();
+                getTransform(LocalRig).method("set_position").invoke(Vector3.method("op_Addition", 2).invoke(targetPosition, [0, -0.25, 0]));
+                try {
+                    getTransform(LocalRig).method("set_rotation").invoke(getTransform(rig).method("get_rotation").invoke());
+                }
+                catch (_) { }
+                serialize();
+                sendAllOutgoing();
+                let reported = false;
+                if (netPlayer) {
+                    try {
+                        GameMode.method("ReportTag", 1).invoke(netPlayer);
+                        reported = true;
+                    }
+                    catch (_) { }
+                    if (!reported) {
+                        for (const name of gameModeRPCNames(/report ?tag/i)) {
+                            if (sendGameModeRPC(name, [netPlayer]))
+                                reported = true;
+                        }
+                    }
+                }
+                sendAllOutgoing();
+                serialize();
+                return reported;
+            }
+            catch (e) {
+                console.log("[mods] tag failed: " + e);
+                return false;
+            }
+            finally {
+                try {
+                    LocalRig.method("set_enabled").invoke(wasEnabled);
+                }
+                catch (_) { }
+                try {
+                    serialize();
+                    sendAllOutgoing();
+                }
+                catch (_) { }
+            }
+        }
+        // Freeze or slow a rig: the static call first, then the RPC the class
+        // carries, so neither needs you to be master any more.
+        function gameModeApply(kind, rig) {
+            const netPlayer = rigNetPlayer(rig);
+            if (!netPlayer)
+                return false;
+            const statics = kind === "freeze" ? ["FreezeTagger", "FreezePlayer"] : ["SlowPlayer", "SlowTagger"];
+            for (const name of statics) {
+                try {
+                    const m = GameMode ? GameMode.tryMethod(name, 1) : null;
+                    if (m) {
+                        m.invoke(netPlayer);
+                        sendAllOutgoing();
+                        return true;
+                    }
+                }
+                catch (_) { }
+            }
+            const pattern = kind === "freeze" ? /freeze/i : /slow/i;
+            for (const name of gameModeRPCNames(pattern)) {
+                if (sendGameModeRPC(name, [netPlayer]))
+                    return true;
+            }
+            return false;
         }
         // ---- safety module --------------------------------------------------
         // What the Safety tab does, on this client only: it changes what this
@@ -1762,19 +1983,14 @@ Il2Cpp.perform(() => {
                             if (gunTarget && !gunTarget.handle.isNull() && time > tagGunDelay) {
                                 if (!playerIsLocal(gunTarget)) {
                                     tagGunDelay = time + 0.5;
-                                    LocalRig.method("set_enabled").invoke(false);
-                                    getTransform(LocalRig).method("set_position").invoke(getTransform(gunTarget).method("get_position").invoke());
-                                    serialize();
-                                    GameMode.method("ReportTag").invoke(gunTarget.method("get_Creator").invoke());
-                                    LocalRig.method("set_enabled").invoke(true);
-                                    sendAllOutgoing();
+                                    reportTagRig(gunTarget);
                                 }
                             }
                         }
                     }
                 },
                 isTogglable: true,
-                toolTip: "Tags whoever your hand desires."
+                toolTip: "Tags whoever your hand desires, whatever your role in the room is."
             }),
             new ButtonInfo({
                 buttonText: "Tag All",
@@ -1782,21 +1998,16 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 2.0;
                         const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                        LocalRig.method("set_enabled").invoke(false);
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
                                 continue;
-                            getTransform(LocalRig).method("set_position").invoke(getTransform(rig).method("get_position").invoke());
-                            serialize();
-                            GameMode.method("ReportTag").invoke(rig.method("get_Creator").invoke());
+                            reportTagRig(rig);
                         }
-                        LocalRig.method("set_enabled").invoke(true);
-                        sendAllOutgoing();
                     }
                 },
                 isTogglable: true,
-                toolTip: "Tags every player in the lobby every 2 seconds."
+                toolTip: "Tags every player in the lobby every 2 seconds, whatever your role in the room is."
             }),
         ];
         const RIG = [
@@ -2029,10 +2240,16 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "RGB Monke",
                 isTogglable: true,
-                toolTip: "Cycles your player color through the rainbow.",
+                toolTip: "Cycles your colour through the rainbow. Your rig is painted every frame and the colour goes to everyone four times a second.",
                 method: () => {
-                    rgbMonkeHue = (rgbMonkeHue + 0.01) % 1.0;
-                    setPlayerColor(hueToRgb(rgbMonkeHue));
+                    rgbMonkeHue = (rgbMonkeHue + 0.06 * Math.max(0.001, deltaTime)) % 1.0;
+                    // One RPC per frame is what made this stutter and get dropped,
+                    // so the local rig is painted every frame and the network is
+                    // only told four times a second.
+                    const send = time >= rgbMonkeAt;
+                    if (send)
+                        rgbMonkeAt = time + 0.25;
+                    setPlayerColor(hueToRgb(rgbMonkeHue), send);
                 },
             }),
             new ButtonInfo({
@@ -2397,10 +2614,13 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Tag Aura",
                 isTogglable: true,
-                toolTip: "Tags anyone within aura range every frame while you are infected.",
+                toolTip: "Tags anyone inside three metres, whatever your role in the room is.",
                 method: () => {
                     if (!inRoom() || isFrozen())
                         return;
+                    if (time < tagAuraAt)
+                        return;
+                    tagAuraAt = time + 0.5;
                     const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
                     const myPos = getTransform(LocalRig).method("get_position").invoke();
                     for (let i = 0; i < allRigs.length; i++) {
@@ -2411,40 +2631,23 @@ Il2Cpp.perform(() => {
                         const dx = p.field("x").value - myPos.field("x").value;
                         const dy = p.field("y").value - myPos.field("y").value;
                         const dz = p.field("z").value - myPos.field("z").value;
-                        if (dx * dx + dy * dy + dz * dz < 9.0) {
-                            try {
-                                LocalRig.method("set_enabled").invoke(false);
-                                getTransform(LocalRig).method("set_position").invoke(p);
-                                serialize();
-                                GameMode.method("ReportTag").invoke(rig.method("get_Creator").invoke());
-                                LocalRig.method("set_enabled").invoke(true);
-                                sendAllOutgoing();
-                            }
-                            catch (_) { }
-                        }
+                        if (dx * dx + dy * dy + dz * dz < 9.0)
+                            reportTagRig(rig);
                     }
                 },
             }),
             new ButtonInfo({
                 buttonText: "Tag Self",
                 isTogglable: false,
-                toolTip: "Tags yourself (moves you onto the nearest tagger's hand).",
+                toolTip: "Tags yourself onto the nearest player, whatever your role in the room is.",
                 method: () => {
                     const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
                     for (let i = 0; i < allRigs.length; i++) {
                         const rig = allRigs.get(i);
                         if (playerIsLocal(rig))
                             continue;
-                        try {
-                            LocalRig.method("set_enabled").invoke(false);
-                            getTransform(LocalRig).method("set_position").invoke(getTransform(rig).method("get_position").invoke());
-                            serialize();
-                            GameMode.method("ReportTag").invoke(rig.method("get_Creator").invoke());
-                            LocalRig.method("set_enabled").invoke(true);
-                            sendAllOutgoing();
+                        if (reportTagRig(rig))
                             break;
-                        }
-                        catch (_) { }
                     }
                 },
             }),
@@ -2454,13 +2657,21 @@ Il2Cpp.perform(() => {
                 toolTip: "Untags every player in the room (master only).",
                 method: () => {
                     try {
-                        const gm = GameMode.method("get_Instance")?.invoke() ?? Object.method("FindObjectOfType")?.inflate(GameMode)?.invoke();
-                        if (gm == null)
+                        const gm = GameMode ? GameMode.method("get_Instance").invoke() : null;
+                        if (!gm || gm.isNull())
                             return;
                         const infList = gm.field("infection").value ?? gm.field("infectedPlayers").value;
                         if (infList)
                             infList.method("Clear", 0).invoke();
                         sendAllOutgoing();
+                        // the list itself is only authoritative on master, so say
+                        // when this client is rewriting a copy
+                        let isMaster = false;
+                        try {
+                            isMaster = !!PhotonNetwork.method("get_IsMasterClient").invoke();
+                        }
+                        catch (_) { }
+                        sendNotification(isMaster ? "Untagged all" : "Untag is master only", false, 4);
                     }
                     catch (e) {
                         console.log("[Lilbobs] Untag All: " + e);
@@ -2500,32 +2711,24 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Spam Tag All",
                 isTogglable: true,
-                toolTip: "Rapidly tags and untags every player to freeze the round.",
+                toolTip: "Rapidly tags every player, whatever your role in the room is.",
                 method: () => {
                     if (time > tagAllDelay) {
-                        tagAllDelay = time + 0.3;
+                        tagAllDelay = time + 1.5;
                         const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                        LocalRig.method("set_enabled").invoke(false);
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
                                 continue;
-                            try {
-                                getTransform(LocalRig).method("set_position").invoke(getTransform(rig).method("get_position").invoke());
-                                serialize();
-                                GameMode.method("ReportTag").invoke(rig.method("get_Creator").invoke());
-                            }
-                            catch (_) { }
+                            reportTagRig(rig);
                         }
-                        LocalRig.method("set_enabled").invoke(true);
-                        sendAllOutgoing();
                     }
                 },
             }),
             new ButtonInfo({
                 buttonText: "Spam Tag Gun",
                 isTogglable: true,
-                toolTip: "Spam tags whoever you aim at.",
+                toolTip: "Spam tags whoever you aim at, whatever your role in the room is.",
                 method: () => {
                     if (!rightGrab)
                         return;
@@ -2535,14 +2738,8 @@ Il2Cpp.perform(() => {
                         tagGunDelay = time + 0.3;
                         try {
                             const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
-                            if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                LocalRig.method("set_enabled").invoke(false);
-                                getTransform(LocalRig).method("set_position").invoke(getTransform(target).method("get_position").invoke());
-                                serialize();
-                                GameMode.method("ReportTag").invoke(target.method("get_Creator").invoke());
-                                LocalRig.method("set_enabled").invoke(true);
-                                sendAllOutgoing();
-                            }
+                            if (target && !target.handle.isNull() && !playerIsLocal(target))
+                                reportTagRig(target);
                         }
                         catch (e) { }
                     }
@@ -2623,7 +2820,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Freeze All",
                 isTogglable: true,
-                toolTip: "Sends a freeze status to every player via master (applies tagged-freeze state).",
+                toolTip: "Freezes every player, whatever your role in the room is.",
                 method: () => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 1.5;
@@ -2633,11 +2830,7 @@ Il2Cpp.perform(() => {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
                                     continue;
-                                const player = rig.method("get_Creator").invoke();
-                                try {
-                                    GameMode.method("FreezeTagger", 1)?.invoke(player);
-                                }
-                                catch (_) { }
+                                gameModeApply("freeze", rig);
                             }
                         }
                         catch (e) {
@@ -2649,7 +2842,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Freeze Gun",
                 isTogglable: true,
-                toolTip: "Freeze whoever you aim at.",
+                toolTip: "Freezes whoever you aim at, whatever your role in the room is.",
                 method: () => {
                     if (!rightGrab)
                         return;
@@ -2659,10 +2852,8 @@ Il2Cpp.perform(() => {
                         tagGunDelay = time + 1.0;
                         try {
                             const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
-                            if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                const player = target.method("get_Creator").invoke();
-                                GameMode.method("FreezeTagger", 1)?.invoke(player);
-                            }
+                            if (target && !target.handle.isNull() && !playerIsLocal(target))
+                                gameModeApply("freeze", target);
                         }
                         catch (e) { }
                     }
@@ -2721,7 +2912,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Slow All",
                 isTogglable: true,
-                toolTip: "Slows all players by writing a slowed-movement status.",
+                toolTip: "Slows every player, whatever your role in the room is.",
                 method: () => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 0.6;
@@ -2731,10 +2922,7 @@ Il2Cpp.perform(() => {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
                                     continue;
-                                try {
-                                    GameMode.method("SlowPlayer", 1)?.invoke(rig.method("get_Creator").invoke());
-                                }
-                                catch (_) { }
+                                gameModeApply("slow", rig);
                             }
                         }
                         catch (e) { }
@@ -2744,7 +2932,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Slow Gun",
                 isTogglable: true,
-                toolTip: "Slows whoever you aim at.",
+                toolTip: "Slows whoever you aim at, whatever your role in the room is.",
                 method: () => {
                     if (!rightGrab)
                         return;
@@ -2754,9 +2942,8 @@ Il2Cpp.perform(() => {
                         tagGunDelay = time + 1.0;
                         try {
                             const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
-                            if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                GameMode.method("SlowPlayer", 1)?.invoke(target.method("get_Creator").invoke());
-                            }
+                            if (target && !target.handle.isNull() && !playerIsLocal(target))
+                                gameModeApply("slow", target);
                         }
                         catch (e) { }
                     }
