@@ -4011,7 +4011,119 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
+        // ---- mic routing -----------------------------------------------------
+        // Writes the track's samples into the microphone clip the game itself
+        // records from, so the voice pipeline sends it as your voice. That is the
+        // route that goes through your mic rather than around it.
+        const micRoute = { on: false, clip: null, samples: null, count: 0, channels: 1, rate: 0, pos: 0, buf: null, bufBase: null, bufLen: 0, frame: 0 };
+        // An Il2Cpp float[] with its data pointer, for AudioClip GetData/SetData.
+        function soundboardFloatArray(count) {
+            const arr = Il2Cpp.array(Il2Cpp.corlib.class("System.Single"), Math.max(1, count));
+            let base = null;
+            try {
+                base = arr.elements.handle;
+            }
+            catch (_) { }
+            if (!base)
+                base = arr.handle.add(Process.pointerSize * 4);
+            return { arr, base };
+        }
+        // The microphone clip the game records from. Unity names those clips
+        // "Microphone" or after the device, so they are found by name.
+        function micRouteTarget() {
+            if (micRoute.clip && !micRoute.clip.handle.isNull())
+                return micRoute.clip;
+            micRoute.clip = null;
+            try {
+                const clipCls = soundboardFindClass("UnityEngine.AudioClip") ?? cls(UnityEngineCore, "UnityEngine.AudioClip");
+                const Res = cls(UnityEngineCore, "UnityEngine.Resources");
+                if (!clipCls || !Res)
+                    return null;
+                const all = Res.method("FindObjectsOfTypeAll", 1).invoke(clipCls.type.object);
+                for (let i = 0; i < all.length; i++) {
+                    const c = all.get(i);
+                    if (!c || c.isNull())
+                        continue;
+                    const name = String(c.method("get_name").invoke());
+                    if (!/mic/i.test(name))
+                        continue;
+                    if (Number(c.method("get_length").invoke()) < 1.0)
+                        continue;
+                    micRoute.clip = c;
+                    console.log("[soundboard] mic clip: " + name);
+                    break;
+                }
+            }
+            catch (e) {
+                console.log("[soundboard] mic clip: " + e);
+            }
+            if (!micRoute.clip)
+                console.log("[soundboard] no microphone clip found yet");
+            return micRoute.clip;
+        }
+        // Read the whole track once, then keep re-writing it into the mic clip.
+        function micRouteStart(clip) {
+            micRoute.samples = null;
+            micRoute.pos = 0;
+            micRoute.clip = null;
+            try {
+                micRoute.count = Number(clip.method("get_samples").invoke());
+                micRoute.channels = Math.max(1, Number(clip.method("get_channels").invoke()));
+                micRoute.rate = Number(clip.method("get_frequency").invoke());
+                const total = micRoute.count * micRoute.channels;
+                if (!total) {
+                    soundboard.lastError = "track has no samples";
+                    return false;
+                }
+                const { arr, base } = soundboardFloatArray(total);
+                clip.method("GetData", 2).invoke(arr, 0);
+                micRoute.samples = new Float32Array(base.readByteArray(total * 4));
+                console.log("[soundboard] mic route: " + total + " samples at " + micRoute.rate + " Hz");
+                sendNotification("Mic route: " + soundboard.name, false, 4);
+                return true;
+            }
+            catch (e) {
+                soundboard.lastError = "mic route: " + e;
+                console.log("[soundboard] mic route start: " + e);
+                return false;
+            }
+        }
+        // Every other frame the clip is filled again, so wherever the recorder is
+        // reading from it, it gets the track.
+        function micRoutePoll() {
+            if (!micRoute.on || !micRoute.samples)
+                return;
+            if (micRoute.frame++ % 2 !== 0)
+                return;
+            const target = micRouteTarget();
+            if (!target)
+                return;
+            try {
+                const total = micRoute.count * micRoute.channels;
+                if (!micRoute.buf || micRoute.bufLen !== total) {
+                    const made = soundboardFloatArray(total);
+                    micRoute.buf = made.arr;
+                    micRoute.bufBase = made.base;
+                    micRoute.bufLen = total;
+                }
+                const out = new Float32Array(total);
+                const src = micRoute.samples, len = src.length;
+                for (let i = 0; i < total; i++)
+                    out[i] = src[(micRoute.pos + i) % len];
+                micRoute.bufBase.writeByteArray(out.buffer);
+                target.method("SetData", 2).invoke(micRoute.buf, 0);
+                micRoute.pos = (micRoute.pos + total) % len;
+            }
+            catch (e) {
+                micRoute.on = false;
+                micRoute.samples = null;
+                console.log("[soundboard] mic route: " + e);
+                sendNotification("Mic route stopped: " + e, false, 6);
+            }
+        }
         function soundboardRoute(clip) {
+            if (micRoute.on && micRouteStart(clip))
+                return;
             if (soundboard.server && soundboardToRecorder(clip))
                 return;
             soundboardLocally(clip);
@@ -4108,6 +4220,9 @@ Il2Cpp.perform(() => {
             soundboard.recorderOrig = null;
             soundboard.request = null;
             soundboard.clip = null;
+            // hand the microphone back to your voice
+            micRoute.samples = null;
+            micRoute.pos = 0;
         }
         const SOUND = [
             new ButtonInfo({
@@ -4195,6 +4310,22 @@ Il2Cpp.perform(() => {
                     }
                     soundboardPlay({ path: soundboard.path, name: soundboard.name });
                 },
+            }),
+            new ButtonInfo({
+                buttonText: "Mic Route",
+                isTogglable: true,
+                toolTip: "On: the track is written into the microphone clip the game records from, so it leaves as your voice and vanilla players hear it too. Off: it goes out as a clip on the voice channel instead.",
+                enableMethod: () => {
+                    micRoute.on = true;
+                    const clip = micRouteTarget();
+                    sendNotification(clip ? "Mic route on" : "Mic route: no mic clip yet", clip ? 4 : 8);
+                },
+                disableMethod: () => {
+                    micRoute.on = false;
+                    micRoute.samples = null;
+                    sendNotification("Mic route off", false, 3);
+                },
+                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Server-Sided",
@@ -4361,6 +4492,7 @@ Il2Cpp.perform(() => {
                 safetyUntagSelf();
             // soundboard: the clip request finishes on Unity's side
             soundboardPoll();
+            micRoutePoll();
             try {
                 if (GunPointer != null) {
                     if (!(GunPointer.method("get_activeSelf").invoke())) {
