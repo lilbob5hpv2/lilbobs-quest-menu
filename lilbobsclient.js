@@ -929,6 +929,65 @@ Il2Cpp.perform(() => {
             }
             return false;
         }
+        // ---- rig sounds, server sided ---------------------------------------
+        // The sound goes out on your own rig's view with RpcTarget.All, so the
+        // server relays it and every client plays it. Calling PlayHandTapLocal on
+        // each rig locally, which this used to do, is only heard by you.
+        function broadcastTap(tapIndex) {
+            try {
+                const rig = GorillaTagger.method("get_myVRRig").invoke();
+                if (!rig || rig.isNull())
+                    return false;
+                const view = rigPhotonView(rig);
+                if (!view)
+                    return false;
+                view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                    .invoke(Il2Cpp.string("RPC_PlayHandTap"), 0, Il2Cpp.array(SystemObject, [tapIndex, false, 1.0]));
+                return true;
+            }
+            catch (e) {
+                console.log("[mods] tap RPC: " + e);
+                return false;
+            }
+        }
+        // Any RPC this build carries on the rig, found by pattern instead of
+        // guessed, sent to everyone.
+        const rigRPCCache = {};
+        function sendRigRPC(pattern, args, target = 0) {
+            try {
+                const rig = GorillaTagger.method("get_myVRRig").invoke();
+                if (!rig || rig.isNull())
+                    return false;
+                const view = rigPhotonView(rig);
+                if (!view)
+                    return false;
+                const key = String(pattern);
+                let name = rigRPCCache[key];
+                if (name === undefined) {
+                    name = null;
+                    if (VRRig) {
+                        for (const m of VRRig.methods) {
+                            if (!/^rpc_/i.test(m.name) || !pattern.test(m.name))
+                                continue;
+                            name = m.name;
+                            break;
+                        }
+                    }
+                    rigRPCCache[key] = name;
+                    if (!name)
+                        console.log("[mods] no rig RPC matches " + key);
+                }
+                if (!name)
+                    return false;
+                view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                    .invoke(Il2Cpp.string(name), target, Il2Cpp.array(SystemObject, args));
+                return true;
+            }
+            catch (e) {
+                console.log("[mods] rig RPC: " + e);
+                return false;
+            }
+        }
         // ---- safety module --------------------------------------------------
         // What the Safety tab does, on this client only: it changes what this
         // client sends or shows, or hooks its own UI. Nothing here reaches
@@ -1917,18 +1976,9 @@ Il2Cpp.perform(() => {
                         const idx = frameCount % tapSounds.length;
                         const idA = tapSounds[idx];
                         const idB = tapSounds[(idx + 2) % tapSounds.length];
-                        // Local playback
-                        LocalRig.method("PlayHandTapLocal").invoke(idA, false, 0.8);
-                        LocalRig.method("PlayHandTapLocal").invoke(idB, true, 0.8);
-                        // Call PlayHandTapLocal on every remote rig directly
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                        for (let i = 0; i < allRigs.length; i++) {
-                            const rig = allRigs.get(i);
-                            if (playerIsLocal(rig))
-                                continue;
-                            rig.method("PlayHandTapLocal").invoke(idA, false, 0.8);
-                            rig.method("PlayHandTapLocal").invoke(idB, true, 0.8);
-                        }
+                        // one RPC each, relayed by the server: everyone hears it
+                        broadcastTap(idA);
+                        broadcastTap(idB);
                         GorillaTagger.method("StartVibration").invoke(false, 0.6, 0.05);
                         GorillaTagger.method("StartVibration").invoke(true, 0.6, 0.05);
                     }
@@ -1942,20 +1992,9 @@ Il2Cpp.perform(() => {
                     if (rightTrigger || leftTrigger) {
                         const crystalSounds = [100, 102, 105, 108, 110, 114, 117, 120];
                         const idx = frameCount % crystalSounds.length;
-                        const idA = crystalSounds[idx];
-                        const idB = crystalSounds[(idx + 3) % crystalSounds.length];
-                        // Local playback
-                        LocalRig.method("PlayHandTapLocal").invoke(idA, false, 1.0);
-                        LocalRig.method("PlayHandTapLocal").invoke(idB, true, 1.0);
-                        // Call PlayHandTapLocal on every remote rig directly
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                        for (let i = 0; i < allRigs.length; i++) {
-                            const rig = allRigs.get(i);
-                            if (playerIsLocal(rig))
-                                continue;
-                            rig.method("PlayHandTapLocal").invoke(idA, false, 1.0);
-                            rig.method("PlayHandTapLocal").invoke(idB, true, 1.0);
-                        }
+                        // relayed by the server, so the room hears it
+                        broadcastTap(crystalSounds[idx]);
+                        broadcastTap(crystalSounds[(idx + 3) % crystalSounds.length]);
                         GorillaTagger.method("StartVibration").invoke(false, 0.3, 0.04);
                         GorillaTagger.method("StartVibration").invoke(true, 0.3, 0.04);
                     }
@@ -2954,21 +2993,37 @@ Il2Cpp.perform(() => {
                 isTogglable: true,
                 toolTip: "Sends controller vibration to all players.",
                 method: () => {
-                    if (time > tagAllDelay) {
-                        tagAllDelay = time + 0.3;
-                        try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                            for (let i = 0; i < allRigs.length; i++) {
-                                const rig = allRigs.get(i);
-                                if (playerIsLocal(rig))
-                                    continue;
-                                const ph = rig.method("GetPhotonView", 0)?.invoke() ?? null;
-                                if (ph)
-                                    ph.method("RPC", 3)?.invoke(Il2Cpp.string("StartVibration"), 1, Il2Cpp.array(SystemObject, [Il2Cpp.object(Boolean, true), 0.8, 0.15]));
+                    if (time > tagAllDelay)
+                        return;
+                    tagAllDelay = time + 0.3;
+                    // the vibration RPC name is read off the class, not guessed
+                    let name = "StartVibration";
+                    try {
+                        for (const m of VRRig.methods) {
+                            if (/^rpc_/i.test(m.name) && /vibrat/i.test(m.name)) {
+                                name = m.name;
+                                break;
                             }
                         }
-                        catch (e) { }
                     }
+                    catch (_) { }
+                    try {
+                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        for (let i = 0; i < allRigs.length; i++) {
+                            const rig = allRigs.get(i);
+                            if (playerIsLocal(rig))
+                                continue;
+                            const view = rigPhotonView(rig);
+                            if (!view)
+                                continue;
+                            try {
+                                view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                                    .invoke(Il2Cpp.string(name), 1, Il2Cpp.array(SystemObject, [0.8, 0.15]));
+                            }
+                            catch (_) { }
+                        }
+                    }
+                    catch (e) { }
                 },
             }),
         ];
@@ -3494,17 +3549,8 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if ((rightTrigger || leftTrigger) && time > tagAllDelay) {
                         tagAllDelay = time + 0.15;
-                        try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                            for (let i = 0; i < allRigs.length; i++) {
-                                const rig = allRigs.get(i);
-                                if (playerIsLocal(rig))
-                                    continue;
-                                rig.method("PlayHandTapLocal")?.invoke(85, false, 1.0);
-                            }
-                            LocalRig.method("PlayHandTapLocal")?.invoke(85, false, 1.0);
-                        }
-                        catch (_) { }
+                        // 85 is the snowball tap, relayed by the server
+                        broadcastTap(85);
                     }
                 },
             }),
@@ -3531,16 +3577,9 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if ((rightTrigger || leftTrigger) && time > tagAllDelay) {
                         tagAllDelay = time + 0.1;
-                        try {
-                            const bIds = [1, 2, 3, 4, 5];
-                            const idx = frameCount % bIds.length;
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                            for (let i = 0; i < allRigs.length; i++) {
-                                const rig = allRigs.get(i);
-                                rig.method("PlayHandTapLocal")?.invoke(bIds[idx], false, 1.0);
-                            }
-                        }
-                        catch (_) { }
+                        const bIds = [1, 2, 3, 4, 5];
+                        // relayed by the server, so the whole room plays it
+                        broadcastTap(bIds[frameCount % bIds.length]);
                     }
                 },
             }),
