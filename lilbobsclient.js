@@ -710,7 +710,8 @@ Il2Cpp.perform(() => {
             const i = Math.floor(h * 6) % 6;
             const f = h * 6 - Math.floor(h * 6);
             const rgb = [[1, f, 0], [1 - f, 1, 0], [0, 1, f], [0, 1 - f, 1], [f, 0, 1], [1, 0, 1 - f]][i];
-            return [rgb[0] * 5.0, rgb[1] * 5.0, rgb[2] * 5.0]; // scaled like the existing red/black presets
+            // 0..1: values above 1 are what the material does not expect
+            return [Math.min(1, rgb[0]), Math.min(1, rgb[1]), Math.min(1, rgb[2])];
         }
         // Client-sided cosmetics: CosmeticSwapper.SwapInCosmetic renders a cosmetic on a rig
         // locally without the networked equip/ownership RPC, so only you see it and it isn't
@@ -730,30 +731,56 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs Client] Client-sided cosmetic preview failed: " + e);
             }
         }
-        // send === false paints this client only: the network call is the part
-        // that has to be rationed, the local rig is free.
-        function setPlayerColor(color, send = true) {
-            PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("redValue"), color[0]);
-            PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("greenValue"), color[1]);
-            PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("blueValue"), color[2]);
-            PlayerPrefs.method("Save").invoke();
-            GorillaTagger.method("UpdateColor").invoke(color[0], color[1], color[2]);
-            if (!send)
-                return;
+        // Three separate halves, because the three are not equally expensive:
+        // painting the local rig is free, writing PlayerPrefs hits the disk, and
+        // the RPC goes over the network. Doing all three per frame is what made
+        // the game stutter and die.
+        const clampColor = (v) => v < 0 ? 0 : v > 1 ? 1 : v;
+        function paintRig(color) {
+            try {
+                GorillaTagger.method("UpdateColor").invoke(color[0], color[1], color[2]);
+            }
+            catch (_) { }
+        }
+        // Disk write: only when a colour is settled on, never per frame.
+        function saveColor(color) {
+            try {
+                PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("redValue"), clampColor(color[0]));
+                PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("greenValue"), clampColor(color[1]));
+                PlayerPrefs.method("SetFloat").invoke(Il2Cpp.string("blueValue"), clampColor(color[2]));
+                PlayerPrefs.method("Save").invoke();
+            }
+            catch (e) {
+                console.log("[Lilbobs Client] colour save: " + e);
+            }
+        }
+        // Network: the server relays it to everyone in the room.
+        function sendColor(color) {
+            if (!inRoom())
+                return false;
             try {
                 const objectArray = Il2Cpp.array(SystemObject, [
-                    Il2Cpp.reference(color[0], Il2Cpp.Type.Enum.FLOAT),
-                    Il2Cpp.reference(color[1], Il2Cpp.Type.Enum.FLOAT),
-                    Il2Cpp.reference(color[2], Il2Cpp.Type.Enum.FLOAT)
+                    Il2Cpp.reference(clampColor(color[0]), Il2Cpp.Type.Enum.FLOAT),
+                    Il2Cpp.reference(clampColor(color[1]), Il2Cpp.Type.Enum.FLOAT),
+                    Il2Cpp.reference(clampColor(color[2]), Il2Cpp.Type.Enum.FLOAT)
                 ]);
-                const method = GorillaTagger.method("get_myVRRig").invoke().method("SendRPC", 3).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]");
-                // RpcTarget 0 is everyone: the server relays it, so other players
-                // see the colour rather than just this client
-                method.invoke(Il2Cpp.string("RPC_InitializeNoobMaterial"), 0, objectArray);
+                GorillaTagger.method("get_myVRRig").invoke().method("SendRPC", 3)
+                    .overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                    .invoke(Il2Cpp.string("RPC_InitializeNoobMaterial"), 0, objectArray);
+                return true;
             }
             catch (e) {
                 console.log("[Lilbobs Client] colour RPC: " + e);
+                return false;
             }
+        }
+        // Send === false paints this client only.
+        function setPlayerColor(color, send = true) {
+            paintRig(color);
+            if (!send)
+                return;
+            saveColor(color);
+            sendColor(color);
         }
         function getTransform(obj) {
             return obj.method("get_transform").invoke();
@@ -2279,16 +2306,21 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "RGB Monke",
                 isTogglable: true,
-                toolTip: "Cycles your colour through the rainbow. Your rig is painted every frame and the colour goes to everyone four times a second.",
+                toolTip: "Cycles your colour through the rainbow. Your rig is painted every frame and the colour goes to everyone once a second.",
                 method: () => {
                     rgbMonkeHue = (rgbMonkeHue + 0.06 * Math.max(0.001, deltaTime)) % 1.0;
-                    // One RPC per frame is what made this stutter and get dropped,
-                    // so the local rig is painted every frame and the network is
-                    // only told four times a second.
-                    const send = time >= rgbMonkeAt;
-                    if (send)
-                        rgbMonkeAt = time + 0.25;
-                    setPlayerColor(hueToRgb(rgbMonkeHue), send);
+                    const rgb = hueToRgb(rgbMonkeHue);
+                    // paint every frame: that costs nothing
+                    paintRig(rgb);
+                    // the network once a second, and PlayerPrefs only once when
+                    // the toggle is switched off, so nothing hits the disk here
+                    if (time >= rgbMonkeAt) {
+                        rgbMonkeAt = time + 1.0;
+                        sendColor(rgb);
+                    }
+                },
+                disableMethod: () => {
+                    saveColor(hueToRgb(rgbMonkeHue));
                 },
             }),
             new ButtonInfo({
