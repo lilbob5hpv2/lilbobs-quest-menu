@@ -6093,6 +6093,9 @@ Il2Cpp.perform(() => {
                 if (/(^|[.+\/])Button$/.test(t0) && !ovr.btn) {
                     ovr.btn = m;
                     ovr.one = enumVal(m.parameters[0].type.class, "One", 1);
+                    // the left stick press (L3), read off the same enum so this
+                    // build's own number is used
+                    ovr.l3 = enumVal(m.parameters[0].type.class, "PrimaryThumbstick", 8);
                     ovr.L = enumVal(m.parameters[1].type.class, "LTouch", 1);
                     ovr.R = enumVal(m.parameters[1].type.class, "RTouch", 2);
                 }
@@ -6122,6 +6125,20 @@ Il2Cpp.perform(() => {
             return false;
         try {
             const v = !!ovr.btn.invoke(ovr.one, ovr.L);
+            ovrFails.btn = 0;
+            return v;
+        }
+        catch (e) {
+            ovrFailed("btn", e);
+            return false;
+        }
+    }
+    // the left stick pushed down (L3), which is the open button this menu uses
+    function ovrLeftStick() {
+        if (!ovr.btn || ovr.l3 === undefined)
+            return false;
+        try {
+            const v = !!ovr.btn.invoke(ovr.l3, ovr.L);
             ovrFails.btn = 0;
             return v;
         }
@@ -9511,8 +9528,8 @@ Il2Cpp.perform(() => {
     }
     function readOpen(dt) {
         if (ovr.btn || hvrReady()) {
-            openSrc = "X (" + [ovr.btn ? "OVRInput" : "", hvr.inputs ? "HurricaneVR" : ""].filter(s => s).join(" + ") + ")";
-            return ovrX() || hvrX();
+            openSrc = "X or left stick press (" + [ovr.btn ? "OVRInput" : "", hvr.inputs ? "HurricaneVR" : ""].filter(s => s).join(" + ") + ")";
+            return ovrX() || ovrLeftStick() || hvrX();
         }
         if (legacyOK !== false && legacyGetKey) {
             const x = legacyKey(KEY_X);
@@ -9582,7 +9599,7 @@ Il2Cpp.perform(() => {
         }
     }
 
-    let openDiagAt = 0;
+    let openDiagAt = 0, l3Prev = false;
     function tick() {
         // Each step is guarded on its own. A throw in any of them used to leave
         // tick() on the spot, which also skipped opening, pointing and drawing,
@@ -9654,6 +9671,16 @@ Il2Cpp.perform(() => {
             }
             xPrev = x;
         }
+        // the left stick press opens and closes the menu on its own, whatever
+        // the open-with setting says: it is the button that was asked for, and
+        // it works even when X is not what this build reads
+        const l3 = ovrLeftStick();
+        if (l3 && !l3Prev) {
+            menuOpen = !menuOpen;
+            menuForced = menuOpen;
+            openSrc = "left stick press";
+        }
+        l3Prev = l3;
         // while the menu stays shut, one line every ten seconds says why: which
         // open path this build found, and whether the rig and hands it needs are
         // in place
@@ -9969,7 +9996,7 @@ Il2Cpp.perform(() => {
     log("frame hooks: " + [ovrUpdate ? "OVRCameraRig." + ovrUpdate.name : "", backupSrc ? backupSrc + " (backup)" : ""].filter(s => s).join(" + ") + " | late anchoring: " + lateSrc);
     log("input: " + (ovr.btn ? "OVRInput X" : legacyGetKey ? "Unity input (X = joystick button 2) / wrist gesture" : "wrist gesture / menu()") +
         (ovr.axis ? " + trigger" : "") + (ovr.stick ? " + stick scroll" : "") + " | pointer: " + POINTER_MODE + " (auto picks ray / poke / gaze)");
-    log("ready - rig is detected on the first frames; hold X (or look at your left wrist) to open");
+    log("ready - rig is detected on the first frames; push the left stick down (or hold X, or look at your left wrist) to open");
     }
     catch (e) {
         console.log("[imgui] INIT FAILED: " + e);
