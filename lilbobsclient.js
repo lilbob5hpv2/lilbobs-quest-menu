@@ -7160,6 +7160,12 @@ Il2Cpp.perform(() => {
         const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy);
         R((ax + bx) / 2 - (L + t) / 2, (ay + by) / 2 - t / 2, L + t, t, c, l, Math.atan2(dy, dx) * 180 / Math.PI, t / 2);
     }
+    // A dot moving at one speed that turns round at both walls: this triangle
+    // wave is that bounce, so nothing has to remember a velocity.
+    function patternBounce(phase, t, span) {
+        const m = ((phase + t) % (2 * span) + 2 * span) % (2 * span);
+        return m <= span ? m : 2 * span - m;
+    }
     function tickMark(x, y, s, c) {
         const t = Math.max(2.5, s * 0.14);
         line(x + s * 0.2, y + s * 0.52, x + s * 0.42, y + s * 0.74, t, c, L_FILL);
@@ -7322,33 +7328,31 @@ Il2Cpp.perform(() => {
         const edge = Math.max(4, style.rounding + 2);
         const left = edge, right = Math.max(left + 1, w.W - edge);
         const top = style.titleH + 2, bottom = Math.max(top + 1, w.H - edge);
-        const cols = Math.max(1, Math.round(Math.sqrt(Math.max(1, dotN) * (right - left) / Math.max(1, bottom - top))));
-        const rows = Math.max(1, Math.ceil(dotN / cols));
-        const cw = (right - left) / cols, chh = (bottom - top) / rows;
-        // the whole web turns slowly and every dot sways on its own, so the
-        // field is visibly moving instead of just hovering in place
-        const cx0 = (left + right) / 2, cy0 = (top + bottom) / 2;
-        const ca = Math.cos(dotT * 0.12), sa = Math.sin(dotT * 0.12);
+        // Each dot travels in a straight line and turns round at the panel's own
+        // edges. A triangle wave is that bounce, so a dot reverses at the wall
+        // instead of circling the middle, and nothing has to keep a velocity.
+        const spanX = Math.max(1, right - left), spanY = Math.max(1, bottom - top);
         const dots = [];
         for (let i = 0; i < dotN; i++) {
-            const c = i % cols, r = Math.floor(i / cols);
-            // a jittered grid: spread like the picture, not a straight net
-            const jx = (Math.sin(i * 12.9898) * 0.5 + 0.5), jy = (Math.sin(i * 78.233) * 0.5 + 0.5);
-            let x = left + (c + 0.15 + jx * 0.7) * cw - cx0 + Math.sin(dotT * 0.9 + i) * 8;
-            let y = bottom - (r + 0.15 + jy * 0.7) * chh - cy0 + Math.cos(dotT * 0.7 + i * 2.3) * 8;
+            const sp = 22 + (i % 5) * 11;
+            const dx = (Math.sin(i * 12.9898) * 0.5 + 0.5) > 0.5 ? 1 : -1;
+            const dy = (Math.sin(i * 78.233) * 0.5 + 0.5) > 0.5 ? 1 : -1;
             dots.push([
-                Math.max(left + 1, Math.min(right - 1, cx0 + x * ca - y * sa)),
-                Math.max(top + 1, Math.min(bottom - 1, cy0 + x * sa + y * ca)),
-                1.6 + (i % 3) * 0.5,
+                left + patternBounce(i * 41, dotT * sp * dx, spanX),
+                top + patternBounce(i * 67, dotT * sp * 0.65 * dy, spanY),
+                1.8 + (i % 3) * 0.5,
             ]);
         }
-        for (let i = 0; i < dots.length; i++) {
-            const [x, y] = dots[i];
-            if (i % cols + 1 < cols && i + 1 < dots.length)
-                line(x, y, dots[i + 1][0], dots[i + 1][1], 1, linkC, L_BG);
-            if (i + cols < dots.length)
-                line(x, y, dots[i + cols][0], dots[i + cols][1], 1, linkC, L_BG);
-        }
+        // each dot is joined to a couple of neighbours, but only while they are
+        // near each other, so the lines follow the dots instead of crossing the
+        // whole panel
+        const near = Math.min(spanX, spanY) * 0.45;
+        for (let i = 0; i < dots.length; i++)
+            for (let j = i + 1; j < Math.min(dots.length, i + 4); j++) {
+                const ax = dots[i][0], ay = dots[i][1], bx = dots[j][0], by = dots[j][1];
+                if (Math.hypot(bx - ax, by - ay) <= near)
+                    line(ax, ay, bx, by, 1, linkC, L_BG);
+            }
         // the cursor is joined to a few of the dots, and that line stops at the
         // panel edge too
         if (mouseWin === w && mouseX >= 0) {
