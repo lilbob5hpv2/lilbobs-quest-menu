@@ -95,7 +95,7 @@ const PAGE_HEIGHT = 470;
 const ALWAYS_ON_TOP = true;
 const STABILIZE = true;
 const SCROLL_SPEED = 900;
-const UI_IDLE_RATE = 2;
+const UI_IDLE_RATE = 3;
 const UI_STILL_RATE = 8;
 const SHAPES = "mesh";
 const SPAWN_DISTANCE = 0.45;
@@ -7548,7 +7548,7 @@ Il2Cpp.perform(() => {
         // pane, joined to their neighbours by thin lines so they read as a web,
         // and swaying so the web moves. They sit on the background layer, so the
         // rows draw over them, and the count is a setting.
-        if (!w.hud && !w.collapsed) {
+        if (!w.hud && !w.collapsed && (w.order === 0 || mouseWin === w)) {
         const dotT = Date.now() / 1000, dotN = Math.max(0, Math.min(100, setDotCount.v | 0));
         const dotC = fade(C.Accent, 0.72), linkC = fade(C.Accent, 0.3);
         const edge = Math.max(4, style.rounding + 2);
@@ -8614,7 +8614,7 @@ Il2Cpp.perform(() => {
     const setPatStyle = ref(0), setPatColor = ref(0);
     const setPatR = ref(1), setPatG = ref(1), setPatB = ref(1);
     // how many of the little dots drift on each panel
-    const setDotCount = ref(24);
+    const setDotCount = ref(16);
     // Saved mod toggles are only switched back on while this is on. Every mod
     // that turns on hooks game methods, and doing that before you are in a room
     // is what made the menu crash on a lobby load.
@@ -9830,7 +9830,7 @@ Il2Cpp.perform(() => {
     let laser = null, laserOn = false;
     // The beam starts out where the hand points instead of sitting on top of it,
     // and is twisted 90 degrees to the left around its own length.
-    const POINTER_START = 0.12;
+    const POINTER_START = 0.0;
     const POINTER_TWIST_DEG = -90;
     function syncLaser() {
         const show = setLaser.v && io.open && io.hasRay;
@@ -9957,7 +9957,11 @@ Il2Cpp.perform(() => {
         const panelH = Math.max(1, w.clipBot - w.clipTop);
         const stripH = catRows() * catRowH();
         const needH = stripH + (w.usedH ?? 0);
-        const fit = needH > panelH ? Math.max(0.6, panelH / needH) : 1;
+        // the fit is snapped to 5% steps: a fit that drifted by a pixel every
+        // frame changed the row heights every frame, and every rounded panel
+        // mesh in the menu was rebuilt with them - that is what made the menu
+        // lag while the height was short
+        const fit = needH > panelH ? Math.round(Math.max(0.6, panelH / needH) * 20) / 20 : 1;
         w.appliedFit = fit;
         w.fit = { rowH: style.rowH, frameH: style.frameH, fontSize: style.fontSize, rowGap: style.rowGap, spacingY: style.spacingY };
         if (fit < 0.999) {
