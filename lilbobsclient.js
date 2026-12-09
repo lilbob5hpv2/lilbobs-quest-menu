@@ -1,3 +1,77 @@
+// ---- on-device logs -----------------------------------------------------------
+// Every console line is also written to a file in the game's own files folder,
+// and a native crash writes a report there, so a run can be read off the
+// headset without a computer. Each launch starts both files fresh.
+const LOG_DIR = "/storage/emulated/0/Android/data/com.AnotherAxiom.GorillaTag/files";
+const LOG_FILE = LOG_DIR + "/lilbobs-log.txt";
+const CRASH_FILE = LOG_DIR + "/lilbobs-crash.txt";
+const fileLog = (() => {
+    const libc = (name, ret, args) => {
+        const p = Module.findGlobalExportByName(name);
+        return p ? new NativeFunction(p, ret, args) : null;
+    };
+    const c_open = libc("open", "int", ["pointer", "int", "int"]);
+    const c_write = libc("write", "int", ["int", "pointer", "int"]);
+    // O_WRONLY | O_CREAT | O_TRUNC, mode 0644
+    const open = (path) => (c_open ? c_open(Memory.allocUtf8String(path), 577, 420) : -1);
+    const logFd = open(LOG_FILE);
+    const crashFd = open(CRASH_FILE);
+    // UTF-8 byte length of a JS string (write() takes a byte count)
+    function utf8Length(s) {
+        let n = 0;
+        for (let i = 0; i < s.length; i++) {
+            const c = s.charCodeAt(i);
+            if (c < 0x80)
+                n += 1;
+            else if (c < 0x800)
+                n += 2;
+            else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) {
+                n += 4;
+                i++;
+            }
+            else
+                n += 3;
+        }
+        return n;
+    }
+    function put(fd, text) {
+        if (fd < 0 || !c_write)
+            return;
+        c_write(fd, Memory.allocUtf8String(text), utf8Length(text));
+    }
+
+    function writeLine(fd, text) {
+        put(fd, "[" + new Date().toTimeString().slice(0, 8) + "] " + text + "\n");
+    }
+    const origLog = console.log;
+    console.log = (...args) => {
+        origLog(...args);
+        try {
+            writeLine(logFd, args.map((a) => String(a)).join(" "));
+        }
+        catch (_) { }
+    };
+    origLog("[log] file log: " + (logFd >= 0 ? LOG_FILE : "unavailable (could not open it)"));
+    // A native crash (access violation, abort, illegal instruction...) is written
+    // with its address and a symbolised backtrace; returning false keeps the
+    // normal crash going after the report is saved.
+    Process.setExceptionHandler((details) => {
+        try {
+            const lines = ["native crash: " + details.type + " at " + details.address];
+            if (details.memory)
+                lines.push("  memory " + details.memory.operation + " " + details.memory.address);
+            lines.push("  pc " + details.context.pc + "  sp " + details.context.sp);
+            lines.push("  backtrace:");
+            for (const f of Thread.backtrace(details.context, Backtracer.ACCURATE))
+                lines.push("    " + DebugSymbol.fromAddress(f).toString());
+            writeLine(crashFd, lines.join("\n"));
+            writeLine(logFd, "native crash: " + details.type + " at " + details.address + " (see lilbobs-crash.txt)");
+        }
+        catch (_) { }
+        return false;
+    });
+    return { logFd, crashFd };
+})();
 const MENU_TITLE = "Lilbobs Client";
 const DISCORD_URL = "";
 const MENU_VERSION = "v1.0";
@@ -2467,7 +2541,15 @@ Il2Cpp.perform(() => {
                     // Place dots at VRRig root (already at head height in GT)
                     const count = Math.min(dotRigCache.length, headDotPool.length);
                     for (let i = 0; i < count; i++) {
-                        const pos = getTransform(dotRigCache[i]).method("get_position").invoke();
+                        let pos;
+                        try {
+                            pos = getTransform(dotRigCache[i]).method("get_position").invoke();
+                        }
+                        catch (_) {
+                            // a rig that left since the last rebuild: rebuild on the next frame
+                            dotFrameCount = 0;
+                            continue;
+                        }
                         const x = pos.field("x").value;
                         const y = pos.field("y").value;
                         const z = pos.field("z").value;
@@ -4132,13 +4214,25 @@ Il2Cpp.perform(() => {
                             refreshNameTags();
                         }
                         catch (_) { }
-                    for (const entry of nameTagObjects) {
+                    // A player leaving destroys their rig, and the list is only
+                    // rebuilt every 90 frames: drop tags whose rig is gone first,
+                    // so no frame reads a freed transform.
+                    nameTagObjects = nameTagObjects.filter((entry) => {
                         try {
+                            if (!entry.rig || entry.rig.handle.isNull())
+                                throw new Error("rig gone");
                             const pos = getTransform(entry.rig).method("get_position").invoke();
                             getTransform(entry.host).method("set_position").invoke([pos.field("x").value, pos.field("y").value + 0.5, pos.field("z").value]);
+                            return true;
                         }
-                        catch (_) { }
-                    }
+                        catch (_) {
+                            try {
+                                Destroy(entry.host);
+                            }
+                            catch (_) { }
+                            return false;
+                        }
+                    });
                 },
                 disableMethod: () => {
                     for (const entry of nameTagObjects)
