@@ -74,10 +74,10 @@ const fileLog = (() => {
 })();
 const MENU_TITLE = "Lilbobs Client";
 const DISCORD_URL = "";
-const MENU_VERSION = "v1.0";
+const MENU_VERSION = "v1.1";
 const MENU_HOLD_X = false; // Open With -> Toggle X
 const SHOW_LASER = true;
-const THEME = "Mono";
+const THEME = "Yellow"; // base theme: the picture's dark pane, yellow controls
 const ROW_LAYOUT = true; // rows only (Compact removed)
 const WINDOW_WIDTH = 960;
 const WINDOW_PATTERN = false;
@@ -262,28 +262,28 @@ function drawComputerTab(ui) {
         ui.textDisabled(CI.screenCache.v.substring(0, 120));
     }
 }
-// Which page the sidebar has selected: a category, then Info, then Settings.
+// Which page the category strip has selected: a category, then Info, then Settings.
 let menuSel = 0;
 function drawMenu(ui) {
     MOD_NOTIFY = ui.notify;
     if (!ui.begin(MENU_TITLE))
         return;
-    // The categories run down the left and the page sits on the right, which is
-    // the layout of the panel in the reference picture.
+    // The categories sit in a strip across the top and the page under it, which
+    // is the layout of the panel in the reference picture.
     const infoSel = MOD_TABS.length, setSel = MOD_TABS.length + 1;
-    ui.sidebarBegin();
+    ui.catBarBegin();
     const prevSel = menuSel;
     for (let i = 0; i < MOD_TABS.length; i++)
-        if (ui.sidebarItem(MOD_TABS[i].title, menuSel === i))
+        if (ui.catBarItem(MOD_TABS[i].title, menuSel === i))
             menuSel = i;
-    if (ui.sidebarItem("Info", menuSel === infoSel))
+    if (ui.catBarItem("Info", menuSel === infoSel))
         menuSel = infoSel;
-    if (ui.sidebarItem("Settings", menuSel === setSel))
+    if (ui.catBarItem("Settings", menuSel === setSel))
         menuSel = setSel;
     // a page that is opened at the top, not where the last one was left
     if (menuSel !== prevSel)
         ui.pageReset();
-    ui.sidebarEnd();
+    ui.catBarEnd();
     // the page is clipped to the panel and scrolls inside it, so it follows the
     // height the menu is set to
     ui.beginPage();
@@ -6771,10 +6771,48 @@ Il2Cpp.perform(() => {
         t.HeaderActive = [0.4, 0.4, 0.45, 0.97];
         return t;
     })();
+    // Yellow is the base theme: the same near-black pane as the picture, with
+    // the sliders, ticks, tabs, beam and the dots of the web in yellow.
+    THEMES.Yellow = (() => {
+        const t = makeTheme([0.96, 0.82, 0.1]);
+        t.WindowBg = [0.06, 0.055, 0.04, 0.9];
+        t.PopupBg = [0.08, 0.075, 0.05, 0.97];
+        t.TitleBg = [0.1, 0.09, 0.05, 0.95];
+        t.TitleBgActive = [0.15, 0.13, 0.07, 0.97];
+        t.RowBg = [0.12, 0.11, 0.06, 0.34];
+        t.RowHover = [0.3, 0.26, 0.1, 0.55];
+        t.FrameBg = [0.14, 0.13, 0.08, 0.75];
+        t.FrameBgHovered = [0.24, 0.21, 0.09, 0.85];
+        t.FrameBgActive = [0.34, 0.29, 0.11, 0.9];
+        t.Border = [0.96, 0.82, 0.3, 0.3];
+        t.Text = [0.98, 0.96, 0.88, 1];
+        t.TextDisabled = [0.7, 0.66, 0.5, 0.9];
+        t.TextOnActive = [0.12, 0.1, 0.03, 1];
+        t.Tab = [0.1, 0.09, 0.05, 0.85];
+        t.TabHovered = [0.3, 0.26, 0.1, 0.9];
+        t.TabActive = [0.97, 0.85, 0.3, 0.97];
+        t.Button = [0.15, 0.14, 0.08, 0.85];
+        t.ButtonHovered = [0.28, 0.25, 0.1, 0.95];
+        t.ButtonActive = [0.42, 0.37, 0.14, 0.97];
+        t.Separator = [0.9, 0.78, 0.36, 0.24];
+        t.Accent = [0.98, 0.85, 0.28, 1];
+        t.Laser = [0.98, 0.85, 0.28, 0.85];
+        t.SliderFill = [0.42, 0.36, 0.09, 0.85];
+        t.SliderFillActive = [0.86, 0.73, 0.18, 0.95];
+        t.SliderGrab = [0.98, 0.86, 0.3, 1];
+        t.SliderGrabActive = [1, 0.95, 0.6, 1];
+        t.Check = [0.98, 0.86, 0.3, 1];
+        t.CheckMark = [1, 0.97, 0.7, 1];
+        t.Header = [0.22, 0.19, 0.09, 0.7];
+        t.HeaderHovered = [0.34, 0.29, 0.11, 0.9];
+        t.HeaderActive = [0.44, 0.38, 0.14, 0.97];
+        t.Pattern = [0.98, 0.86, 0.4, 0.34];
+        return t;
+    })();
     const THEME_NAMES = Object.keys(THEMES);
     const style = {
         scale: UI_SCALE * DEFAULT_SIZE / 100, width: WINDOW_WIDTH, titleH: 28, pad: 10, spacingX: 8, spacingY: 6,
-        frameH: 28, framePadX: 12, fontSize: 15, grabW: 14, sidebarW: 190,
+        frameH: 28, framePadX: 12, fontSize: 15, grabW: 14,
         rows: ROW_LAYOUT, rowH: 32, rowGap: 2, labelFrac: 0.42, tabsFill: true, opacity: 1, rounding: ROUNDING,
         wrist: WRIST_MENU, onTop: ALWAYS_ON_TOP, stabilize: STABILIZE,
         spin: SPIRAL_SPIN,
@@ -6952,6 +6990,7 @@ Il2Cpp.perform(() => {
             P: [0, 0, 0], r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, 1], q: [0, 0, 0, 1], poseDirty: true, appliedScale: 0,
             W: style.width, H: 200, hitH: 200, collapsed: false, placed: false, visible: false, wasVisible: false,
             rc: [], tc: [], cy: 0, rowY: 0, rowH: 0, lastX: 0, lastW: 0, sameLine: false, indent: 0,
+            stripY: 0, stripH: 0, pageTop: 0, tabN: 0,
             popup: null, popupNext: null, grip: { hov: false, held: false },
         };
     }
@@ -7166,6 +7205,23 @@ Il2Cpp.perform(() => {
     function RR(x, y, w, h, c, l, k = 1, corners = ALL_CORNERS) {
         R(x, y, w, h, c, l, 0, style.rounding * k, corners);
     }
+    // A one pixel edge drawn round a rect, for the rows and tabs in the picture:
+    // they are outlined, not only filled. Four thin bars instead of a filled rect
+    // behind an inset one, so whatever the row already painted still shows.
+    function outline(x, y, w, h, c, l = L_FRAME, t = 1) {
+        if (w < 1 || h < 1)
+            return;
+        R(x, y, w, t, c, l, 0, 0);
+        R(x, y + h - t, w, t, c, l, 0, 0);
+        R(x, y + t, t, Math.max(0, h - t * 2), c, l, 0, 0);
+        R(x + w - t, y + t, t, Math.max(0, h - t * 2), c, l, 0, 0);
+    }
+    // A filled rect with that edge round it in one call, for the tabs.
+    function frameRect(x, y, w, h, fill, edge, k = 0.6) {
+        RR(x, y, w, h, edge, L_FRAME, k);
+        if (w > 2 && h > 2)
+            RR(x + 1, y + 1, w - 2, h - 2, fill, L_FRAME, k);
+    }
     function T(x, y, w, h, s, c, a, l, fs) {
         if (!cur || measuring || !s)
             return;
@@ -7242,6 +7298,8 @@ Il2Cpp.perform(() => {
         const b = hitWholeRow ? behavior(id, x, y, fw, h) : { hov: false, held: false, clicked: false };
         const lit = b.hov || (mouseWin === cur && !underPopup(id) && activeId === "" && inRect(mouseX, mouseY, { x, y, w: fw, h }));
         RR(x, y, fw, h, lit ? C.RowHover : C.RowBg, L_ROW);
+        // the thin outline every row carries in the picture
+        outline(x, y, fw, h, C.Border);
         const lw = Math.floor(fw * style.labelFrac);
         T(x + 12, y, lw - 12, h, label, C.Text, ALIGN_LEFT, L_FRAME);
         return { x, y, w: fw, h, cx: x + lw, cw: fw - lw - 10, b };
@@ -7538,8 +7596,10 @@ Il2Cpp.perform(() => {
         if (style.rows) {
             const joined = cur.sameLine;
             [x, y] = item(bw, style.rowH, style.rowGap);
-            if (!joined)
+            if (!joined) {
                 RR(x, y, fullW(), style.rowH, C.RowBg, L_ROW);
+                outline(x, y, fullW(), style.rowH, C.Border);
+            }
             bh = style.frameH;
             y += (style.rowH - bh) / 2;
             if (!joined)
@@ -7687,6 +7747,7 @@ Il2Cpp.perform(() => {
             openHeaders.set(id, !openHeaders.get(id));
         const isOpen = !!openHeaders.get(id);
         RR(x, y, fw, fh, b.held ? C.HeaderActive : b.hov ? C.HeaderHovered : C.Header, L_FRAME);
+        outline(x, y, fw, fh, C.Border);
         T(x, y, fh, fh, isOpen ? "\u25BC" : "\u25BA", C.Text, ALIGN_CENTER, L_FRAME);
         T(x + fh, y, fw - fh, fh, disp, C.Text, ALIGN_LEFT, L_FRAME);
         return isOpen;
@@ -9777,30 +9838,34 @@ Il2Cpp.perform(() => {
         else if (hudWin.shown && hudWin.rootT && hudWin.poseDirty)
             pushPose(hudWin);
     }
-    // ---- sidebar layout ------------------------------------------------------
-    // The panel in the reference picture is a column of categories down the left
-    // and the page on the right, not a tab strip across the top. The sidebar
-    // keeps its own cursor (w.sy) so its rows stack on the left while the page
-    // rows stack on the right, and the page is indented past the column.
-    function sidebarBegin() {
+    // ---- category strip ------------------------------------------------------
+    // The panel in the reference picture has its categories in a strip across the
+    // top - the selected one filled in, the rest outlined - and the page under
+    // it, not a column down the left. The strip takes CAT_COLS categories per
+    // row and wraps into another row when there are more, and the page then
+    // spans the whole panel under the strip.
+    const CAT_COLS = 8;
+    const catRows = () => Math.ceil((MOD_TABS.length + 2) / CAT_COLS);
+    const catRowH = () => style.rowH + 3;
+    function catBarBegin() {
         const w = cur;
         if (!w)
             return;
-        const top = style.titleH, colW = style.sidebarW;
-        // the column is held to the panel too, so a short menu does not draw
+        const top = style.titleH;
+        // the strip is held to the panel too, so a short menu does not draw
         // categories out under its edge
         const fixed = Math.max(0, Math.min(900, setHeight.v | 0));
         const minH = style.titleH + style.pad * 2;
         w.clipTop = top + style.pad;
         w.clipBot = fixed > minH ? fixed - style.pad : Math.max(w.clipTop + 1, w.H - style.pad);
-        // Both columns fit themselves to the height: the category list and last
-        // frame's page are measured, and when either is taller than the panel
-        // the row height, frames and text shrink, so a shorter menu shows the
-        // same rows smaller instead of hiding them off the bottom. The floor
-        // leaves the page scrollbar something to do if even that is not enough.
+        // The strip and last frame's page fit themselves to the height: when
+        // the two together are taller than the panel the row height, frames and
+        // text shrink, so a shorter menu shows the same rows smaller instead
+        // of hiding them off the bottom. The floor leaves the page scrollbar
+        // something to do if even that is not enough.
         const panelH = Math.max(1, w.clipBot - w.clipTop);
-        const listH = (MOD_TABS.length + 2) * (style.rowH + 3);
-        const needH = Math.max(listH, w.usedH ?? 0);
+        const stripH = catRows() * catRowH();
+        const needH = stripH + (w.usedH ?? 0);
         const fit = needH > panelH ? Math.max(0.6, panelH / needH) : 1;
         w.appliedFit = fit;
         w.fit = { rowH: style.rowH, frameH: style.frameH, fontSize: style.fontSize, rowGap: style.rowGap, spacingY: style.spacingY };
@@ -9811,39 +9876,51 @@ Il2Cpp.perform(() => {
             style.rowGap = Math.max(1, Math.round(style.rowGap * fit));
             style.spacingY = Math.max(2, Math.round(style.spacingY * fit));
         }
-        RR(0, top, colW, Math.max(1, w.H - top), fade(C.TitleBg, 0.5), L_ROW, 0, 0, BOTTOM_CORNERS);
-        line(colW, top, colW, Math.max(top + 1, w.H), 1, C.Separator, L_FRAME);
-        w.sy = top + style.pad;
-        w.indent = colW + style.pad;
-        w.cy = top + style.pad;
+        w.stripY = top + style.pad;
+        w.stripH = catRows() * catRowH();
+        // the page starts under the strip, at the panel's own left edge
+        w.pageTop = w.stripY + w.stripH + style.spacingY;
+        w.tabN = 0;
+        w.indent = 0;
+        w.cy = w.pageTop;
         w.rowY = w.cy;
         w.rowH = 0;
         w.sameLine = false;
     }
-    function sidebarItem(label, selected) {
+    function catBarItem(label, selected) {
         const w = cur;
         if (!w)
             return false;
         const [disp, id] = labelId(label);
-        const x = style.pad, y = w.sy, bw = style.sidebarW - style.pad * 2, bh = style.rowH;
-        w.sy = y + bh + 3;
-        // a category that falls below the panel is not drawn, so it cannot run
-        // out under the menu
-        if (y < (w.clipTop ?? 0) || y + bh > (w.clipBot ?? w.H))
+        const i = w.tabN++;
+        const cols = CAT_COLS, gap = 3, n = MOD_TABS.length + 2;
+        const rowNo = Math.floor(i / cols), rowN = Math.max(1, Math.min(cols, n - rowNo * cols));
+        // every row fills the panel: the last one has fewer cells, so its cells
+        // are wider instead of leaving a gap at the end
+        const full = w.W - style.pad * 2;
+        const cw = (full - gap * (rowN - 1)) / rowN;
+        const x = style.pad + (i % cols) * (cw + gap);
+        const y = w.stripY + rowNo * catRowH();
+        const bh = style.rowH;
+        // a category row that falls below the panel is not drawn, so it cannot
+        // run out under the menu
+        if (y + bh > (w.clipBot ?? w.H))
             return false;
-        const b = behavior(id + "/side", x, y, bw, bh);
-        RR(x, y, bw, bh, b.held ? C.ButtonActive : b.hov ? C.ButtonHovered : selected ? C.TabActive : C.Tab, L_FRAME, 0.6);
-        T(x + 8, y, bw - 16, bh, disp, selected ? C.TextOnActive : C.Text, ALIGN_LEFT, L_FRAME);
+        const b = behavior(id + "/tab", x, y, cw, bh);
+        frameRect(x, y, cw, bh, b.held ? C.ButtonActive : b.hov ? C.ButtonHovered : selected ? C.TabActive : C.Tab,
+            selected ? C.TabActive : C.Border);
+        T(x, y, cw, bh, disp, selected ? C.TextOnActive : C.Text, ALIGN_CENTER, L_FRAME);
         return b.clicked;
     }
-    function sidebarEnd() {
+    function catBarEnd() {
         const w = cur;
         if (!w)
             return;
-        w.cy = style.titleH + style.pad;
+        w.cy = w.pageTop;
         w.rowY = w.cy;
         w.rowH = 0;
         w.sameLine = false;
+        w.indent = 0;
     }
     // The page is clipped to the panel and scrolls inside it, so a page taller
     // than the menu runs on behind the panel's edge instead of out under it -
@@ -9855,8 +9932,9 @@ Il2Cpp.perform(() => {
             return;
         const fixed = Math.max(0, Math.min(900, setHeight.v | 0));
         const minH = style.titleH + style.pad * 2;
-        w.indent = style.sidebarW + style.pad;
-        w.cy = style.titleH + style.pad;
+        // the page sits under the category strip, across the whole panel
+        w.indent = 0;
+        w.cy = w.pageTop ?? style.titleH + style.pad;
         w.rowY = w.cy;
         w.rowH = 0;
         w.sameLine = false;
@@ -9870,7 +9948,7 @@ Il2Cpp.perform(() => {
             return;
         }
         w.clipOn = true;
-        w.clipTop = style.titleH + style.pad;
+        w.clipTop = w.pageTop ?? style.titleH + style.pad;
         w.clipBot = fixed - style.pad;
     }
     function endPage() {
@@ -9955,7 +10033,7 @@ Il2Cpp.perform(() => {
         begin, end, text, textColored: (c, s) => text(s, c), textDisabled: (s) => text(s, C.TextDisabled),
         button, checkbox, sliderFloat, sliderInt, combo, collapsingHeader, separator, spacing, sameLine, indent, unindent,
         progressBar, beginTabBar, tabItem, endTabBar, settings, info, notify, confirm, openUrl, style, ref,
-        sidebarBegin, sidebarItem, sidebarEnd, beginPage, endPage, heading,
+        catBarBegin, catBarItem, catBarEnd, beginPage, endPage, heading,
         pageReset: () => { const w = wins.get(MENU_TITLE); if (w) {
             w.scroll = 0;
             w.scrollTarget = 0;
