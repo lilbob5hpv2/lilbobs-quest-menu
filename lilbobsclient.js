@@ -7274,24 +7274,37 @@ Il2Cpp.perform(() => {
         // A few small dots drift up through every menu panel in the menu's own
         // accent colour, joined by faint lines, and the nearest ones reach out to
         // the cursor. They are rounded quads and thin lines on the background
-        // layer, so they need no texture, and the count is a setting. The HUD is
-        // not a menu panel, so it gets none.
-        if (!w.hud) {
+        // layer, so they need no texture, and the count is a setting. Each dot and
+        // each line stays inside the panel, so nothing pokes out of the side. The
+        // HUD is not a menu panel, so it gets none.
+        if (!w.hud && !w.collapsed) {
         const dotT = Date.now() / 1000, dotN = Math.max(0, Math.min(100, setDotCount.v | 0));
         const dotC = fade(C.Accent, 0.5), linkC = fade(C.Accent, 0.22);
+        // the panel's inside, kept clear of the rounded corners and the title
+        const edge = Math.max(6, style.rounding + 3);
+        const left = edge, right = Math.max(left, w.W - edge);
+        const top = style.titleH + 2, bottom = Math.max(top, w.H - edge);
         const dots = [];
         for (let i = 0; i < dotN; i++) {
-            const s = 2.5 + (i % 3);
-            const x = (i * 0.271 + 0.07) * w.W + Math.sin(dotT * 0.5 + i * 1.7) * 10;
-            const y = w.H - ((i * 0.173 + dotT * (0.03 + (i % 4) * 0.012)) % 1) * w.H;
-            dots.push([x, y, s]);
+            const s = 2.5 + (i % 3), half = s / 2;
+            const x = (i * 0.271 + 0.07) * (right - left) + left + Math.sin(dotT * 0.5 + i * 1.7) * 10;
+            const y = bottom - ((i * 0.173 + dotT * (0.03 + (i % 4) * 0.012)) % 1) * (bottom - top);
+            dots.push([
+                Math.max(left + half, Math.min(right - half, x)),
+                Math.max(top + half, Math.min(bottom - half, y)),
+                s,
+            ]);
         }
         for (let i = 1; i < dots.length; i++)
             line(dots[i - 1][0], dots[i - 1][1], dots[i][0], dots[i][1], 1.2, linkC, L_BG);
-        // the cursor is joined to every third dot, so the lines follow the pointer
-        if (mouseWin === w && mouseX >= 0)
+        // the cursor is joined to every third dot, and that line stops at the
+        // panel edge too
+        if (mouseWin === w && mouseX >= 0) {
+            const cx = Math.max(left + 1, Math.min(right - 1, mouseX));
+            const cy = Math.max(top + 1, Math.min(bottom - 1, mouseY));
             for (let i = 0; i < dots.length; i += 3)
-                line(dots[i][0], dots[i][1], mouseX, mouseY, 1, linkC, L_BG);
+                line(dots[i][0], dots[i][1], cx, cy, 1, linkC, L_BG);
+        }
         for (const [x, y, s] of dots)
             R(x - s / 2, y - s / 2, s, s, dotC, L_BG, 0, s / 2);
         }
