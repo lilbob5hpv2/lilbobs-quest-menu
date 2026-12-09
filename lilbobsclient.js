@@ -812,6 +812,26 @@ Il2Cpp.perform(() => {
                 return false;
             return player.method("get_isLocal").invoke();
         }
+        // Whether a rig's player is on the game mode's infection list: that list
+        // is how the game itself tells the tagged players from the rest, so the
+        // infection box and tracers are drawn from it.
+        function rigIsTagged(rig) {
+            if (!rig || rig.handle.isNull())
+                return false;
+            try {
+                const gm = GameMode ? GameMode.method("get_Instance").invoke() : null;
+                if (!gm || gm.isNull())
+                    return false;
+                const inf = gm.field("infection").value ?? gm.field("infectedPlayers").value;
+                if (!inf)
+                    return false;
+                const p = rig.method("get_Creator").invoke();
+                return !!p && !p.isNull() && !!inf.method("Contains", 1).invoke(p);
+            }
+            catch (_) {
+                return false;
+            }
+        }
         // Everything the mods draw - the gun beam, tracers, boxes, dots and name
         // tags - uses the menu's own colour, read live from the theme the menu
         // publishes, so changing the theme repaints the mods too.
@@ -4334,6 +4354,9 @@ Il2Cpp.perform(() => {
         // =========================================================================
         let boneEspLines = [];
         let tracerLines = [];
+        // the infection views: a box and a line per player, told apart by whether
+        // that player is on the game mode's infection list
+        let infBoxLines = [], infTracerLines = [], infRigCache = [], infFrameCount = 0;
         let nameTagObjects = [];
         let espFrameCount = 0;
         let espRigCache = [];
@@ -4399,7 +4422,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Tracers",
                 isTogglable: true,
-                toolTip: "Draws a line from your view to every other player.",
+                toolTip: "Draws a line from your left hand to every other player.",
                 enableMethod: () => {
                     for (let i = 0; i < 20; i++) {
                         const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
@@ -4431,7 +4454,8 @@ Il2Cpp.perform(() => {
                         }
                     }
                     catch (_) { }
-                    const headPos = getTransform(headCollider).method("get_position").invoke();
+                    // the line starts at the left hand, where the left controller is
+                    const handPos = getTransform(leftHandTransform).method("get_position").invoke();
                     for (const lr of tracerLines) {
                         lr.method("SetPosition").invoke(0, [0, -9999, 0]);
                         lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
@@ -4439,7 +4463,7 @@ Il2Cpp.perform(() => {
                     const count = Math.min(espRigCache.length, tracerLines.length);
                     for (let i = 0; i < count; i++) {
                         const pos = getTransform(espRigCache[i]).method("get_position").invoke();
-                        tracerLines[i].method("SetPosition").invoke(0, [headPos.field("x").value, headPos.field("y").value, headPos.field("z").value]);
+                        tracerLines[i].method("SetPosition").invoke(0, [handPos.field("x").value, handPos.field("y").value, handPos.field("z").value]);
                         tracerLines[i].method("SetPosition").invoke(1, [pos.field("x").value, pos.field("y").value, pos.field("z").value]);
                     }
                 },
@@ -4452,6 +4476,144 @@ Il2Cpp.perform(() => {
                     tracerLines = [];
                     espRigCache = [];
                     espFrameCount = 0;
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Infection ESP",
+                isTogglable: true,
+                toolTip: "A red box round the tagged players and a green one round the rest, so you can see who is it.",
+                enableMethod: () => {
+                    for (let i = 0; i < 20; i++) {
+                        const lines = [];
+                        for (let e = 0; e < 4; e++) {
+                            const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
+                            const lr = addComponent(host, LineRenderer);
+                            const mat = lr.method("get_material").invoke();
+                            mat.method("set_shader").invoke(TextShader);
+                            lr.method("set_startColor").invoke([1, 0.3, 0.3, 1]);
+                            lr.method("set_endColor").invoke([1, 0.3, 0.3, 1]);
+                            lr.method("set_startWidth").invoke(0.04);
+                            lr.method("set_endWidth").invoke(0.04);
+                            lr.method("set_positionCount").invoke(2);
+                            lr.method("set_useWorldSpace").invoke(true);
+                            lr.method("SetPosition").invoke(0, [0, -9999, 0]);
+                            lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
+                            lines.push(lr);
+                        }
+                        infBoxLines.push(lines);
+                    }
+                },
+                method: () => {
+                    if (infFrameCount++ % 3 !== 0)
+                        return;
+                    try {
+                        const all = allRigList();
+                        infRigCache = [];
+                        for (let i = 0; i < all.length; i++) {
+                            const rig = all.get(i);
+                            if (!playerIsLocal(rig))
+                                infRigCache.push(rig);
+                        }
+                    }
+                    catch (_) { }
+                    for (const lines of infBoxLines)
+                        for (const lr of lines) {
+                            lr.method("SetPosition").invoke(0, [0, -9999, 0]);
+                            lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
+                        }
+                    const count = Math.min(infRigCache.length, infBoxLines.length);
+                    const hw = 0.35, hh = 0.75;
+                    for (let i = 0; i < count; i++) {
+                        const rig = infRigCache[i];
+                        const pos = getTransform(rig).method("get_position").invoke();
+                        const x = pos.field("x").value, y = pos.field("y").value, z = pos.field("z").value;
+                        const lines = infBoxLines[i];
+                        // red for tagged, green for the rest
+                        const c = rigIsTagged(rig) ? [1, 0.25, 0.3, 1] : [0.3, 1, 0.45, 1];
+                        for (const lr of lines) {
+                            try {
+                                lr.method("set_startColor").invoke(c);
+                                lr.method("set_endColor").invoke(c);
+                            }
+                            catch (_) { }
+                        }
+                        lines[0].method("SetPosition").invoke(0, [x - hw, y + hh, z]);
+                        lines[0].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
+                        lines[1].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
+                        lines[1].method("SetPosition").invoke(1, [x + hw, y - hh, z]);
+                        lines[2].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
+                        lines[2].method("SetPosition").invoke(1, [x - hw, y + hh, z]);
+                        lines[3].method("SetPosition").invoke(0, [x + hw, y - hh, z]);
+                        lines[3].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
+                    }
+                },
+                disableMethod: () => {
+                    for (const lines of infBoxLines)
+                        for (const lr of lines)
+                            try {
+                                Destroy(lr.method("get_gameObject").invoke());
+                            }
+                            catch (_) { }
+                    infBoxLines = [];
+                    infRigCache = [];
+                    infFrameCount = 0;
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Infection Tracers",
+                isTogglable: true,
+                toolTip: "Lines from your left hand to every tagged player.",
+                enableMethod: () => {
+                    for (let i = 0; i < 20; i++) {
+                        const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
+                        const lr = addComponent(host, LineRenderer);
+                        const mat = lr.method("get_material").invoke();
+                        mat.method("set_shader").invoke(TextShader);
+                        lr.method("set_startColor").invoke([1, 0.25, 0.3, 1]);
+                        lr.method("set_endColor").invoke([1, 0.25, 0.3, 1]);
+                        lr.method("set_startWidth").invoke(0.03);
+                        lr.method("set_endWidth").invoke(0.03);
+                        lr.method("set_positionCount").invoke(2);
+                        lr.method("set_useWorldSpace").invoke(true);
+                        lr.method("SetPosition").invoke(0, [0, -9999, 0]);
+                        lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
+                        infTracerLines.push(lr);
+                    }
+                },
+                method: () => {
+                    if (infFrameCount % 3 !== 0)
+                        return;
+                    try {
+                        const all = allRigList();
+                        infRigCache = [];
+                        for (let i = 0; i < all.length; i++) {
+                            const rig = all.get(i);
+                            if (!playerIsLocal(rig) && rigIsTagged(rig))
+                                infRigCache.push(rig);
+                        }
+                    }
+                    catch (_) { }
+                    const handPos = getTransform(leftHandTransform).method("get_position").invoke();
+                    for (const lr of infTracerLines) {
+                        lr.method("SetPosition").invoke(0, [0, -9999, 0]);
+                        lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
+                    }
+                    const count = Math.min(infRigCache.length, infTracerLines.length);
+                    for (let i = 0; i < count; i++) {
+                        const pos = getTransform(infRigCache[i]).method("get_position").invoke();
+                        infTracerLines[i].method("SetPosition").invoke(0, [handPos.field("x").value, handPos.field("y").value, handPos.field("z").value]);
+                        infTracerLines[i].method("SetPosition").invoke(1, [pos.field("x").value, pos.field("y").value, pos.field("z").value]);
+                    }
+                },
+                disableMethod: () => {
+                    for (const lr of infTracerLines)
+                        try {
+                            Destroy(lr.method("get_gameObject").invoke());
+                        }
+                        catch (_) { }
+                    infTracerLines = [];
+                    infRigCache = [];
+                    infFrameCount = 0;
                 },
             }),
             new ButtonInfo({
