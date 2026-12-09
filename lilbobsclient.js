@@ -9723,6 +9723,24 @@ Il2Cpp.perform(() => {
         const minH = style.titleH + style.pad * 2;
         w.clipTop = top + style.pad;
         w.clipBot = fixed > minH ? fixed - style.pad : Math.max(w.clipTop + 1, w.H - style.pad);
+        // Both columns fit themselves to the height: the category list and last
+        // frame's page are measured, and when either is taller than the panel
+        // the row height, frames and text shrink, so a shorter menu shows the
+        // same rows smaller instead of hiding them off the bottom. The floor
+        // leaves the page scrollbar something to do if even that is not enough.
+        const panelH = Math.max(1, w.clipBot - w.clipTop);
+        const listH = (MOD_TABS.length + 2) * (style.rowH + 3);
+        const needH = Math.max(listH, w.usedH ?? 0);
+        const fit = needH > panelH ? Math.max(0.6, panelH / needH) : 1;
+        w.appliedFit = fit;
+        w.fit = { rowH: style.rowH, frameH: style.frameH, fontSize: style.fontSize, rowGap: style.rowGap, spacingY: style.spacingY };
+        if (fit < 0.999) {
+            style.rowH = Math.max(14, Math.round(style.rowH * fit));
+            style.frameH = Math.max(9, Math.round(style.frameH * fit));
+            style.fontSize = Math.max(8, Math.round(style.fontSize * fit));
+            style.rowGap = Math.max(1, Math.round(style.rowGap * fit));
+            style.spacingY = Math.max(2, Math.round(style.spacingY * fit));
+        }
         RR(0, top, colW, Math.max(1, w.H - top), fade(C.TitleBg, 0.5), L_ROW, 0, 0, BOTTOM_CORNERS);
         line(colW, top, colW, Math.max(top + 1, w.H), 1, C.Separator, L_FRAME);
         w.sy = top + style.pad;
@@ -9784,30 +9802,26 @@ Il2Cpp.perform(() => {
         w.clipOn = true;
         w.clipTop = style.titleH + style.pad;
         w.clipBot = fixed - style.pad;
-        // The page fits itself to the height: when its rows are taller than the
-        // panel, the row height, the frames and the text shrink, so a shorter
-        // menu shows the same mods smaller instead of losing them off the bottom.
-        // The floor leaves the scrollbar something to do when even that is not
-        // enough.
-        const pageH = Math.max(1, w.clipBot - w.clipTop);
-        const usedLast = w.usedH ?? 0;
-        const fit = usedLast > pageH ? Math.max(0.6, pageH / usedLast) : 1;
-        // the height is measured before the shrink, so the fit does not chase
-        // itself up and down from frame to frame
-        w.appliedFit = fit;
-        w.fit = { rowH: style.rowH, frameH: style.frameH, fontSize: style.fontSize, rowGap: style.rowGap, spacingY: style.spacingY };
-        if (fit < 0.999) {
-            style.rowH = Math.max(16, Math.round(style.rowH * fit));
-            style.frameH = Math.max(10, Math.round(style.frameH * fit));
-            style.fontSize = Math.max(9, Math.round(style.fontSize * fit));
-            style.rowGap = Math.max(1, Math.round(style.rowGap * fit));
-            style.spacingY = Math.max(2, Math.round(style.spacingY * fit));
-        }
     }
     function endPage() {
         const w = cur;
-        if (!w || !w.clipOn)
+        if (!w)
             return;
+        // the sizes the rest of the menu is drawn with are put back first, so a
+        // page that fits cannot leave the whole menu shrunk
+        const f = w.fit;
+        if (f) {
+            style.rowH = f.rowH;
+            style.frameH = f.frameH;
+            style.fontSize = f.fontSize;
+            style.rowGap = f.rowGap;
+            style.spacingY = f.spacingY;
+            w.fit = null;
+        }
+        if (!w.clipOn) {
+            w.usedH = 0;
+            return;
+        }
         const pageH = Math.max(1, w.clipBot - w.clipTop);
         const used = Math.max(0, w.cy - w.clipTop);
         const maxScroll = Math.max(0, used - pageH);
@@ -9858,15 +9872,6 @@ Il2Cpp.perform(() => {
         // how tall this page was before the shrink, so the next frame can fit it
         // again without the rows pumping up and down
         w.usedH = used / (w.appliedFit || 1);
-        const f = w.fit;
-        if (f) {
-            style.rowH = f.rowH;
-            style.frameH = f.frameH;
-            style.fontSize = f.fontSize;
-            style.rowGap = f.rowGap;
-            style.spacingY = f.spacingY;
-            w.fit = null;
-        }
     }
     // the page heading, larger than a row label
     function heading(s) {
