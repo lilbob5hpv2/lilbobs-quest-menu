@@ -696,6 +696,24 @@ Il2Cpp.perform(() => {
                 return false;
             return player.method("get_isLocal").invoke();
         }
+        // One native scene scan per 100 ms instead of one per mod per frame:
+        // every tag, mute and ESP mod asked FindObjectsOfType for the rig list
+        // while it was switched on, and that scan is where the frame time went.
+        // The list is only read, so sharing it between mods is safe.
+        let rigListCache = null, rigListAt = 0;
+        function allRigList() {
+            const now = Date.now();
+            if (rigListCache && now - rigListAt < 100)
+                return rigListCache;
+            rigListAt = now;
+            try {
+                rigListCache = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+            }
+            catch (_) {
+                rigListCache = null;
+            }
+            return rigListCache;
+        }
         function inRoom() {
             try {
                 return !!PhotonNetwork.method("get_InRoom").invoke();
@@ -1450,7 +1468,7 @@ Il2Cpp.perform(() => {
                 reportWatch.nextRigs = frameCount + 30;
                 const rigs = [];
                 try {
-                    const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                    const all = allRigList();
                     for (let i = 0; i < all.length; i++) {
                         const rig = all.get(i);
                         if (!rig || rig.isNull() || playerIsLocal(rig))
@@ -2321,7 +2339,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 2.0;
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
@@ -2525,7 +2543,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     // Refresh rig list every 45 frames - FindObjectsOfType is expensive
                     if (dotFrameCount++ % 45 === 0) {
-                        const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const all = allRigList();
                         dotRigCache = [];
                         for (let i = 0; i < all.length; i++) {
                             const rig = all.get(i);
@@ -2665,7 +2683,7 @@ Il2Cpp.perform(() => {
                 toolTip: "Attempts to disconnect every other player by closing their connections. Not guaranteed to work on every build.",
                 method: () => {
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         let hit = 0;
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
@@ -2784,7 +2802,7 @@ Il2Cpp.perform(() => {
                                         if (eventQueue) {
                                             for (const [cosId, actorStr] of eventQueue) {
                                                 const actorNum = parseInt(actorStr, 10);
-                                                const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                                                const allRigs = allRigList();
                                                 for (let i = 0; i < allRigs.length; i++) {
                                                     const rig = allRigs.get(i);
                                                     try {
@@ -2995,7 +3013,7 @@ Il2Cpp.perform(() => {
                     if (time < tagAuraAt)
                         return;
                     tagAuraAt = time + 0.5;
-                    const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                    const allRigs = allRigList();
                     const myPos = getTransform(LocalRig).method("get_position").invoke();
                     for (let i = 0; i < allRigs.length; i++) {
                         const rig = allRigs.get(i);
@@ -3015,7 +3033,7 @@ Il2Cpp.perform(() => {
                 isTogglable: false,
                 toolTip: "Tags yourself onto the nearest player, whatever your role in the room is.",
                 method: () => {
-                    const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                    const allRigs = allRigList();
                     for (let i = 0; i < allRigs.length; i++) {
                         const rig = allRigs.get(i);
                         if (playerIsLocal(rig))
@@ -3089,7 +3107,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 1.5;
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
@@ -3125,7 +3143,7 @@ Il2Cpp.perform(() => {
                 toolTip: "Flips who is tagged - tagged become untagged and vice versa (master only).",
                 method: () => {
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         const gm = Object.method("FindObjectOfType")?.inflate(GameMode)?.invoke();
                         if (gm == null)
                             return;
@@ -3199,7 +3217,7 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 1.5;
                         try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                            const allRigs = allRigList();
                             for (let i = 0; i < allRigs.length; i++) {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
@@ -3241,7 +3259,7 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 0.5;
                         try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                            const allRigs = allRigList();
                             for (let i = 0; i < allRigs.length; i++) {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
@@ -3291,7 +3309,7 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 0.6;
                         try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                            const allRigs = allRigList();
                             for (let i = 0; i < allRigs.length; i++) {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
@@ -3343,7 +3361,7 @@ Il2Cpp.perform(() => {
                     }
                     catch (_) { }
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
@@ -3528,7 +3546,7 @@ Il2Cpp.perform(() => {
                 disableMethod: () => { globalThis.__delayCache = {}; },
                 method: () => {
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         const cache = globalThis.__delayCache ?? {};
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
@@ -3606,7 +3624,7 @@ Il2Cpp.perform(() => {
                 toolTip: "Mutes all other players locally.",
                 enableMethod: () => {
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
@@ -3620,7 +3638,7 @@ Il2Cpp.perform(() => {
                 },
                 disableMethod: () => {
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
@@ -3642,7 +3660,7 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 1.0;
                         try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                            const allRigs = allRigList();
                             for (let i = 0; i < allRigs.length; i++) {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
@@ -3682,7 +3700,7 @@ Il2Cpp.perform(() => {
                 toolTip: "Snaps everyone's view to face you for one frame.",
                 method: () => {
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         const myPos = getTransform(GorillaTagger).method("get_position").invoke();
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
@@ -3733,7 +3751,7 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 0.1;
                         try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                            const allRigs = allRigList();
                             for (let i = 0; i < allRigs.length; i++) {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
@@ -3782,7 +3800,7 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 0.5;
                         try {
-                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                            const allRigs = allRigList();
                             for (let i = 0; i < allRigs.length; i++) {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
@@ -3829,7 +3847,7 @@ Il2Cpp.perform(() => {
                 toolTip: "Turns your rig's head to face the closest player.",
                 method: () => {
                     try {
-                        const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const allRigs = allRigList();
                         const myPos = getTransform(GorillaTagger).method("get_position").invoke();
                         let closestRig = null, closestDist = Infinity;
                         for (let i = 0; i < allRigs.length; i++) {
@@ -3969,7 +3987,7 @@ Il2Cpp.perform(() => {
         // Apply the through-wall shader to every remote rig and remember who was
         // touched, so the disable path can put the normal shader back.
         function chamsApply() {
-            const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+            const all = allRigList();
             for (let i = 0; i < all.length; i++) {
                 const rig = all.get(i);
                 if (playerIsLocal(rig))
@@ -4000,7 +4018,7 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
             nameTagObjects = [];
-            const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+            const all = allRigList();
             for (let i = 0; i < all.length; i++) {
                 const rig = all.get(i);
                 if (playerIsLocal(rig))
@@ -4048,7 +4066,7 @@ Il2Cpp.perform(() => {
                     if (espFrameCount++ % 3 !== 0)
                         return;
                     try {
-                        const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const all = allRigList();
                         espRigCache = [];
                         for (let i = 0; i < all.length; i++) {
                             const rig = all.get(i);
@@ -4110,7 +4128,7 @@ Il2Cpp.perform(() => {
                     if (espFrameCount % 3 !== 0)
                         return;
                     try {
-                        const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const all = allRigList();
                         espRigCache = [];
                         for (let i = 0; i < all.length; i++) {
                             const rig = all.get(i);
@@ -4177,7 +4195,7 @@ Il2Cpp.perform(() => {
                 },
                 disableMethod: () => {
                     try {
-                        const all = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                        const all = allRigList();
                         for (let i = 0; i < all.length; i++) {
                             const rig = all.get(i);
                             if (playerIsLocal(rig))
@@ -7933,7 +7951,6 @@ Il2Cpp.perform(() => {
         restoreMods: setRestoreMods,
     };
     let configUser = "default";
-    let configLast = "";
     let configTick = 0;
     function configDir() {
         const base = filesDir();
@@ -7992,22 +8009,38 @@ Il2Cpp.perform(() => {
         configQueueMods(data.mods);
         return true;
     }
-    let configDirMade = false;
-    function configSave() {
+    let configDirMade = false, configSigLast = "", configNextSave = 0;
+    // The signature is built without JSON, and only when half a second has gone
+    // by: the Settings tab used to stringify the whole file on every UI pass.
+    function configSig() {
+        let s = "";
+        for (const k in configRefs)
+            s += k + "=" + configRefs[k].v + ";";
+        for (const tab of MOD_TABS)
+            for (const m of tab.mods)
+                if (m.togglable && m.enabled)
+                    s += m.name + ";";
+        return s;
+    }
+    function configSave(force = false) {
+        const now = Date.now();
+        if (!force && now < configNextSave)
+            return;
+        const sig = configSig();
+        if (sig === configSigLast)
+            return;
         const path = configPath();
         if (!path)
             return;
-        const json = JSON.stringify(configSnapshot(), null, 2);
-        if (json === configLast)
-            return;
+        configNextSave = now + 500;
         try {
             if (!configDirMade && c_mkdir) {
                 c_mkdir(Memory.allocUtf8String(configDir()), 0o771);
                 configDirMade = true;
             }
-            const first = !configLast;
-            File.writeAllText(path, json);
-            configLast = json;
+            const first = !configSigLast;
+            File.writeAllText(path, JSON.stringify(configSnapshot(), null, 2));
+            configSigLast = sig;
             if (first)
                 log("config saved: " + path);
         }
@@ -8059,8 +8092,8 @@ Il2Cpp.perform(() => {
             log("config loaded for " + safe);
         else
             log("no config yet for " + safe + " - saving defaults");
-        configLast = "";
-        configSave();
+        configSigLast = "";
+        configSave(true);
     }
 
     function settings() {
@@ -9319,6 +9352,7 @@ Il2Cpp.perform(() => {
     let idleFrames = 0, fullPasses = 0, lastRenderedOpen = false, followUp = 0;
     const lastFull = { win: null, x: -1, y: -1 };
     const perfStats = { tickMs: 0, lateMs: 0, frames: 0, fullPerSec: 0, at: Date.now(), acc: 0, lateAcc: 0, n: 0, fulls: 0 };
+    let costLogAt = Date.now();
     function perfSample() {
         const now = Date.now();
         if (now - perfStats.at >= 1000 && perfStats.n > 0) {
@@ -9329,6 +9363,20 @@ Il2Cpp.perform(() => {
             perfStats.acc = perfStats.lateAcc = 0;
             perfStats.n = 0;
             perfStats.at = now;
+        }
+        // One line every five seconds, so a lag report names the slow half
+        // instead of "it lags": script cost, how much of it is the menu drawing,
+        // and how many mods are running.
+        if (now - costLogAt >= 5000) {
+            costLogAt = now;
+            let on = 0;
+            for (const tab of MOD_TABS)
+                for (const m of tab.mods)
+                    if (m.togglable && m.enabled)
+                        on++;
+            log("cost: script " + (perfStats.tickMs + perfStats.lateMs).toFixed(2) + " ms/frame (tick " +
+                perfStats.tickMs.toFixed(2) + ", render-time " + perfStats.lateMs.toFixed(2) + "), full UI " +
+                perfStats.fullPerSec.toFixed(0) + "/s, fps " + fps.toFixed(0) + ", " + on + " mods on");
         }
     }
     globalThis.perf = () => {
