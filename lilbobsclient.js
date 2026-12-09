@@ -323,6 +323,33 @@ console.log("[imgui] loading");
 // =====================================================================
 Il2Cpp.perform(() => {
     try {
+        // This half of the script has its own logger and class lookup: the imgui
+        // half has a log, an errOnce and a findClassAnywhere of its own, but the
+        // two halves are separate scopes, so calling theirs from here threw and
+        // left the mods doing nothing (and some of them failing to load).
+        const log = (m) => console.log("[mods] " + m);
+        const _errs = new Set();
+        function errOnce(tag, e) {
+            const k = tag + ": " + e;
+            if (!_errs.has(k)) {
+                _errs.add(k);
+                log(k);
+            }
+        }
+        function findClassAnywhere(name) {
+            try {
+                for (const a of Il2Cpp.domain.assemblies) {
+                    try {
+                        const c = a.image.tryClass(name);
+                        if (c)
+                            return c;
+                    }
+                    catch (_) { }
+                }
+            }
+            catch (_) { }
+            return null;
+        }
         // ---- state ----------------------------------------------------
         let boardMaterial = null;
         let buttonClickDelay = 0.0;
