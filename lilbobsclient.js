@@ -336,6 +336,8 @@ Il2Cpp.perform(() => {
         let deltaTime = 0.0;
         // how fast the left stick carries you, in metres per second at full tilt
         const JOYSTICK_FLY_SPEED = 14.0;
+        // the speed Joystick Fly is easing towards, in each direction
+        let flyVel = [0, 0, 0];
         let time = 0.0;
         let frameCount = 0;
         let buttonSound = 8;
@@ -2210,20 +2212,19 @@ Il2Cpp.perform(() => {
                 buttonText: "Joystick Fly",
                 isTogglable: true,
                 method: () => {
-                    const read = globalThis.__uiLeftStick;
-                    const ax = read ? read() : null;
-                    if (!ax)
-                        return;
-                    // a dead zone, so a resting stick does not drift you about
-                    const y = Math.abs(ax.y) > 0.15 ? ax.y : 0;
-                    const x = Math.abs(ax.x) > 0.15 ? ax.x : 0;
-                    if (x === 0 && y === 0)
-                        return;
+                    const readL = globalThis.__uiLeftStick, readR = globalThis.__uiRightStick;
+                    const ax = readL ? readL() : null;
+                    const lift = readR ? readR() : 0;
+                    const dead = 0.15;
+                    // left stick: forward and back, and sideways
+                    const y = ax && Math.abs(ax.y) > dead ? ax.y : 0;
+                    const x = ax && Math.abs(ax.x) > dead ? ax.x : 0;
+                    // right stick: up and down
+                    const up = Math.abs(lift) > dead ? lift : 0;
                     try {
                         const tr = getTransform(GorillaTagger);
                         const hf = getTransform(headCollider).method("get_forward").invoke();
-                        // the flat way you are looking, so pushing forward moves
-                        // you forward along the ground and back moves you back
+                        // the flat way you are looking, so forward does not lift
                         let fx = hf.field("x").value, fz = hf.field("z").value;
                         let fl = Math.hypot(fx, fz);
                         if (fl < 0.2) {
@@ -2234,18 +2235,33 @@ Il2Cpp.perform(() => {
                         }
                         fx /= fl;
                         fz /= fl;
-                        const step = JOYSTICK_FLY_SPEED * Math.max(0.001, deltaTime);
+                        const speed = Math.max(2, globalThis.__uiFlySpeed ? globalThis.__uiFlySpeed() : 14);
+                        const want = [
+                            (fx * y - fz * x) * speed,
+                            up * speed * 0.8,
+                            (fz * y + fx * x) * speed,
+                        ];
+                        // eased into, so the sticks feel smooth instead of
+                        // snapping you about, and it stops on its own
+                        const dt = Math.max(0.001, deltaTime);
+                        const ease = Math.min(1, 10 * dt);
+                        for (let i = 0; i < 3; i++)
+                            flyVel[i] += (want[i] - flyVel[i]) * ease;
+                        if (Math.abs(flyVel[0]) + Math.abs(flyVel[1]) + Math.abs(flyVel[2]) < 0.05) {
+                            flyVel[0] = flyVel[1] = flyVel[2] = 0;
+                            return;
+                        }
                         rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
                         const p = tr.method("get_position").invoke();
                         tr.method("set_position").invoke(Vector3.method("op_Addition", 2).invoke(p, [
-                            (fx * y - fz * x) * step, 0, (fz * y + fx * x) * step,
+                            flyVel[0] * dt, flyVel[1] * dt, flyVel[2] * dt,
                         ]));
                     }
                     catch (e) {
                         console.log("[Lilbobs] Joystick Fly: " + e);
                     }
                 },
-                toolTip: "Left stick: forward flies forward, back flies back, sideways strafes, in the direction you look.",
+                toolTip: "Left stick flies forward, back and sideways; right stick goes up and down. Eased, so it is smooth.",
             }),
             new ButtonInfo({
                 buttonText: "Slow Time",
@@ -6366,6 +6382,10 @@ Il2Cpp.perform(() => {
         return null;
     }
     globalThis.__uiLeftStick = leftStickAxes;
+    // the right stick's up and down, and how fast flying is set to be: both are
+    // read by the Joystick Fly mod, which runs in the other block
+    globalThis.__uiRightStick = () => ovrRightStickY();
+    globalThis.__uiFlySpeed = () => setFlySpeed.v;
     function ovrRightTrigger() {
         if (!ovr.axis)
             return 0;
@@ -8606,6 +8626,8 @@ Il2Cpp.perform(() => {
     const setSize = ref(DEFAULT_SIZE), setWidth = ref(style.width), setLaser = ref(SHOW_LASER), setHold = ref(MENU_HOLD_X ? 0 : 1);
     // the height of the panels: 0 fits them to their rows
     const setHeight = ref(0);
+    // how fast Joystick Fly carries you at full stick
+    const setFlySpeed = ref(14);
     const setRounding = ref(style.rounding), setTabH = ref(style.pageMode), setWrist = ref(WRIST_MENU ? 0 : 1);
     const setPageH = ref(style.pageH), setOnTop = ref(ALWAYS_ON_TOP), setStab = ref(STABILIZE), setSpin = ref(SPIRAL_SPIN);
     const setFont = ref(0), setOpacity = ref(1), setTheme = ref(Math.max(0, THEME_NAMES.indexOf(THEME)));
@@ -8627,6 +8649,7 @@ Il2Cpp.perform(() => {
     const CONFIG_DIR_NAME = "lilbobs-config";
     const configRefs = {
         menuSize: setSize, menuWidth: setWidth, menuHeight: setHeight, menuWrist: setWrist, tabHeight: setTabH, pageHeight: setPageH,
+        flySpeed: setFlySpeed,
         onTop: setOnTop, stabilize: setStab, opacity: setOpacity, rounding: setRounding, theme: setTheme,
         spin: setSpin, pattern: setPattern, hud: setHud, laser: setLaser, openWith: setHold,
         patternStyle: setPatStyle, patternColor: setPatColor,
@@ -8681,6 +8704,8 @@ Il2Cpp.perform(() => {
             setWidth.v = WINDOW_WIDTH;
         if (!(setHeight.v >= 0 && setHeight.v <= 900))
             setHeight.v = 0;
+        if (!(setFlySpeed.v >= 2 && setFlySpeed.v <= 40))
+            setFlySpeed.v = 14;
         if (!(setOpacity.v >= 0.2 && setOpacity.v <= 1))
             setOpacity.v = 1;
         if (!(setRounding.v >= 0 && setRounding.v <= 14))
@@ -8881,6 +8906,7 @@ Il2Cpp.perform(() => {
         }
         // 0 keeps the automatic height, which fits the rows of the page
         sliderInt("Menu Height", setHeight, 0, 900);
+        sliderInt("Fly Speed", setFlySpeed, 2, 40);
         if (combo("Menu Position", setWrist, ["Wrist (hold X)", "Floating"])) {
             style.wrist = setWrist.v === 0;
             for (const w of wins.values())
