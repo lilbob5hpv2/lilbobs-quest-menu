@@ -262,25 +262,37 @@ function drawComputerTab(ui) {
         ui.textDisabled(CI.screenCache.v.substring(0, 120));
     }
 }
+// Which page the sidebar has selected: a category, then Info, then Settings.
+let menuSel = 0;
 function drawMenu(ui) {
     MOD_NOTIFY = ui.notify;
-    if (ui.begin(MENU_TITLE)) {
-        ui.beginTabBar("tabs");
-        for (const tab of MOD_TABS) {
-            if (tab.title === "Computer") {
-                if (ui.tabItem("Computer"))
-                    drawComputerTab(ui);
-            }
-            else {
-                if (ui.tabItem(tab.title))
-                    drawMods(ui, tab.mods);
-            }
+    if (!ui.begin(MENU_TITLE))
+        return;
+    // The categories run down the left and the page sits on the right, which is
+    // the layout of the panel in the reference picture.
+    const infoSel = MOD_TABS.length, setSel = MOD_TABS.length + 1;
+    ui.sidebarBegin();
+    for (let i = 0; i < MOD_TABS.length; i++)
+        if (ui.sidebarItem(MOD_TABS[i].title, menuSel === i))
+            menuSel = i;
+    if (ui.sidebarItem("Info", menuSel === infoSel))
+        menuSel = infoSel;
+    if (ui.sidebarItem("Settings", menuSel === setSel))
+        menuSel = setSel;
+    ui.sidebarEnd();
+    if (menuSel >= setSel)
+        ui.settings();
+    else if (menuSel === infoSel)
+        ui.info();
+    else {
+        const tab = MOD_TABS[menuSel];
+        if (tab) {
+            ui.heading(tab.title);
+            if (tab.title === "Computer")
+                drawComputerTab(ui);
+            else
+                drawMods(ui, tab.mods);
         }
-        if (ui.tabItem("Info"))
-            ui.info();
-        if (ui.tabItem("Settings"))
-            ui.settings();
-        ui.endTabBar();
     }
     ui.end();
 }
@@ -6684,7 +6696,7 @@ Il2Cpp.perform(() => {
     const THEME_NAMES = Object.keys(THEMES);
     const style = {
         scale: UI_SCALE * DEFAULT_SIZE / 100, width: WINDOW_WIDTH, titleH: 28, pad: 10, spacingX: 8, spacingY: 6,
-        frameH: 28, framePadX: 12, fontSize: 15, grabW: 14,
+        frameH: 28, framePadX: 12, fontSize: 15, grabW: 14, sidebarW: 190,
         rows: ROW_LAYOUT, rowH: 32, rowGap: 2, labelFrac: 0.42, tabsFill: true, opacity: 1, rounding: ROUNDING,
         wrist: WRIST_MENU, onTop: ALWAYS_ON_TOP, stabilize: STABILIZE,
         spin: SPIRAL_SPIN,
@@ -9670,10 +9682,62 @@ Il2Cpp.perform(() => {
         else if (hudWin.shown && hudWin.rootT && hudWin.poseDirty)
             pushPose(hudWin);
     }
+    // ---- sidebar layout ------------------------------------------------------
+    // The panel in the reference picture is a column of categories down the left
+    // and the page on the right, not a tab strip across the top. The sidebar
+    // keeps its own cursor (w.sy) so its rows stack on the left while the page
+    // rows stack on the right, and the page is indented past the column.
+    function sidebarBegin() {
+        const w = cur;
+        if (!w)
+            return;
+        const top = style.titleH, colW = style.sidebarW;
+        RR(0, top, colW, Math.max(1, w.H - top), fade(C.TitleBg, 0.5), L_ROW, 0, 0, BOTTOM_CORNERS);
+        line(colW, top, colW, Math.max(top + 1, w.H), 1, C.Separator, L_FRAME);
+        w.sy = top + style.pad;
+        w.indent = colW + style.pad;
+        w.cy = top + style.pad;
+        w.rowY = w.cy;
+        w.rowH = 0;
+        w.sameLine = false;
+    }
+    function sidebarItem(label, selected) {
+        const w = cur;
+        if (!w)
+            return false;
+        const [disp, id] = labelId(label);
+        const x = style.pad, y = w.sy, bw = style.sidebarW - style.pad * 2, bh = style.rowH;
+        if (y + bh > w.H - style.pad)
+            return false;
+        const b = behavior(id + "/side", x, y, bw, bh);
+        RR(x, y, bw, bh, b.held ? C.ButtonActive : b.hov ? C.ButtonHovered : selected ? C.TabActive : C.Tab, L_FRAME, 0.6);
+        T(x + 8, y, bw - 16, bh, disp, selected ? C.TextOnActive : C.Text, ALIGN_LEFT, L_FRAME);
+        w.sy = y + bh + 3;
+        return b.clicked;
+    }
+    function sidebarEnd() {
+        const w = cur;
+        if (!w)
+            return;
+        w.indent = 0;
+        w.cy = style.titleH + style.pad;
+        w.rowY = w.cy;
+        w.rowH = 0;
+        w.sameLine = false;
+    }
+    // the page heading, larger than a row label
+    function heading(s) {
+        if (!cur)
+            return;
+        const fs = style.fontSize + 9, h = fs + 12;
+        const [x, y] = item(Math.max(textW(s, fs), fullW()), h);
+        T(x + 4, y, fullW(), h, s, C.Text, ALIGN_LEFT, L_FRAME, fs);
+    }
     const ui = {
         begin, end, text, textColored: (c, s) => text(s, c), textDisabled: (s) => text(s, C.TextDisabled),
         button, checkbox, sliderFloat, sliderInt, combo, collapsingHeader, separator, spacing, sameLine, indent, unindent,
         progressBar, beginTabBar, tabItem, endTabBar, settings, info, notify, confirm, openUrl, style, ref,
+        sidebarBegin, sidebarItem, sidebarEnd, heading,
         pluginsTab, plugins: () => filePlugins(), pluginPage,
         theme: (name) => applyTheme(name), themes: () => THEME_NAMES.slice(),
         fonts: () => loadedFonts.map(f => f.name),
