@@ -2257,11 +2257,11 @@ Il2Cpp.perform(() => {
                     const rx = readR ? readR() : null;
                     const dead = 0.15;
                     const lx = ax ? ax.x : 0, ly = ax ? ax.y : 0;
-                    // left stick: forward and back while it is pushed that way,
-                    // and the strafe only when it is pushed straight to one
-                    // side, so leaning it diagonally does not also slide you
-                    const y = Math.abs(ly) > dead && Math.abs(ly) >= Math.abs(lx) ? ly : 0;
-                    const side = Math.abs(lx) > 0.6 && Math.abs(ly) < 0.35 ? lx : 0;
+                    // left stick: whichever way it is pushed, that way you go -
+                    // a diagonal push walks diagonally rather than being cut
+                    // down to straight ahead or straight across
+                    const y = Math.abs(ly) > dead ? ly : 0;
+                    const side = Math.abs(lx) > dead ? lx : 0;
                     // right stick: up and down
                     const up = rx && Math.abs(rx.y) > dead ? rx.y : 0;
                     try {
@@ -2306,7 +2306,7 @@ Il2Cpp.perform(() => {
                         console.log("[Lilbobs] Joystick Fly: " + e);
                     }
                 },
-                toolTip: "Left stick: forward and back, or straight to a side to strafe. Right stick: up and down. Eased, so it is smooth.",
+                toolTip: "Left stick: push it whichever way you want to go. Right stick: up and down. Eased, so it is smooth.",
             }),
             new ButtonInfo({
                 buttonText: "Slow Time",
