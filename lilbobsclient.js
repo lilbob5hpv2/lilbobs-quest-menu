@@ -339,8 +339,8 @@ Il2Cpp.perform(() => {
         // the speed Joystick Fly is easing towards, in each direction
         let flyVel = [0, 0, 0];
         // flying still sinks slowly, so it feels like flying instead of hanging
-        // in the air: about a metre a second, which the up stick overcomes
-        const FLY_FALL_SPEED = 1.2;
+        // in the air: half a metre a second, which the up stick overcomes
+        const FLY_FALL_SPEED = 0.5;
         let time = 0.0;
         let frameCount = 0;
         let buttonSound = 8;
@@ -2193,34 +2193,32 @@ Il2Cpp.perform(() => {
                 buttonText: "Fly",
                 isTogglable: true,
                 method: () => {
-                    if (rightPrimary) {
-                        rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
-                        const transform = getTransform(GorillaTagger);
-                        let forward = getTransform(headCollider).method("get_forward").invoke();
-                        let position = transform.method("get_position").invoke();
-                        forward = Vector3.method("op_Multiply", 2).invoke(forward, 25.0 * deltaTime);
-                        position = Vector3.method("op_Addition", 2).invoke(position, forward);
-                        // a slow sink, so flying does not hang in the air
-                        position = Vector3.method("op_Addition", 2).invoke(position, [0, -FLY_FALL_SPEED * deltaTime, 0]);
-                        transform.method("set_position").invoke(position);
+                    if (!rightPrimary)
+                        return;
+                    // flown with velocity instead of moving the rig about: the
+                    // rig stays under the game's own physics, which is what
+                    // stopped the drifting and the snapping about
+                    try {
+                        let v = Vector3.method("op_Multiply", 2).invoke(getTransform(headCollider).method("get_forward").invoke(), 25.0);
+                        v = Vector3.method("op_Addition", 2).invoke(v, [0, -FLY_FALL_SPEED, 0]);
+                        rigidbody.method("set_velocity").invoke(v);
                     }
+                    catch (_) { }
                 },
                 toolTip: "Lets you fly around while holding A, sinking slowly."
             }),
             new ButtonInfo({
                 buttonText: "Trigger Fly",
                 method: () => {
-                    if (leftTrigger) {
-                        rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
-                        const transform = getTransform(GorillaTagger);
-                        let forward = getTransform(headCollider).method("get_forward").invoke();
-                        let position = transform.method("get_position").invoke();
-                        forward = Vector3.method("op_Multiply", 2).invoke(forward, 25.0 * deltaTime);
-                        position = Vector3.method("op_Addition", 2).invoke(position, forward);
-                        // a slow sink, so flying does not hang in the air
-                        position = Vector3.method("op_Addition", 2).invoke(position, [0, -FLY_FALL_SPEED * deltaTime, 0]);
-                        transform.method("set_position").invoke(position);
+                    if (!leftTrigger)
+                        return;
+                    // velocity again, so the rig stays under the game's physics
+                    try {
+                        let v = Vector3.method("op_Multiply", 2).invoke(getTransform(headCollider).method("get_forward").invoke(), 25.0);
+                        v = Vector3.method("op_Addition", 2).invoke(v, [0, -FLY_FALL_SPEED, 0]);
+                        rigidbody.method("set_velocity").invoke(v);
                     }
+                    catch (_) { }
                 },
                 toolTip: "Lets you fly around while holding trigger, sinking slowly."
             }),
@@ -2273,11 +2271,10 @@ Il2Cpp.perform(() => {
                             flyVel[0] = flyVel[1] = flyVel[2] = 0;
                             return;
                         }
-                        rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
-                        const p = tr.method("get_position").invoke();
-                        tr.method("set_position").invoke(Vector3.method("op_Addition", 2).invoke(p, [
-                            flyVel[0] * dt, flyVel[1] * dt, flyVel[2] * dt,
-                        ]));
+                        // flown with velocity instead of moving the rig about:
+                        // the rig stays under the game's own physics, which is
+                        // what stopped the flying bugging out
+                        rigidbody.method("set_velocity").invoke([flyVel[0], flyVel[1], flyVel[2]]);
                     }
                     catch (e) {
                         console.log("[Lilbobs] Joystick Fly: " + e);
