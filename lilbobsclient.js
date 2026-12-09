@@ -7991,6 +7991,19 @@ Il2Cpp.perform(() => {
         for (const k in configRefs)
             if (data[k] !== undefined)
                 configRefs[k].v = data[k];
+        // a file written by an older build can carry a size or an opacity that
+        // leaves the menu impossible to see, so the values are held to the range
+        // the sliders offer
+        if (!(setSize.v >= 40 && setSize.v <= 300))
+            setSize.v = DEFAULT_SIZE;
+        if (!(setWidth.v >= 600 && setWidth.v <= 1400))
+            setWidth.v = WINDOW_WIDTH;
+        if (!(setOpacity.v >= 0.2 && setOpacity.v <= 1))
+            setOpacity.v = 1;
+        if (!(setRounding.v >= 0 && setRounding.v <= 14))
+            setRounding.v = ROUNDING;
+        if (!(setTheme.v >= 0 && setTheme.v < THEME_NAMES.length))
+            setTheme.v = Math.max(0, THEME_NAMES.indexOf(THEME));
         setMenuScale(UI_SCALE * setSize.v / 100);
         style.width = setWidth.v;
         style.wrist = setWrist.v === 0;
@@ -8101,15 +8114,12 @@ Il2Cpp.perform(() => {
             for (const m of tab.mods) {
                 if (!m.togglable || !m.enabled || m.paused)
                     continue;
-                // the toggle stays on for the user; only the work stops
+                // the toggle stays on for the user; only the work stops. The
+                // disable is deliberately not called: it reverts hooks and
+                // flushes the interceptor, which can take this script's frame
+                // hook with it, and it would touch the rigs just freed.
                 m.paused = true;
                 lobbyMods.push(m);
-                try {
-                    m.disable && m.disable();
-                }
-                catch (e) {
-                    console.log("[mods] " + m.name + " stop: " + e);
-                }
             }
         if (lobbyMods.length)
             log("left the lobby: " + lobbyMods.length + " mods stopped until the next room");
@@ -9238,10 +9248,19 @@ Il2Cpp.perform(() => {
         }
     }
 
+    let openDiagAt = 0;
     function tick() {
-        updateRig();
-        runMainQueue();
-        initResources();
+        // Each step is guarded on its own. A throw in any of them used to leave
+        // tick() on the spot, which also skipped opening, pointing and drawing,
+        // so one bad call anywhere meant the menu never opened.
+        try {
+            updateRig();
+            runMainQueue();
+            initResources();
+        }
+        catch (e) {
+            errOnce("tick start", e);
+        }
         if (!greeted) {
             greeted = true;
             notify(MENU_TITLE + " loaded");
@@ -9255,11 +9274,23 @@ Il2Cpp.perform(() => {
                 const nick = np && !np.isNull() ? String(np.method("get_NickName").invoke()) : "";
                 configSetUser(nick || "default");
             }
-            catch (_) { }
-            configSave();
+            catch (e) {
+                errOnce("config", e);
+            }
+            try {
+                configSave();
+            }
+            catch (e) {
+                errOnce("config save", e);
+            }
         }
-        configModsFrame();
-        lobbyFrame();
+        try {
+            configModsFrame();
+            lobbyFrame();
+        }
+        catch (e) {
+            errOnce("lobby", e);
+        }
 
         try {
             onUpdate();
@@ -9273,6 +9304,9 @@ Il2Cpp.perform(() => {
         catch (e) {
             errOnce("plugins", e);
         }
+        // the open, pointer and draw half runs even when a mod or the config
+        // above failed, so a broken feature cannot stop the menu from opening
+        try {
         const now = Date.now(), dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
         lastTickMs = now;
         const x = readOpen(dt);
@@ -9284,6 +9318,15 @@ Il2Cpp.perform(() => {
                 menuForced = menuOpen;
             }
             xPrev = x;
+        }
+        // while the menu stays shut, one line every ten seconds says why: which
+        // open path this build found, and whether the rig and hands it needs are
+        // in place
+        if (!menuOpen && Date.now() - openDiagAt > 10000) {
+            openDiagAt = Date.now();
+            log("menu shut: " + openSrc + " | open with " + (setHold.v === 0 ? "hold X" : "toggle X") +
+                " | head " + (rig.head ? "ok" : "none") + " | hands " + (rig.left ? "ok" : "none") +
+                " | wrist " + (style.wrist ? "on" : "off") + " | windows " + wins.size);
         }
         if (menuOpen && !wasOpen) {
             wristPosF.reset();
@@ -9397,6 +9440,10 @@ Il2Cpp.perform(() => {
         if (pointerMode !== "ray" && laser && laserOn) {
             call(laser.go, "SetActive", false);
             laserOn = false;
+        }
+        }
+        catch (e) {
+            errOnce("ui", e);
         }
     }
     let idleFrames = 0, fullPasses = 0, lastRenderedOpen = false, followUp = 0;
