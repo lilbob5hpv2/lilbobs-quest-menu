@@ -828,7 +828,9 @@ Il2Cpp.perform(() => {
         let rigListCache = null, rigListAt = 0;
         function allRigList() {
             const now = Date.now();
-            if (rigListCache && now - rigListAt < 200)
+            // a rig that leaves is freed by the game straight away, so the list
+            // is only trusted for a couple of frames
+            if (rigListCache && now - rigListAt < 50)
                 return rigListCache;
             rigListAt = now;
             try {
@@ -1440,7 +1442,7 @@ Il2Cpp.perform(() => {
             return null;
         }
         function tagLookTick() {
-            if (time > tagLookUntil)
+            if (time > tagLookUntil || !inRoom())
                 return;
             // only while the rig this look was borrowed from is still here
             if (!tagLookRig || !liveObj(tagLookRig))
