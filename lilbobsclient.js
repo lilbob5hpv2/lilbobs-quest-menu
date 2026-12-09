@@ -6644,6 +6644,43 @@ Il2Cpp.perform(() => {
     const THEMES = {};
     for (const [name, rgb] of RAINBOW)
         THEMES[name] = makeTheme(rgb);
+    // The Mono theme is the panel from the reference picture: a near-black,
+    // slightly see-through pane, thin light edges, white text and a faint web of
+    // dots behind the rows.
+    THEMES.Mono = (() => {
+        const t = makeTheme([0.42, 0.42, 0.46]);
+        t.WindowBg = [0.05, 0.05, 0.06, 0.9];
+        t.PopupBg = [0.07, 0.07, 0.08, 0.97];
+        t.TitleBg = [0.08, 0.08, 0.09, 0.95];
+        t.TitleBgActive = [0.13, 0.13, 0.15, 0.97];
+        t.RowBg = [0.1, 0.1, 0.11, 0.3];
+        t.RowHover = [0.24, 0.24, 0.27, 0.5];
+        t.FrameBg = [0.13, 0.13, 0.15, 0.75];
+        t.FrameBgHovered = [0.22, 0.22, 0.25, 0.85];
+        t.FrameBgActive = [0.3, 0.3, 0.34, 0.9];
+        t.Border = [0.64, 0.64, 0.68, 0.32];
+        t.Text = [0.93, 0.93, 0.95, 1];
+        t.TextDisabled = [0.6, 0.6, 0.64, 0.9];
+        t.Tab = [0.09, 0.09, 0.1, 0.85];
+        t.TabHovered = [0.28, 0.28, 0.31, 0.9];
+        t.TabActive = [0.86, 0.86, 0.89, 0.97];
+        t.Button = [0.14, 0.14, 0.16, 0.85];
+        t.ButtonHovered = [0.26, 0.26, 0.29, 0.95];
+        t.ButtonActive = [0.38, 0.38, 0.42, 0.97];
+        t.Separator = [0.52, 0.52, 0.57, 0.22];
+        t.Accent = [0.9, 0.9, 0.94, 1];
+        t.Laser = [0.9, 0.9, 0.94, 0.85];
+        t.SliderFill = [0.26, 0.26, 0.29, 0.85];
+        t.SliderFillActive = [0.62, 0.62, 0.67, 0.95];
+        t.SliderGrab = [0.86, 0.86, 0.89, 1];
+        t.SliderGrabActive = [1, 1, 1, 1];
+        t.Check = [0.86, 0.86, 0.89, 1];
+        t.CheckMark = [1, 1, 1, 1];
+        t.Header = [0.2, 0.2, 0.23, 0.7];
+        t.HeaderHovered = [0.3, 0.3, 0.34, 0.9];
+        t.HeaderActive = [0.4, 0.4, 0.45, 0.97];
+        return t;
+    })();
     const THEME_NAMES = Object.keys(THEMES);
     const style = {
         scale: UI_SCALE * DEFAULT_SIZE / 100, width: WINDOW_WIDTH, titleH: 28, pad: 10, spacingX: 8, spacingY: 6,
@@ -7271,38 +7308,46 @@ Il2Cpp.perform(() => {
         const wr = winRadius();
         R(0, 0, w.W, w.H, fade(C.WindowBg, style.opacity), L_BG, 0, wr);
         // ---- moving dots ------------------------------------------------------
-        // A few small dots drift up through every menu panel in the menu's own
-        // accent colour, joined by faint lines, and the nearest ones reach out to
-        // the cursor. They are rounded quads and thin lines on the background
-        // layer, so they need no texture, and the count is a setting. Each dot and
-        // each line stays inside the panel, so nothing pokes out of the side. The
-        // HUD is not a menu panel, so it gets none.
+        // The field from the reference picture: small dots spread over the whole
+        // pane, joined to their neighbours by thin lines so they read as a web,
+        // and swaying so the web moves. They sit on the background layer, so the
+        // rows draw over them, and the count is a setting.
         if (!w.hud && !w.collapsed) {
         const dotT = Date.now() / 1000, dotN = Math.max(0, Math.min(100, setDotCount.v | 0));
-        const dotC = fade(C.Accent, 0.5), linkC = fade(C.Accent, 0.22);
-        // the panel's inside, kept clear of the rounded corners and the title
-        const edge = Math.max(6, style.rounding + 3);
-        const left = edge, right = Math.max(left, w.W - edge);
-        const top = style.titleH + 2, bottom = Math.max(top, w.H - edge);
+        const dotC = fade(C.Accent, 0.6), linkC = fade(C.Accent, 0.26);
+        const edge = Math.max(4, style.rounding + 2);
+        const left = edge, right = Math.max(left + 1, w.W - edge);
+        const top = style.titleH + 2, bottom = Math.max(top + 1, w.H - edge);
+        const cols = Math.max(1, Math.round(Math.sqrt(Math.max(1, dotN) * (right - left) / Math.max(1, bottom - top))));
+        const rows = Math.max(1, Math.ceil(dotN / cols));
+        const cw = (right - left) / cols, chh = (bottom - top) / rows;
         const dots = [];
         for (let i = 0; i < dotN; i++) {
-            const s = 2.5 + (i % 3), half = s / 2;
-            const x = (i * 0.271 + 0.07) * (right - left) + left + Math.sin(dotT * 0.5 + i * 1.7) * 10;
-            const y = bottom - ((i * 0.173 + dotT * (0.03 + (i % 4) * 0.012)) % 1) * (bottom - top);
+            const c = i % cols, r = Math.floor(i / cols);
+            // a jittered grid: spread like the picture, not a straight net, and
+            // each dot sways so the whole field drifts
+            const jx = (Math.sin(i * 12.9898) * 0.5 + 0.5), jy = (Math.sin(i * 78.233) * 0.5 + 0.5);
+            const x = left + (c + 0.15 + jx * 0.7) * cw + Math.sin(dotT * 0.6 + i) * 3;
+            const y = bottom - (r + 0.15 + jy * 0.7) * chh + Math.sin(dotT * 0.45 + i * 2.1) * 3;
             dots.push([
-                Math.max(left + half, Math.min(right - half, x)),
-                Math.max(top + half, Math.min(bottom - half, y)),
-                s,
+                Math.max(left + 1, Math.min(right - 1, x)),
+                Math.max(top + 1, Math.min(bottom - 1, y)),
+                1.6 + (i % 3) * 0.5,
             ]);
         }
-        for (let i = 1; i < dots.length; i++)
-            line(dots[i - 1][0], dots[i - 1][1], dots[i][0], dots[i][1], 1.2, linkC, L_BG);
-        // the cursor is joined to every third dot, and that line stops at the
+        for (let i = 0; i < dots.length; i++) {
+            const [x, y] = dots[i];
+            if (i % cols + 1 < cols && i + 1 < dots.length)
+                line(x, y, dots[i + 1][0], dots[i + 1][1], 1, linkC, L_BG);
+            if (i + cols < dots.length)
+                line(x, y, dots[i + cols][0], dots[i + cols][1], 1, linkC, L_BG);
+        }
+        // the cursor is joined to a few of the dots, and that line stops at the
         // panel edge too
         if (mouseWin === w && mouseX >= 0) {
             const cx = Math.max(left + 1, Math.min(right - 1, mouseX));
             const cy = Math.max(top + 1, Math.min(bottom - 1, mouseY));
-            for (let i = 0; i < dots.length; i += 3)
+            for (let i = 0; i < dots.length; i += 4)
                 line(dots[i][0], dots[i][1], cx, cy, 1, linkC, L_BG);
         }
         for (const [x, y, s] of dots)
@@ -8287,7 +8332,7 @@ Il2Cpp.perform(() => {
     const setPatStyle = ref(0), setPatColor = ref(0);
     const setPatR = ref(1), setPatG = ref(1), setPatB = ref(1);
     // how many of the little dots drift on each panel
-    const setDotCount = ref(12);
+    const setDotCount = ref(24);
     // Saved mod toggles are only switched back on while this is on. Every mod
     // that turns on hooks game methods, and doing that before you are in a room
     // is what made the menu crash on a lobby load.
