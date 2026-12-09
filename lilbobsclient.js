@@ -5200,165 +5200,7 @@ Il2Cpp.perform(() => {
                 return;
             soundboardLocally(clip);
         }
-        // ---- Fortnite emote ---------------------------------------------------
-        // The dance is a loop of the rig's position bob and the head tilt, which
-        // are the two things this build lets a mod move without the game's own
-        // rig sync overwriting them. The music is handed to the same route the
-        // soundboard uses, so it goes through your microphone and everyone in
-        // the room hears it. No track ships with the menu: it is taken from the
-        // soundboard folder, and the emote still dances when there is none.
-        const EMOTES = [
-            ["Fortnite", 2.0, 1.0, 1.0],
-            ["Griddy", 2.6, 0.7, 1.6],
-            ["Floss", 2.2, 1.3, 0.7],
-            ["Take the L", 1.6, 0.8, 1.2],
-            ["Orange Justice", 2.4, 1.1, 1.4],
-            ["Fresh", 1.8, 0.9, 0.9],
-            ["Electro Swing", 2.8, 1.2, 1.8],
-            ["Best Mates", 2.0, 1.4, 1.0],
-        ];
-        const emote = { on: false, t0: 0, pos: [0, 0, 0], head: [0, 0, 0], i: 0, bpm: 2.0, amp: 1.0, tilt: 1.0 };
-        function emoteTrack(index) {
-            const files = soundboard.files ?? [];
-            const name = (EMOTES[index] ?? EMOTES[0])[0];
-            // a track named after the emote first, then any dance track
-            for (const f of files)
-                if (new RegExp(name.replace(/[^a-z0-9 ]/gi, "").replace(/ +/g, " ?"), "i").test(f.name))
-                    return f;
-            for (const f of files)
-                if (/fortnite|emote|dance|griddy|floss/i.test(f.name))
-                    return f;
-            return null;
-        }
-        // A beat of the menu's own for when there is no track in the folder: a
-        // short loop is written into an AudioClip and handed to the same mic
-        // route the soundboard uses, so the emote always makes a sound.
-        let emoteBeatClip = null;
-        function emoteSyntheticClip(bpm) {
-            if (emoteBeatClip && !emoteBeatClip.handle.isNull())
-                return emoteBeatClip;
-            try {
-                const clipCls = soundboardFindClass("UnityEngine.AudioClip") ?? cls(UnityEngineCore, "UnityEngine.AudioClip");
-                if (!clipCls)
-                    return null;
-                const rate = 44100, secs = 4, n = rate * secs;
-                const clip = clipCls.method("Create", 5)
-                    .overload("System.String", "System.Int32", "System.Int32", "System.Int32", "System.Boolean")
-                    .invoke(Il2Cpp.string("emote beat"), n, 1, rate, false);
-                if (!clip || clip.isNull())
-                    return null;
-                const fa = soundboardFloatArray(n);
-                if (!fa || !fa.base)
-                    return null;
-                const buf = new Float32Array(n), bps = Math.max(0.5, bpm) / 60;
-                for (let i = 0; i < n; i++) {
-                    const t = i / rate, b = t * bps, on = b - Math.floor(b), off = (b + 0.5) % 1;
-                    // a kick on the beat, a hat between them, and a bass note under it
-                    const kick = Math.exp(-on * 16) * Math.sin(2 * Math.PI * 58 * t);
-                    const bass = Math.sin(2 * Math.PI * 110 * t) * 0.35 * Math.exp(-on * 2.2);
-                    const hat = Math.exp(-off * 46) * (((i * 1103515245) & 0xffff) / 32768 - 1) * 0.25;
-                    const v = (kick * 0.7 + bass + hat) * 0.6;
-                    buf[i] = v < -1 ? -1 : v > 1 ? 1 : v;
-                }
-                fa.base.writeByteArray(buf.buffer);
-                clip.method("SetData", 2).invoke(fa.arr, 0);
-                emoteBeatClip = clip;
-                return clip;
-            }
-            catch (e) {
-                console.log("[emote] beat: " + e);
-                return null;
-            }
-        }
-        function emoteStart(index = 0) {
-            if (!LocalRig || LocalRig.handle.isNull())
-                return false;
-            try {
-                const tro = LocalRig.field("head").value.field("trackingRotationOffset").value;
-                emote.head = [tro.field("x").value, tro.field("y").value, tro.field("z").value];
-                // the dance is measured from where you were, so the bob is a
-                // pose of its own instead of a step added every frame
-                const p = getTransform(LocalRig).method("get_position").invoke();
-                emote.pos = [p.field("x").value, p.field("y").value, p.field("z").value];
-            }
-            catch (e) {
-                console.log("[emote] start: " + e);
-                return false;
-            }
-            emote.i = Math.max(0, Math.min(EMOTES.length - 1, index));
-            const e = EMOTES[emote.i];
-            emote.bpm = e[1];
-            emote.amp = e[2];
-            emote.tilt = e[3];
-            emote.t0 = time;
-            emote.on = true;
-            const file = emoteTrack(emote.i);
-            if (file) {
-                soundboardPlay(file);
-            }
-            else {
-                // no track in the folder: the menu's own beat keeps it audible
-                const beat = emoteSyntheticClip(Math.round(60 * emote.bpm));
-                if (beat)
-                    soundboardRoute(beat);
-                else
-                    sendNotification("Fortnite Emote: no track and no audio clip on this build", false, 8);
-            }
-            return true;
-        }
-        // the wheel hands an index over from its own block
-        globalThis.__modsEmote = (i) => {
-            emoteStop();
-            return emoteStart(i);
-        };
-        function emoteTick() {
-            if (!emote.on)
-                return;
-            if (!LocalRig || LocalRig.handle.isNull()) {
-                emote.on = false;
-                return;
-            }
-            try {
-                const beat = (time - emote.t0) * Math.PI * 2 * emote.bpm;
-                const tr = getTransform(LocalRig);
-                const amp = emote.amp, tilt = emote.tilt;
-                tr.method("set_position").invoke([
-                    emote.pos[0] + Math.sin(beat * 0.5) * 0.03 * amp,
-                    emote.pos[1] + Math.sin(beat) * 0.06 * amp,
-                    emote.pos[2] + Math.cos(beat * 0.5) * 0.03 * amp,
-                ]);
-                const tro = LocalRig.field("head").value.field("trackingRotationOffset").value;
-                tro.field("x").value = Math.sin(beat) * 10.0 * tilt;
-                tro.field("y").value = Math.sin(beat * 0.5) * 12.0 * tilt;
-                tro.field("z").value = Math.cos(beat) * 16.0 * tilt;
-            }
-            catch (e) {
-                console.log("[emote] tick: " + e);
-            }
-        }
-        function emoteStop() {
-            if (!emote.on)
-                return;
-            emote.on = false;
-            try {
-                // back to where the dance started, built as a Vector3 the same
-                // way the rest of the menu builds one
-                getTransform(LocalRig).method("set_position").invoke(
-                    Vector3.method("op_Addition", 2).invoke(zeroVector, emote.pos));
-            }
-            catch (_) { }
-            try {
-                const tro = LocalRig.field("head").value.field("trackingRotationOffset").value;
-                tro.field("x").value = emote.head[0];
-                tro.field("y").value = emote.head[1];
-                tro.field("z").value = emote.head[2];
-            }
-            catch (_) { }
-            try {
-                soundboardStop();
-            }
-            catch (_) { }
-        }
+        // Server sided: the clip goes into the Photon Voice recorder, so the
         // Server sided: the clip goes into the Photon Voice recorder, so the
         // server relays it to everyone. The enum member is read off the runtime
         // enum rather than guessed, so a build that numbers it differently works.
@@ -6659,6 +6501,32 @@ Il2Cpp.perform(() => {
             ovrFailed("axis", e);
             return 0;
         }
+    }
+    // The right trigger, read every way this build might carry it: the game's own
+    // poller, OVRInput, HurricaneVR and the old Unity input. Pressing a menu row
+    // works whichever of them this build answers.
+    function triggerDown() {
+        let down = false;
+        const gp = globalThis.__modsPoller;
+        const p = gp ? gp() : null;
+        if (p != null)
+            try {
+                down = down || p.field("rightControllerIndexFloat").value > 0.5;
+            }
+            catch (_) { }
+        try {
+            down = down || ovrRightTrigger() > TRIG_THRESH;
+        }
+        catch (_) { }
+        try {
+            down = down || hvrTrigger() > TRIG_THRESH;
+        }
+        catch (_) { }
+        try {
+            down = down || !!legacyKey(KEY_A);
+        }
+        catch (_) { }
+        return down;
     }
     function asTransform(o) {
         if (!o || o.isNull())
@@ -10194,70 +10062,6 @@ Il2Cpp.perform(() => {
         call(laser.tr, "set_localScale", v3(0.003, 0.003, L));
     }
     let budgetHit = false;
-    // ---- Fortnite emote wheel ------------------------------------------------
-    // The wheel from the reference picture: eight slots round a ring, the names
-    // outside it, the slot under the pointer filled blue and pushed out, and a
-    // page number in the middle. The left stick press opens it, and letting the
-    // pointer go on a slot emotes.
-    const WHEEL_NAMES = ["Fortnite", "Griddy", "Floss", "Take the L", "Orange Justice", "Fresh", "Electro Swing", "Best Mates"];
-    let wheelOpen = false, wheelL3 = false, wheelCooldownUntil = 0, wheelHover = -1;
-    function wheelSlotAt(cx, cy, r0, r1) {
-        const dx = mouseX - cx, dy = mouseY - cy, d = Math.hypot(dx, dy);
-        if (d < r1 || d > r0)
-            return -1;
-        // 12 o'clock is the first slot, the rest run round clockwise
-        let a = Math.atan2(dy, dx) * 180 / Math.PI + 90;
-        if (a < 0)
-            a += 360;
-        return Math.floor((a + 22.5) / 45) % 8;
-    }
-    function drawWheelFrame() {
-        const l3 = ovrLeftStick();
-        if (l3 && !wheelL3 && Date.now() > wheelCooldownUntil) {
-            wheelOpen = !wheelOpen;
-            wheelCooldownUntil = Date.now() + 300;
-        }
-        wheelL3 = l3;
-        if (!wheelOpen)
-            return;
-        const title = "Emote Wheel";
-        if (!begin(title, null))
-            return;
-        const w = cur;
-        w.W = 470;
-        // the wheel is placed again with its own width, so it sits in front of
-        // you instead of half off to one side
-        place(w);
-        const cx = w.W / 2, cy = style.titleH + 250, r0 = 210, r1 = 100;
-        wheelHover = wheelSlotAt(cx, cy, r0, r1);
-        for (let i = 0; i < 8; i++) {
-            const a = (-90 + i * 45) * Math.PI / 180, sel = i === wheelHover;
-            const mid = (r0 + r1) / 2 + (sel ? 9 : 0);
-            const sx = cx + Math.cos(a) * mid, sy = cy + Math.sin(a) * mid;
-            const tw = (r0 - r1) - 10, th = (r0 + r1) * 0.41;
-            R(sx - tw / 2, sy - th / 2, tw, th,
-                sel ? [0.11, 0.31, 0.88, 0.95] : fade(C.WindowBg, 0.82), L_FILL, i * 45, 8);
-            if (sel)
-                frameRect(sx - tw / 2, sy - th / 2, tw, th, [0, 0, 0, 0], [1, 1, 1, 0.8], 1.2);
-            // the name sits outside the ring
-            const nx = cx + Math.cos(a) * (r0 + 18), ny = cy + Math.sin(a) * (r0 + 18);
-            const al = Math.cos(a) > 0.35 ? ALIGN_LEFT : Math.cos(a) < -0.35 ? ALIGN_RIGHT : ALIGN_CENTER;
-            T(nx - 75, ny - 10, 150, 20, WHEEL_NAMES[i], sel ? [1, 1, 1, 1] : C.TextDisabled, al, L_FRAME);
-        }
-        // the hub, with the page number in it
-        RR(cx - 36, cy - 36, 72, 72, [0.03, 0.03, 0.04, 0.9], L_FRAME, 36);
-        R(cx - 34, cy - 34, 68, 68, [0.01, 0.01, 0.02, 0.35], L_FILL, 0, 34);
-        T(cx - 36, cy - 36, 72, 72, "1", [1, 1, 1, 1], ALIGN_CENTER, L_FRAME);
-        w.cy = cy + r0 + 18;
-        end();
-        if (io.released) {
-            const pick = wheelHover;
-            wheelOpen = false;
-            wheelCooldownUntil = Date.now() + 300;
-            if (pick >= 0 && globalThis.__modsEmote)
-                globalThis.__modsEmote(pick);
-        }
-    }
     function render(hudContent) {
         budget = CREATE_BUDGET;
         if (io.pressed && activeId === "")
@@ -10562,10 +10366,11 @@ Il2Cpp.perform(() => {
     function choosePointer() {
         if (POINTER_MODE !== "auto")
             return POINTER_MODE;
-        if (rightT && (ovr.axis || hvr.inputs || legacyOK))
-            return "ray";
+        // pointing with the right controller, whatever the build reports: the ray
+        // is taken from the controller's own transform forward, so the menu can be
+        // navigated with the hand even when the build answers no stick input
         if (rightT)
-            return "poke";
+            return "ray";
         return "gaze";
     }
     let dwell = { x: -1, y: -1, t: 0, fired: false };
@@ -10723,7 +10528,7 @@ Il2Cpp.perform(() => {
                         const up = get3(rightT, "get_up") ?? [0, 1, 0], a = RAY_PITCH_DEG * Math.PI / 180;
                         rayD = add(mul(rayD, Math.cos(a)), mul(up, -Math.sin(a)));
                     }
-                    down = ovr.axis || hvr.inputs ? Math.max(ovrRightTrigger(), hvrTrigger()) > TRIG_THRESH : legacyKey(KEY_A);
+                    down = triggerDown();
                 }
                 else if (pointerMode === "poke" && rightT) {
                     const pr = pokeRay();
