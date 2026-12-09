@@ -5239,9 +5239,12 @@ Il2Cpp.perform(() => {
                 }
             }
             catch { }
+            // with no room there is nothing to act on, and every rig the mods
+            // had cached has just been freed by the leave
+            const inRoomNow = inRoom();
             for (const tab of MOD_TABS) {
                 for (const e of tab.mods) {
-                    if (!e.togglable || !e.enabled || !e.run)
+                    if (!inRoomNow || e.paused || !e.togglable || !e.enabled || !e.run)
                         continue;
                     try {
                         e.run();
@@ -8081,6 +8084,52 @@ Il2Cpp.perform(() => {
             return;
         configSetMod(configModQueue.shift(), true);
     }
+    // ---- leaving a lobby -------------------------------------------------------
+    // Leaving frees every rig this script had cached: the labels, boxes and dots
+    // hang on players who are gone, and a mod that keeps its cached rig then
+    // reads memory the game has handed back. That kills the app outright instead
+    // of raising an error this script could catch. So the mods stop on the way
+    // out, and start again one per frame in whichever room comes next.
+    let lobbyInRoom = false, lobbyMods = null;
+    function lobbyLeave() {
+        rigListCache = null;
+        rigListAt = 0;
+        lockTarget = null;
+        gunLocked = false;
+        lobbyMods = [];
+        for (const tab of MOD_TABS)
+            for (const m of tab.mods) {
+                if (!m.togglable || !m.enabled || m.paused)
+                    continue;
+                // the toggle stays on for the user; only the work stops
+                m.paused = true;
+                lobbyMods.push(m);
+                try {
+                    m.disable && m.disable();
+                }
+                catch (e) {
+                    console.log("[mods] " + m.name + " stop: " + e);
+                }
+            }
+        if (lobbyMods.length)
+            log("left the lobby: " + lobbyMods.length + " mods stopped until the next room");
+    }
+    function lobbyFrame() {
+        const now = inRoom();
+        if (lobbyInRoom && !now)
+            lobbyLeave();
+        lobbyInRoom = now;
+        if (!now || !lobbyMods || !lobbyMods.length)
+            return;
+        const m = lobbyMods.shift();
+        m.paused = false;
+        try {
+            m.enable && m.enable();
+        }
+        catch (e) {
+            console.log("[mods] " + m.name + " restart: " + e);
+        }
+    }
     // Called by the frame loop with the player's name; the first time it is
     // known, the matching file is loaded.
     function configSetUser(name) {
@@ -9210,6 +9259,7 @@ Il2Cpp.perform(() => {
             configSave();
         }
         configModsFrame();
+        lobbyFrame();
 
         try {
             onUpdate();
@@ -9514,7 +9564,7 @@ Il2Cpp.perform(() => {
                 return;
             lateAt = Date.now();
             for (const w of wins.values()) {
-                if (!isWrist(w) || !w.rootT || !w.rootOn)
+                if (!isWrist(w) || !w.rootT || !w.rootOn || !alive(w.rootT))
                     continue;
                 if (activeWin === w && activeId.endsWith("##resize"))
                     continue;
