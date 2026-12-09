@@ -10150,6 +10150,9 @@ Il2Cpp.perform(() => {
         return { go, tr, mat, k: {} };
     }
     let laser = null, laserOn = false;
+    // a bright marker where the beam lands, so the menu can be seen and pressed
+    // with the hand instead of the beam ending nowhere
+    let handCursor = null;
     // The beam starts out where the hand points instead of sitting on top of it,
     // and is twisted 90 degrees to the left around its own length.
     const POINTER_START = 0.0;
@@ -10161,6 +10164,8 @@ Il2Cpp.perform(() => {
                 call(laser.go, "SetActive", false);
                 laserOn = false;
             }
+            if (handCursor && alive(handCursor.go))
+                call(handCursor.go, "SetActive", false);
             return;
         }
         if (laser && !alive(laser.go))
@@ -10209,6 +10214,33 @@ Il2Cpp.perform(() => {
         call(laser.tr, "set_position", v3(mid[0], mid[1], mid[2]));
         call(laser.tr, "set_rotation", qt(quatFromBasis(r, u, b.f)));
         call(laser.tr, "set_localScale", v3(0.003, 0.003, L));
+        // the marker at the end of the beam: this is what shows where the hand
+        // points on the menu, so a row can be aimed at and pressed with it
+        if (!handCursor) {
+            if (budget <= 0)
+                return;
+            budget--;
+            try {
+                handCursor = makeQuad("imgui_hand_cursor", 0);
+                persist(handCursor.go);
+                if (handCursor.mat)
+                    call(handCursor.mat, "set_renderQueue", Q_LASER);
+                call(handCursor.tr, "set_localScale", v3(0.035, 0.035, 0.035));
+            }
+            catch (e) {
+                errOnce("hand cursor", e);
+                return;
+            }
+        }
+        if (handCursor && alive(handCursor.go)) {
+            call(handCursor.go, "SetActive", true);
+            const end = add(o, mul(d, L));
+            call(handCursor.tr, "set_position", v3(end[0], end[1], end[2]));
+            if (handCursor.mat && !same4(handCursor.k.col, C.Cursor)) {
+                call(handCursor.mat, "set_color", col(C.Cursor));
+                handCursor.k.col = C.Cursor;
+            }
+        }
     }
     let budgetHit = false;
     // ---- Fortnite emote wheel ------------------------------------------------
