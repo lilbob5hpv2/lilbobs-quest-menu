@@ -7277,7 +7277,7 @@ Il2Cpp.perform(() => {
         // layer, so they need no texture, and the count is a setting. The HUD is
         // not a menu panel, so it gets none.
         if (!w.hud) {
-        const dotT = Date.now() / 1000, dotN = Math.max(0, Math.min(40, setDotCount.v | 0));
+        const dotT = Date.now() / 1000, dotN = Math.max(0, Math.min(100, setDotCount.v | 0));
         const dotC = fade(C.Accent, 0.5), linkC = fade(C.Accent, 0.22);
         const dots = [];
         for (let i = 0; i < dotN; i++) {
@@ -8540,7 +8540,7 @@ Il2Cpp.perform(() => {
         if (combo("Layout", setLayout, ["Rows"]))
             style.rows = true;
         checkbox("Background Pattern", setPattern, "pattern behind the menu");
-        sliderInt("Menu Dots", setDotCount, 0, 40);
+        sliderInt("Menu Dots", setDotCount, 0, 100);
         if (setPattern.v) {
             if (combo("Background Style", setPatStyle, PAT_STYLES))
                 patternUpdate(true);
@@ -9503,7 +9503,10 @@ Il2Cpp.perform(() => {
             call(laser.mat, "set_color", col(C.Laser));
             laser.k.col = C.Laser;
         }
-        const L = mouseWin ? mouseT : 1.5;
+        // the mouse distance is measured from the ray's origin, and the beam
+        // starts a little further along, so that much comes off the length.
+        // Otherwise the beam pokes out through the back of the menu.
+        const L = mouseWin ? Math.max(0.01, mouseT - POINTER_START) : 1.5;
         const d = io.rayD;
         const o = add(io.rayO, mul(d, POINTER_START));
         const lk = laser.k;
