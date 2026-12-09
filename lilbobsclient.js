@@ -10141,7 +10141,7 @@ Il2Cpp.perform(() => {
         windows: () => [...wins.values()].map(w => ({ title: w.title, visible: w.wasVisible, W: w.W, H: w.H, scroll: w.scroll, collapsed: w.collapsed })),
     };
     globalThis.ui = ui;
-    let menuOpen = false, menuForced = false, xPrev = false, greeted = false, wasOpen = false, lastTickMs = Date.now();
+    let menuOpen = false, menuForced = false, xPrev = false, gPrev = false, greeted = false, wasOpen = false, lastTickMs = Date.now();
     let driverSrc = "none", openSrc = "-", pointerMode = "-";
     globalThis.menu = () => { menuForced = !menuForced; menuOpen = menuForced; return menuForced; };
     let gestureOn = false, gestureT = 0;
@@ -10322,11 +10322,16 @@ Il2Cpp.perform(() => {
             openSrc = "left X";
         }
         xPrev = lx;
+        // The wrist look only shows the menu while the gesture lasts: it used to
+        // force the menu open on every frame it was held, so pressing X could
+        // not close it. When the gesture ends the menu goes back to whatever
+        // the toggle says it should be.
         const g = readOpen(dt);
-        if (g) {
+        if (g)
             menuOpen = true;
-            menuForced = true;
-        }
+        else if (gPrev)
+            menuOpen = menuForced;
+        gPrev = g;
         // while the menu stays shut, one line every ten seconds says why: which
         // open path this build found, and whether the rig and hands it needs are
         // in place
