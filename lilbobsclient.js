@@ -77,7 +77,7 @@ const DISCORD_URL = "";
 const MENU_VERSION = "v1.0";
 const MENU_HOLD_X = false; // Open With -> Toggle X
 const SHOW_LASER = true;
-const THEME = "Yellow";
+const THEME = "Mono";
 const ROW_LAYOUT = true; // rows only (Compact removed)
 const WINDOW_WIDTH = 960;
 const WINDOW_PATTERN = true;
@@ -6535,6 +6535,9 @@ Il2Cpp.perform(() => {
         return { r, u: cross(f, r), f };
     }
     const RAINBOW = [
+        // grey: near-black translucent panels with white text, the look in the
+        // reference picture
+        ["Mono", [0.42, 0.42, 0.42]],
         ["Red", [0.92, 0.16, 0.16]],
         ["Orange", [0.98, 0.52, 0.08]],
         ["Yellow", [0.96, 0.82, 0.10]],
@@ -6590,17 +6593,92 @@ Il2Cpp.perform(() => {
     const winRadius = () => style.rounding * 2;
     const PAT_N = 384, PAT_RINGS = 40;
     const patternBytes = new Uint8Array(PAT_N * PAT_N * 4);
-    if (WINDOW_PATTERN) {
-        const TAU = Math.PI * 2;
-        for (let j = 0; j < PAT_N; j++)
-            for (let i = 0; i < PAT_N; i++) {
-                const dx = i / (PAT_N - 1) - 0.5, dy = j / (PAT_N - 1) - 0.5;
+    // ---- background texture ----------------------------------------------
+    // "Dots" is the look in the picture: small points joined by faint lines,
+    // drifting round as the menu spins. "Rings" is the spiral this menu had
+    // before. The colour is written into the pixels, so one setting tints the
+    // whole background without touching the material every window shares.
+    const PAT_STYLES = ["Dots", "Rings"];
+    const PAT_PRESETS = [
+        ["White", 1, 1, 1], ["Purple", 0.72, 0.36, 1], ["Pink", 1, 0.52, 0.86],
+        ["Blue", 0.42, 0.68, 1], ["Cyan", 0.4, 1, 1], ["Green", 0.45, 1, 0.55],
+        ["Orange", 1, 0.66, 0.28], ["Red", 1, 0.42, 0.44],
+    ];
+    const PAT_PRESET_NAMES = PAT_PRESETS.map(p => p[0]);
+    function patternRandom(seed) {
+        let s = seed >>> 0;
+        return () => {
+            s = (s * 1664525 + 1013904223) >>> 0;
+            return s / 4294967296;
+        };
+    }
+    // one soft point, wrapped round the edges so a line or a dot that crosses an
+    // edge carries on at the other side instead of stopping there
+    function patternDot(alpha, x, y, radius, weight) {
+        const N = PAT_N, r = Math.ceil(radius * 1.8), cx = Math.round(x), cy = Math.round(y);
+        for (let dy = -r; dy <= r; dy++)
+            for (let dx = -r; dx <= r; dx++) {
+                const d = (dx * dx + dy * dy) / (radius * radius);
+                if (d > 3.2)
+                    continue;
+                const v = Math.exp(-d) * weight;
+                if (v <= 0.003)
+                    continue;
+                const px = ((cx + dx) % N + N) % N, py = ((cy + dy) % N + N) % N;
+                const o = py * N + px;
+                if (alpha[o] < v)
+                    alpha[o] = v;
+            }
+    }
+    function buildPattern(style0, col) {
+        const N = PAT_N, alpha = new Float32Array(N * N);
+        if (style0 === 1) {
+            const TAU = Math.PI * 2;
+            for (let j = 0; j < N; j++)
+                for (let i = 0; i < N; i++) {
+                    const dx = i / (N - 1) - 0.5, dy = j / (N - 1) - 0.5;
+                    const r = Math.sqrt(dx * dx + dy * dy);
+                    const line = Math.pow(0.5 + 0.5 * Math.cos((r * PAT_RINGS + Math.atan2(dy, dx) / TAU) * TAU), 8);
+                    alpha[j * N + i] = (0.06 + 0.94 * line) * (0.3 + 0.7 * Math.max(0, 1 - r * 1.6));
+                }
+        }
+        else {
+            // a fixed seed, so the constellation is the same on every launch
+            const rnd = patternRandom(0x51edc0de), pts = [];
+            for (let i = 0; i < 42; i++)
+                pts.push([rnd() * N, rnd() * N]);
+            for (let i = 0; i < pts.length; i++) {
+                const [x0, y0] = pts[i];
+                const near = pts
+                    .map(([x, y], j) => ({ j, d: (x - x0) * (x - x0) + (y - y0) * (y - y0) }))
+                    .filter(o => o.j !== i)
+                    .sort((a, b) => a.d - b.d)
+                    .slice(0, 2);
+                for (const o of near) {
+                    const [x1, y1] = pts[o.j];
+                    const steps = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0)));
+                    for (let s = 0; s <= steps; s++) {
+                        const t = s / steps;
+                        patternDot(alpha, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 1.1, 0.4);
+                    }
+                }
+            }
+            for (const [x, y] of pts)
+                patternDot(alpha, x, y, 2.4, 1);
+        }
+        const cr = Math.round(Math.min(1, Math.max(0, col[0])) * 255);
+        const cg = Math.round(Math.min(1, Math.max(0, col[1])) * 255);
+        const cb = Math.round(Math.min(1, Math.max(0, col[2])) * 255);
+        for (let j = 0; j < N; j++)
+            for (let i = 0; i < N; i++) {
+                const dx = i / (N - 1) - 0.5, dy = j / (N - 1) - 0.5;
                 const r = Math.sqrt(dx * dx + dy * dy);
-                const line = Math.pow(0.5 + 0.5 * Math.cos((r * PAT_RINGS + Math.atan2(dy, dx) / TAU) * TAU), 8);
-                const a = (0.06 + 0.94 * line) * (0.3 + 0.7 * Math.max(0, 1 - r * 1.6));
-                const o = (j * PAT_N + i) * 4;
-                patternBytes[o] = patternBytes[o + 1] = patternBytes[o + 2] = 255;
-                patternBytes[o + 3] = Math.min(255, Math.round(a * 255));
+                const edge = Math.max(0, Math.min(1, 1 - (r - 0.34) * 1.9));
+                const o = (j * N + i) * 4;
+                patternBytes[o] = cr;
+                patternBytes[o + 1] = cg;
+                patternBytes[o + 2] = cb;
+                patternBytes[o + 3] = Math.min(255, Math.round(alpha[j * N + i] * edge * 255));
             }
     }
     const CIRC_N = 64;
@@ -8090,6 +8168,9 @@ Il2Cpp.perform(() => {
     const setPageH = ref(style.pageH), setOnTop = ref(ALWAYS_ON_TOP), setStab = ref(STABILIZE), setSpin = ref(SPIRAL_SPIN);
     const setFont = ref(0), setOpacity = ref(1), setTheme = ref(Math.max(0, THEME_NAMES.indexOf(THEME)));
     const setLayout = ref(0), setPattern = ref(WINDOW_PATTERN), setHud = ref(HUD_ENABLED);
+    // background: which look, and the colour that is written into its pixels
+    const setPatStyle = ref(0), setPatColor = ref(0);
+    const setPatR = ref(1), setPatG = ref(1), setPatB = ref(1);
     // Saved mod toggles are only switched back on while this is on. Every mod
     // that turns on hooks game methods, and doing that before you are in a room
     // is what made the menu crash on a lobby load.
@@ -8104,6 +8185,8 @@ Il2Cpp.perform(() => {
         menuSize: setSize, menuWidth: setWidth, menuWrist: setWrist, tabHeight: setTabH, pageHeight: setPageH,
         onTop: setOnTop, stabilize: setStab, opacity: setOpacity, rounding: setRounding, theme: setTheme,
         spin: setSpin, pattern: setPattern, hud: setHud, laser: setLaser, openWith: setHold,
+        patternStyle: setPatStyle, patternColor: setPatColor,
+        patternR: setPatR, patternG: setPatG, patternB: setPatB,
         restoreMods: setRestoreMods,
     };
     let configUser = "default";
@@ -8351,9 +8434,25 @@ Il2Cpp.perform(() => {
             applyTheme(THEME_NAMES[setTheme.v]);
         if (combo("Layout", setLayout, ["Rows"]))
             style.rows = true;
-        checkbox("Background Pattern", setPattern, "spiral rings behind the menu");
-        if (setPattern.v && sliderInt("Spiral Spin", setSpin, -120, 120))
-            style.spin = setSpin.v;
+        checkbox("Background Pattern", setPattern, "pattern behind the menu");
+        if (setPattern.v) {
+            if (combo("Background Style", setPatStyle, PAT_STYLES))
+                patternUpdate(true);
+            if (combo("Background Colour", setPatColor, PAT_PRESET_NAMES)) {
+                const p = PAT_PRESETS[Math.max(0, Math.min(PAT_PRESETS.length - 1, setPatColor.v))];
+                setPatR.v = p[1];
+                setPatG.v = p[2];
+                setPatB.v = p[3];
+                patternUpdate(true);
+            }
+            const dr = sliderFloat("Colour R", setPatR, 0, 1);
+            const dg = sliderFloat("Colour G", setPatG, 0, 1);
+            const db = sliderFloat("Colour B", setPatB, 0, 1);
+            if (dr || dg || db)
+                patternUpdate();
+            if (sliderInt("Pattern Spin", setSpin, -120, 120))
+                style.spin = setSpin.v;
+        }
         checkbox("HUD", setHud, "app, FPS, battery, timer");
         checkbox("Laser", setLaser, "pointer beam from your right hand");
         checkbox("Restore Mods", setRestoreMods, "switches saved mods back on at load, one per frame");
@@ -8387,6 +8486,7 @@ Il2Cpp.perform(() => {
         text("Stabilizer: " + (lateActive() ? "render-time anchoring" : "update-time anchoring") + (style.stabilize ? " + jitter filter" : ""), C.TextDisabled);
     }
     let patternTex = null, patternTried = false;
+    let patternBuilt = "", patternAt = 0, patternVer = 0;
     function pickOverload(obj, klass, name, count, ok) {
         try {
             const m = obj.method(name, count);
@@ -8431,17 +8531,42 @@ Il2Cpp.perform(() => {
         catch { }
         return protectAsset(tex);
     }
-    function getPatternTex() {
-        if (patternTried || !WINDOW_PATTERN)
-            return patternTex;
+    function patternKeyNow() {
+        return setPatStyle.v + ":" + setPatR.v.toFixed(3) + "," + setPatG.v.toFixed(3) + "," + setPatB.v.toFixed(3);
+    }
+    // Rebuilt when the style or the colour changes, and at most four times a
+    // second while a slider is dragged: one build writes 147k pixels.
+    function patternUpdate(force = false) {
+        if (!WINDOW_PATTERN)
+            return false;
         patternTried = true;
+        const key = patternKeyNow();
+        if (!force && key === patternBuilt)
+            return false;
+        const now = Date.now();
+        if (!force && now - patternAt < 250)
+            return false;
+        patternBuilt = key;
+        patternAt = now;
         try {
+            buildPattern(setPatStyle.v, [setPatR.v, setPatG.v, setPatB.v]);
             patternTex = uploadTexture(patternBytes, PAT_N);
-            log("background pattern ready");
+            patternVer++;
+            log("background " + PAT_STYLES[Math.max(0, Math.min(1, setPatStyle.v))] + " in " +
+                Math.round(setPatR.v * 255) + "," + Math.round(setPatG.v * 255) + "," + Math.round(setPatB.v * 255));
         }
         catch (e) {
             log("background pattern off: " + e);
+            return false;
         }
+        return true;
+    }
+    function getPatternTex() {
+        if (!WINDOW_PATTERN)
+            return null;
+        // a failed upload is retried every five seconds, not every frame
+        if (!patternTex && Date.now() - patternAt > 5000)
+            patternUpdate(true);
         return patternTex;
     }
     const MeshCls = asmCore.tryClass("UnityEngine.Mesh");
@@ -9024,6 +9149,15 @@ Il2Cpp.perform(() => {
         if (!e.cr)
             return;
         setCull(e, false);
+        // a new background (other style or other colour) swaps the texture on
+        // the quads that are already there
+        if (k.texVer !== patternVer) {
+            try {
+                call(e.cr, "SetTexture", patternTex);
+                k.texVer = patternVer;
+            }
+            catch (_) { }
+        }
         const m = matFor();
         if (k.mat !== m) {
             pickOverload(e.cr, CanvasRendererCls, "SetMaterial", 2, ps => ps[1].type.name === "System.Int32").invoke(m, 0);
@@ -9480,6 +9614,7 @@ Il2Cpp.perform(() => {
         // the open, pointer and draw half runs even when a mod or the config
         // above failed, so a broken feature cannot stop the menu from opening
         try {
+        patternUpdate();
         const now = Date.now(), dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
         lastTickMs = now;
         const x = readOpen(dt);
