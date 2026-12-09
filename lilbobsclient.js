@@ -311,17 +311,32 @@ Il2Cpp.perform(() => {
         const UnityEngineTextRendering = images["UnityEngine.TextRenderingModule"];
         const PhotonUnityNetworking = images["PhotonUnityNetworking"];
         const UnityTextMeshPro = images["Unity.TextMeshPro"];
-        let pollerInstance = null;
+        // Resolved live on every call, not cached once: the poller is a scene
+        // object and a lobby join destroys it. The old cached handle kept
+        // pointing at the freed instance, and reading the grab fields from it
+        // took the game down as the lobby scene loaded. One static field read
+        // per frame costs nothing.
+        const PollerCls = cls(AssemblyCSharp, "ControllerInputPoller");
+        let pollerLast = null;
         function getPoller() {
-            if (pollerInstance == null) {
-                try {
-                    pollerInstance = AssemblyCSharp.class("ControllerInputPoller").field("instance").value;
-                }
-                catch (_) {
+            if (!PollerCls)
+                return null;
+            try {
+                const p = PollerCls.field("instance").value;
+                if (!p || p.isNull())
                     return null;
+                if (pollerLast == null || !p.handle.equals(pollerLast.handle)) {
+                    pollerLast = p;
+                    // one line per scene load: the poller is recreated with the
+                    // lobby, and this is the moment the old handle would have
+                    // been read from
+                    console.log("[mods] input poller: " + (pollerLast ? "instance ready" : "none"));
                 }
+                return p;
             }
-            return pollerInstance;
+            catch (_) {
+                return null;
+            }
         }
         // A class that isn't in this build must not take the whole menu down.
         // cls() returns null instead of throwing and get() swallows a missing
