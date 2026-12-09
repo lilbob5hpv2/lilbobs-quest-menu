@@ -9313,7 +9313,7 @@ Il2Cpp.perform(() => {
                 console.log("[mods] " + m.name + " restart: " + e);
             }
         }
-        if (frameCount % 20 !== 0)
+        if (lobbyTick++ % 20 !== 0)
             return;
         let name = "";
         try {
@@ -10634,6 +10634,8 @@ Il2Cpp.perform(() => {
     globalThis.ui = ui;
     let menuOpen = false, menuForced = false, xPrev = false, gPrev = false, greeted = false, wasOpen = false, lastTickMs = Date.now();
     let driverSrc = "none", openSrc = "-", pointerMode = "-";
+    // this block's own frame counter: frameCount belongs to the mods block
+    let lobbyTick = 0;
     globalThis.menu = () => { menuForced = !menuForced; menuOpen = menuForced; return menuForced; };
     let gestureOn = false, gestureT = 0;
     function wristGesture(dt) {
