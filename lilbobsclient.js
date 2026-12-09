@@ -10471,7 +10471,11 @@ Il2Cpp.perform(() => {
         // button that chatters or a hand that passes the head cannot flip it
         // open again, and pressing X can always shut it.
         const lx = leftX();
-        if (time > openCooldownUntil) {
+        // the cooldown runs on the wall clock: the game's own clock starts at
+        // zero and stayed there, and a cooldown measured on it never expired,
+        // which is what stopped the menu opening at all
+        let nowMs = Date.now();
+        if (nowMs > openCooldownUntil) {
             if (setHold.v === 0) {
                 menuOpen = lx || menuForced;
             }
@@ -10480,23 +10484,24 @@ Il2Cpp.perform(() => {
                 menuForced = menuOpen;
                 gestureOpened = false;
                 openSrc = "left X";
-                openCooldownUntil = time + 0.3;
+                openCooldownUntil = nowMs + 300;
             }
         }
         xPrev = lx;
         // the wrist look shows the menu while it is looked at, and when it ends
         // the menu goes back to whatever the X toggle says
         const g = readOpen(dt);
-        if (g && !gPrev && time > openCooldownUntil) {
+        nowMs = Date.now();
+        if (g && !gPrev && nowMs > openCooldownUntil) {
             menuOpen = true;
             gestureOpened = true;
             openSrc = "look at your left wrist";
-            openCooldownUntil = time + 0.3;
+            openCooldownUntil = nowMs + 300;
         }
         else if (!g && gPrev && gestureOpened) {
             gestureOpened = false;
             menuOpen = menuForced;
-            openCooldownUntil = time + 0.3;
+            openCooldownUntil = Date.now() + 300;
         }
         gPrev = g;
         // while the menu stays shut, one line every ten seconds says why: which
