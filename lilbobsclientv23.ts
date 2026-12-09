@@ -102,7 +102,7 @@ let textColor: [number, number, number, number] = [0.1, 0.1, 0.1, 1.0];
 let buttonColor: [number, number, number, number] = [0.8, 0.7, 0.0, 1.0];
 let buttonPressedColor: [number, number, number, number] = [0.5, 0.4, 0.0, 1.0];
 
-let menuName = "lilbobs menu";
+let menuName = "Lilbobs Client";
 let themeIndex = 0;
 let buttonIndex = 0;
 let favoriteColor = 2;
@@ -2105,10 +2105,10 @@ function main(): void {
         });
 
         const motdTitle = getComponent(getObject("Environment Objects/LocalObjects_Prefab/TreeRoom/motdHeadingText"), TextMeshPro);
-        motdTitle.method("set_text").invoke(Il2Cpp.string("Thanks for using lilbobs menu"));
+        motdTitle.method("set_text").invoke(Il2Cpp.string("Thanks for using Lilbobs Client"));
         const motdText = getComponent(getObject("Environment Objects/LocalObjects_Prefab/TreeRoom/motdBodyText"), TextMeshPro);
         motdText.method("set_fontSize").invoke(100);
-        motdText.method("set_text").invoke(Il2Cpp.string(`lilbobs menu v${version} - Combined Edition\nYellow theme active | ${modCount} mods loaded`));
+        motdText.method("set_text").invoke(Il2Cpp.string(`Lilbobs Client v${version} - Combined Edition\nYellow theme active | ${modCount} mods loaded`));
     }
 
     const LateUpdate = GTPlayer.method("LateUpdate");
@@ -2235,7 +2235,7 @@ function main(): void {
     |_____|_|_.__/|_.__/ \\__, |
                           __/ |
                          |___/
-    lilbobs menu v${version} - Combined Edition
+    Lilbobs Client v${version} - Combined Edition
     Yellow theme active | ${buttons.flat().length} total mods
 `);
 }

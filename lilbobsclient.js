@@ -7469,6 +7469,9 @@ Il2Cpp.perform(() => {
         w.hitH = w.popup ? Math.max(w.H, w.popup.y + w.popup.h) : w.H;
         const wr = winRadius();
         R(0, 0, w.W, w.H, fade(C.WindowBg, style.opacity), L_BG, 0, wr);
+        // the thin edge round the whole panel, the way its outside reads in the
+        // picture; it sits above the dots so they cannot break it
+        outline(0, 0, w.W, w.H, C.Border, L_ROW);
         // ---- moving dots ------------------------------------------------------
         // The field from the reference picture: small dots spread over the whole
         // pane, joined to their neighbours by thin lines so they read as a web,
