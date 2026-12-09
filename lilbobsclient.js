@@ -8907,7 +8907,11 @@ Il2Cpp.perform(() => {
         const reset = globalThis.__modsRoomReset;
         if (reset)
             reset();
-        lobbyMods = [];
+        // the queue is kept, not thrown away: the Disconnect button pauses the
+        // mods too, and a second pause used to empty the queue of everything
+        // waiting to come back, which is what left the mods broken afterwards
+        lobbyMods = lobbyMods ?? [];
+        let stopped = 0;
         for (const tab of MOD_TABS)
             for (const m of tab.mods) {
                 if (!m.togglable || !m.enabled || m.paused)
@@ -8918,9 +8922,10 @@ Il2Cpp.perform(() => {
                 // hook with it, and it would touch the rigs just freed.
                 m.paused = true;
                 lobbyMods.push(m);
+                stopped++;
             }
-        if (lobbyMods.length)
-            log("left the lobby: " + lobbyMods.length + " mods stopped until the next room");
+        if (stopped)
+            log("left the lobby: " + stopped + " mods stopped until the next room");
     }
     // the Disconnect button stops the mods before it drops the room
     globalThis.__modsLobbyPause = lobbyPause;
@@ -8928,6 +8933,27 @@ Il2Cpp.perform(() => {
     // InRoom answers false on this build, and gating the mods on it is what left
     // every one of them doing nothing, so the name decides instead.
     function lobbyFrame() {
+        // A paused mod that is not in the queue would never come back, so the
+        // queue is filled from the mods that are paused and drains one per frame
+        // whether or not there is a room: the menu's mods work in or out of a
+        // lobby, and the Disconnect button cannot leave them switched off.
+        if (!lobbyMods || !lobbyMods.length) {
+            lobbyMods = [];
+            for (const tab of MOD_TABS)
+                for (const m of tab.mods)
+                    if (m.togglable && m.enabled && m.paused)
+                        lobbyMods.push(m);
+        }
+        if (lobbyMods.length) {
+            const m = lobbyMods.shift();
+            m.paused = false;
+            try {
+                m.enable && m.enable();
+            }
+            catch (e) {
+                console.log("[mods] " + m.name + " restart: " + e);
+            }
+        }
         if (frameCount % 20 !== 0)
             return;
         let name = "";
@@ -8945,16 +8971,6 @@ Il2Cpp.perform(() => {
             lobbyRoom = name;
             if (left)
                 lobbyPause();
-        }
-        if (!name || !lobbyMods || !lobbyMods.length)
-            return;
-        const m = lobbyMods.shift();
-        m.paused = false;
-        try {
-            m.enable && m.enable();
-        }
-        catch (e) {
-            console.log("[mods] " + m.name + " restart: " + e);
         }
     }
     // Called by the frame loop with the player's name; the first time it is
