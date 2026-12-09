@@ -95,7 +95,7 @@ const PAGE_HEIGHT = 470;
 const ALWAYS_ON_TOP = true;
 const STABILIZE = true;
 const SCROLL_SPEED = 900;
-const UI_IDLE_RATE = 3;
+const UI_IDLE_RATE = 4;
 const UI_STILL_RATE = 8;
 const SHAPES = "mesh";
 const SPAWN_DISTANCE = 0.45;
@@ -849,12 +849,13 @@ Il2Cpp.perform(() => {
         function allRigList() {
             const now = Date.now();
             // a rig that leaves is freed by the game straight away, so the list
-            // is only trusted for a couple of frames
-            if (rigListCache && now - rigListAt < 50)
+            // is only trusted for a moment; it is shared by every mod, so this is
+            // the one scene scan instead of one per mod
+            if (rigListCache && now - rigListAt < 150)
                 return rigListCache;
             rigListAt = now;
             try {
-                rigListCache = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                rigListCache = allRigList();
             }
             catch (_) {
                 rigListCache = null;
