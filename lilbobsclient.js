@@ -1333,6 +1333,11 @@ Il2Cpp.perform(() => {
                 }
                 sendAllOutgoing();
                 serialize();
+                // the tag lands, and the game puts your own rig back to your
+                // own colour straight away: the tagged look is held on this
+                // screen for a moment afterwards
+                if (reported)
+                    tagLookUntil = time + TAG_LOOK_SECS;
                 return reported;
             }
             catch (e) {
@@ -1349,6 +1354,65 @@ Il2Cpp.perform(() => {
                     sendAllOutgoing();
                 }
                 catch (_) { }
+            }
+        }
+        // ---- tagged look, this screen only ------------------------------------
+        // A tag feature tags the other player, and the game repaints your own rig
+        // in your own colour as soon as the tag lands. So the infected look is
+        // borrowed from an infected player's rig and kept on your own rig for a
+        // few seconds: nothing is sent, it is only what you see.
+        const TAG_LOOK_SECS = 8.0;
+        let tagLookUntil = 0.0, tagLookMat = null, tagLookAt = 0.0;
+        function taggedMaterial() {
+            const now = Date.now();
+            if (tagLookMat && now - tagLookAt < 500)
+                return tagLookMat;
+            tagLookAt = now;
+            tagLookMat = null;
+            try {
+                const gm = GameMode ? GameMode.method("get_Instance").invoke() : null;
+                if (!gm || gm.isNull())
+                    return null;
+                const inf = gm.field("infection").value ?? gm.field("infectedPlayers").value;
+                if (!inf)
+                    return null;
+                const all = allRigList();
+                for (let i = 0; i < all.length; i++) {
+                    const rig = all.get(i);
+                    if (!rig || rig.handle.isNull() || playerIsLocal(rig))
+                        continue;
+                    let tagged = false;
+                    try {
+                        const p = rig.method("get_Creator").invoke();
+                        tagged = !!p && !p.isNull() && !!inf.method("Contains", 1).invoke(p);
+                    }
+                    catch (_) { }
+                    if (!tagged)
+                        continue;
+                    const r = rig.method("GetComponentInChildren", 1).inflate(Renderer).invoke();
+                    if (r && !r.isNull()) {
+                        tagLookMat = keep(r.method("get_material").invoke());
+                        if (tagLookMat)
+                            return tagLookMat;
+                    }
+                }
+            }
+            catch (_) { }
+            return null;
+        }
+        function tagLookTick() {
+            if (time > tagLookUntil)
+                return;
+            const mat = taggedMaterial();
+            if (!mat)
+                return;
+            try {
+                const r = LocalRig.method("GetComponentInChildren", 1).inflate(Renderer).invoke();
+                if (r && !r.isNull())
+                    r.method("set_material").invoke(mat);
+            }
+            catch (e) {
+                errOnce("tagged look", e);
             }
         }
         // Freeze or slow a rig: the static call first, then the RPC the class
@@ -5422,6 +5486,12 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("report watch", e);
+            }
+            try {
+                tagLookTick();
+            }
+            catch (e) {
+                errOnce("tagged look tick", e);
             }
             try {
                 if (GunPointer != null) {
