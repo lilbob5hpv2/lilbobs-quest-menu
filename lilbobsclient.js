@@ -2710,24 +2710,31 @@ Il2Cpp.perform(() => {
                     LocalRig.method("set_enabled").invoke(true);
                 },
                 method: () => {
-                    if (rightGrab) {
+                    if (!rightGrab)
+                        return;
+                    // the rig is only moved while it is there: moving a rig the
+                    // game has freed, or pinning it to a point nothing was hit
+                    // at, is what crashed the app when the trigger was pulled
+                    if (!LocalRig || LocalRig.handle.isNull())
+                        return;
+                    try {
                         const gunData = renderGun();
-                        const gunPointer = gunData.gunPointer;
-                        if (rightTrigger) {
-                            const hitPos = getTransform(gunPointer).method("get_position").invoke();
-                            LocalRig.method("set_enabled").invoke(false);
-                            getTransform(LocalRig).method("set_position").invoke([
-                                hitPos.field("x").value,
-                                hitPos.field("y").value + 1,
-                                hitPos.field("z").value,
-                            ]);
-                        }
-                        else {
+                        const gunPointer = gunData && gunData.gunPointer;
+                        if (!rightTrigger) {
                             LocalRig.method("set_enabled").invoke(true);
+                            return;
                         }
+                        if (!gunPointer || gunPointer.isNull())
+                            return;
+                        const hitPos = getTransform(gunPointer).method("get_position").invoke();
+                        if (!hitPos || hitPos.isNull())
+                            return;
+                        LocalRig.method("set_enabled").invoke(false);
+                        getTransform(LocalRig).method("set_position").invoke(
+                            Vector3.method("op_Addition", 2).invoke(hitPos, [0, 1, 0]));
                     }
-                    else {
-                        LocalRig.method("set_enabled").invoke(true);
+                    catch (e) {
+                        console.log("[Lilbobs] Rig Gun: " + e);
                     }
                 },
                 isTogglable: true,
@@ -2737,21 +2744,28 @@ Il2Cpp.perform(() => {
                 buttonText: "Grab Rig",
                 disableMethod: () => { LocalRig.method("set_enabled").invoke(true); },
                 method: () => {
-                    if (rightGrab) {
-                        LocalRig.method("set_enabled").invoke(false);
-                        getTransform(LocalRig).method("set_position").invoke(rightHandTransform.method("get_position").invoke());
-                        getTransform(LocalRig).method("set_rotation").invoke(rightHandTransform.method("get_rotation").invoke());
+                    // nothing is moved unless the rig and both hands are there,
+                    // and every move is guarded: a rig the game has just freed
+                    // was what crashed the app while grab was held
+                    if (!LocalRig || LocalRig.handle.isNull())
+                        return;
+                    try {
+                        if (rightGrab && rightHandTransform && !rightHandTransform.isNull()) {
+                            LocalRig.method("set_enabled").invoke(false);
+                            getTransform(LocalRig).method("set_position").invoke(rightHandTransform.method("get_position").invoke());
+                            getTransform(LocalRig).method("set_rotation").invoke(rightHandTransform.method("get_rotation").invoke());
+                        }
+                        else {
+                            LocalRig.method("set_enabled").invoke(true);
+                        }
+                        if (leftGrab && leftHandTransform && !leftHandTransform.isNull()) {
+                            LocalRig.method("set_enabled").invoke(false);
+                            getTransform(LocalRig).method("set_position").invoke(leftHandTransform.method("get_position").invoke());
+                            getTransform(LocalRig).method("set_rotation").invoke(leftHandTransform.method("get_rotation").invoke());
+                        }
                     }
-                    else {
-                        LocalRig.method("set_enabled").invoke(true);
-                    }
-                    if (leftGrab) {
-                        LocalRig.method("set_enabled").invoke(false);
-                        getTransform(LocalRig).method("set_position").invoke(leftHandTransform.method("get_position").invoke());
-                        getTransform(LocalRig).method("set_rotation").invoke(leftHandTransform.method("get_rotation").invoke());
-                    }
-                    else {
-                        LocalRig.method("set_enabled").invoke(true);
+                    catch (e) {
+                        console.log("[Lilbobs] Grab Rig: " + e);
                     }
                 },
                 isTogglable: true,
