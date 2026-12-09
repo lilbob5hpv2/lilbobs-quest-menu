@@ -7319,7 +7319,11 @@ Il2Cpp.perform(() => {
         const w = cur;
         if (!w)
             return;
-        w.H = w.collapsed ? style.titleH : Math.max(style.titleH + style.pad * 2, w.cy - style.spacingY + style.pad);
+        // a fixed height when Menu Height is set, and the height of the rows
+        // otherwise
+        const autoH = Math.max(style.titleH + style.pad * 2, w.cy - style.spacingY + style.pad);
+        const fixedH = Math.max(0, Math.min(900, setHeight.v | 0));
+        w.H = w.collapsed ? style.titleH : fixedH > style.titleH + style.pad * 2 ? fixedH : autoH;
         if (modal && openPopup !== modal.id)
             modal = null;
         if (modal && modal.win === w.title)
@@ -8370,6 +8374,8 @@ Il2Cpp.perform(() => {
     const filePlugins = () => pluginList.filter(p => !p.builtin && !p.status.startsWith("skipped"));
 
     const setSize = ref(DEFAULT_SIZE), setWidth = ref(style.width), setLaser = ref(SHOW_LASER), setHold = ref(MENU_HOLD_X ? 0 : 1);
+    // the height of the panels: 0 fits them to their rows
+    const setHeight = ref(0);
     const setRounding = ref(style.rounding), setTabH = ref(style.pageMode), setWrist = ref(WRIST_MENU ? 0 : 1);
     const setPageH = ref(style.pageH), setOnTop = ref(ALWAYS_ON_TOP), setStab = ref(STABILIZE), setSpin = ref(SPIRAL_SPIN);
     const setFont = ref(0), setOpacity = ref(1), setTheme = ref(Math.max(0, THEME_NAMES.indexOf(THEME)));
@@ -8390,7 +8396,7 @@ Il2Cpp.perform(() => {
     // menu starts, saved whenever anything in it changes.
     const CONFIG_DIR_NAME = "lilbobs-config";
     const configRefs = {
-        menuSize: setSize, menuWidth: setWidth, menuWrist: setWrist, tabHeight: setTabH, pageHeight: setPageH,
+        menuSize: setSize, menuWidth: setWidth, menuHeight: setHeight, menuWrist: setWrist, tabHeight: setTabH, pageHeight: setPageH,
         onTop: setOnTop, stabilize: setStab, opacity: setOpacity, rounding: setRounding, theme: setTheme,
         spin: setSpin, pattern: setPattern, hud: setHud, laser: setLaser, openWith: setHold,
         patternStyle: setPatStyle, patternColor: setPatColor,
@@ -8443,6 +8449,8 @@ Il2Cpp.perform(() => {
             setSize.v = DEFAULT_SIZE;
         if (!(setWidth.v >= 600 && setWidth.v <= 1400))
             setWidth.v = WINDOW_WIDTH;
+        if (!(setHeight.v >= 0 && setHeight.v <= 900))
+            setHeight.v = 0;
         if (!(setOpacity.v >= 0.2 && setOpacity.v <= 1))
             setOpacity.v = 1;
         if (!(setRounding.v >= 0 && setRounding.v <= 14))
@@ -8619,21 +8627,30 @@ Il2Cpp.perform(() => {
         configSave(true);
     }
 
+    let sizePending = false, widthPending = false;
     function settings() {
-        // The size and the width land when the slider is let go. Applying them
+        // The size and the width land when the slider is let go: applying them
         // while it is being dragged rebuilt the whole menu every frame, which is
-        // what made dragging them jump about, and the windows are placed again
-        // afterwards so they cannot be left half off the screen.
-        if (sliderInt("Menu Size %", setSize, 40, 300) && activeId === "") {
+        // what made dragging them jump about. The change is remembered while the
+        // slider is held, because the frame it is released on is not a change.
+        if (sliderInt("Menu Size %", setSize, 40, 300))
+            sizePending = true;
+        if (sizePending && activeId === "") {
+            sizePending = false;
             setMenuScale(UI_SCALE * setSize.v / 100);
             for (const w of wins.values())
                 place(w);
         }
-        if (sliderInt("Menu Width", setWidth, 600, 1400) && activeId === "") {
+        if (sliderInt("Menu Width", setWidth, 600, 1400))
+            widthPending = true;
+        if (widthPending && activeId === "") {
+            widthPending = false;
             style.width = setWidth.v;
             for (const w of wins.values())
                 place(w);
         }
+        // 0 keeps the automatic height, which fits the rows of the page
+        sliderInt("Menu Height", setHeight, 0, 900);
         if (combo("Menu Position", setWrist, ["Wrist (hold X)", "Floating"])) {
             style.wrist = setWrist.v === 0;
             for (const w of wins.values())
