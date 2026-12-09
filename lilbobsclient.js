@@ -5593,6 +5593,21 @@ Il2Cpp.perform(() => {
             nameInput: CI.nameInput,
         };
         console.log("[CI] API ready: ci.joinRoom('ROOM') | ci.setName('NAME') | ci.leaveRoom() | ci.queueDef/Mini/Comp() | ci.readScreen() | ci.status()");
+        // ---- handed to the menu block -------------------------------------
+        // The menu half of this script is its own Il2Cpp.perform block, so the
+        // few things it needs from here are published on globalThis. Calling them
+        // directly from that block threw on the first frame, and the menu never
+        // opened because of it.
+        globalThis.__modsGlobalsFrame = globalsFrame;
+        globalThis.__modsRoomName = roomName;
+        globalThis.__modsPoller = getPoller;
+        globalThis.__modsRoomReset = () => {
+            rigListCache = null;
+            rigListAt = 0;
+            lockTarget = null;
+            gunLocked = false;
+            globalsReady = false;
+        };
     }
     catch (e) {
         MOD_ERROR = String(e);
@@ -8372,13 +8387,12 @@ Il2Cpp.perform(() => {
     // out, and start again one per frame in whichever room comes next.
     let lobbyRoom = null, lobbyMods = null;
     function lobbyPause() {
-        rigListCache = null;
-        rigListAt = 0;
-        lockTarget = null;
-        gunLocked = false;
-        // the game rebuilds its own objects in the next room: the handles are
-        // looked up again there
-        globalsReady = false;
+        // the cached rigs, the gun target and the game handles all belonged to
+        // the room that was just left, so the other block clears them and looks
+        // them up again in the next room
+        const reset = globalThis.__modsRoomReset;
+        if (reset)
+            reset();
         lobbyMods = [];
         for (const tab of MOD_TABS)
             for (const m of tab.mods) {
@@ -8402,7 +8416,8 @@ Il2Cpp.perform(() => {
             return;
         let name = "";
         try {
-            name = roomName();
+            const rn = globalThis.__modsRoomName;
+            name = rn ? rn() : "";
         }
         catch (_) { }
         if (lobbyRoom === null) {
@@ -9531,7 +9546,8 @@ Il2Cpp.perform(() => {
     // OVRInput after it: the poller is what the game itself reads, so the button
     // is the same one that opens the computer
     function leftX() {
-        const p = getPoller();
+        const gp = globalThis.__modsPoller;
+        const p = gp ? gp() : null;
         if (p != null)
             try {
                 return !!p.field("leftControllerPrimaryButton").value;
@@ -9609,7 +9625,9 @@ Il2Cpp.perform(() => {
         // tick() on the spot, which also skipped opening, pointing and drawing,
         // so one bad call anywhere meant the menu never opened.
         try {
-            globalsFrame();
+            const gf = globalThis.__modsGlobalsFrame;
+            if (gf)
+                gf();
             updateRig();
             runMainQueue();
             initResources();
