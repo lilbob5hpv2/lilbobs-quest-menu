@@ -783,6 +783,15 @@ Il2Cpp.perform(() => {
                 return false;
             return player.method("get_isLocal").invoke();
         }
+        // Everything the mods draw - the gun beam, tracers, boxes, dots and name
+        // tags - uses the menu's own colour, read live from the theme the menu
+        // publishes, so changing the theme repaints the mods too.
+        const MOD_COLOR = [0.96, 0.82, 0.1, 1];
+        function uiColor(key = "Accent", a = 1) {
+            const all = globalThis.__uiColors, c = all ? all[key] : null;
+            const v = Array.isArray(c) ? c : MOD_COLOR;
+            return [v[0], v[1], v[2], a];
+        }
         // One native scene scan per 100 ms instead of one per mod per frame:
         // every tag, mute and ESP mod asked FindObjectsOfType for the rig list
         // while it was switched on, and that scan is where the frame time went.
@@ -1783,7 +1792,7 @@ Il2Cpp.perform(() => {
             const PointerRenderer = getComponent(GunPointer, Renderer);
             const material = PointerRenderer.method("get_material").invoke();
             material.method("set_shader").invoke(TextShader);
-            const pointerColor = (gunLocked || rightTrigger) ? buttonPressedColor : buttonColor;
+            const pointerColor = uiColor((gunLocked || rightTrigger) ? "Text" : "Accent");
             material.method("set_color").invoke(pointerColor);
             const collider = getComponent(GunPointer, Collider);
             if (collider != null) {
@@ -1798,8 +1807,8 @@ Il2Cpp.perform(() => {
             }
             const lineMaterial = GunLine.method("get_material").invoke();
             lineMaterial.method("set_shader").invoke(TextShader);
-            GunLine.method("set_startColor").invoke(bgColor);
-            GunLine.method("set_endColor").invoke(bgColor);
+            GunLine.method("set_startColor").invoke(uiColor("Accent"));
+            GunLine.method("set_endColor").invoke(uiColor("Accent"));
             const lineWidth = 0.025;
             GunLine.method("set_startWidth").invoke(lineWidth);
             GunLine.method("set_endWidth").invoke(lineWidth);
@@ -1859,7 +1868,7 @@ Il2Cpp.perform(() => {
             const pr = getComponent(GunPointer, Renderer);
             const pm = pr.method("get_material").invoke();
             pm.method("set_shader").invoke(TextShader);
-            pm.method("set_color").invoke(leftTrigger ? buttonPressedColor : buttonColor);
+            pm.method("set_color").invoke(uiColor(leftTrigger ? "Text" : "Accent"));
             const col = getComponent(GunPointer, Collider);
             if (col != null)
                 Destroy(col);
@@ -1872,8 +1881,8 @@ Il2Cpp.perform(() => {
             }
             const lm = GunLine.method("get_material").invoke();
             lm.method("set_shader").invoke(TextShader);
-            GunLine.method("set_startColor").invoke(bgColor);
-            GunLine.method("set_endColor").invoke(bgColor);
+            GunLine.method("set_startColor").invoke(uiColor("Accent"));
+            GunLine.method("set_endColor").invoke(uiColor("Accent"));
             GunLine.method("set_startWidth").invoke(0.025);
             GunLine.method("set_endWidth").invoke(0.025);
             GunLine.method("set_positionCount").invoke(2);
@@ -2640,8 +2649,8 @@ Il2Cpp.perform(() => {
                         const lr = addComponent(host, LineRenderer);
                         const mat = lr.method("get_material").invoke();
                         mat.method("set_shader").invoke(TextShader);
-                        lr.method("set_startColor").invoke([1, 0, 0, 1]);
-                        lr.method("set_endColor").invoke([1, 0, 0, 1]);
+                        lr.method("set_startColor").invoke(uiColor("Accent"));
+                        lr.method("set_endColor").invoke(uiColor("Accent"));
                         lr.method("set_startWidth").invoke(0.15);
                         lr.method("set_endWidth").invoke(0.15);
                         lr.method("set_numCapVertices").invoke(8);
@@ -4143,7 +4152,7 @@ Il2Cpp.perform(() => {
                 const name = rig.method("get_Creator")?.invoke()?.method("get_NickName")?.invoke()?.toString() ?? "Player";
                 label.method("set_text")?.invoke(Il2Cpp.string(name));
                 label.method("set_characterSize")?.invoke(0.07);
-                label.method("set_color")?.invoke([1, 1, 1, 1]);
+                label.method("set_color")?.invoke(uiColor("Text"));
                 const mr = getComponent(host, MeshRenderer);
                 if (mr) {
                     mr.method("set_enabled").invoke(true);
@@ -4163,8 +4172,8 @@ Il2Cpp.perform(() => {
                         const lr = addComponent(host, LineRenderer);
                         const mat = lr.method("get_material").invoke();
                         mat.method("set_shader").invoke(TextShader);
-                        lr.method("set_startColor").invoke([0, 1, 0, 1]);
-                        lr.method("set_endColor").invoke([0, 1, 0, 1]);
+                        lr.method("set_startColor").invoke(uiColor("Accent"));
+                        lr.method("set_endColor").invoke(uiColor("Accent"));
                         lr.method("set_startWidth").invoke(0.03);
                         lr.method("set_endWidth").invoke(0.03);
                         lr.method("set_numCapVertices").invoke(4);
@@ -4224,8 +4233,8 @@ Il2Cpp.perform(() => {
                             const lr = addComponent(host, LineRenderer);
                             const mat = lr.method("get_material").invoke();
                             mat.method("set_shader").invoke(TextShader);
-                            lr.method("set_startColor").invoke([1, 0.6, 0, 1]);
-                            lr.method("set_endColor").invoke([1, 0.6, 0, 1]);
+                            lr.method("set_startColor").invoke(uiColor("Accent"));
+                            lr.method("set_endColor").invoke(uiColor("Accent"));
                             lr.method("set_startWidth").invoke(0.04);
                             lr.method("set_endWidth").invoke(0.04);
                             lr.method("set_positionCount").invoke(2);
@@ -6627,7 +6636,9 @@ Il2Cpp.perform(() => {
     };
     const C = style.colors;
     function applyTheme(name) { const t = THEMES[name] ?? THEMES.Green; for (const k in t)
-        C[k] = t[k]; }
+        C[k] = t[k]; 
+        // the mods draw in these colours too
+        globalThis.__uiColors = C; }
     applyTheme(THEME);
     const fade = (c, m) => [c[0], c[1], c[2], c[3] * m];
     const CREATE_BUDGET = 16;
@@ -7239,6 +7250,17 @@ Il2Cpp.perform(() => {
         w.hitH = w.popup ? Math.max(w.H, w.popup.y + w.popup.h) : w.H;
         const wr = winRadius();
         R(0, 0, w.W, w.H, fade(C.WindowBg, style.opacity), L_BG, 0, wr);
+        // ---- moving dots ------------------------------------------------------
+        // A few small dots drift up through every window in the menu's own accent
+        // colour. They are rounded quads on the background layer, so they cost a
+        // handful of draws and need no texture.
+        const dotT = Date.now() / 1000, dotC = fade(C.Accent, 0.5);
+        for (let i = 0; i < 12; i++) {
+            const s = 2.5 + (i % 3);
+            const x = (i * 0.271 + 0.07) * w.W + Math.sin(dotT * 0.5 + i * 1.7) * 10;
+            const y = w.H - ((i * 0.173 + dotT * (0.03 + (i % 4) * 0.012)) % 1) * w.H;
+            R(x - s / 2, y - s / 2, s, s, dotC, L_BG, 0, s / 2);
+        }
         R(0, 0, w.W, w.H, C.Border, L_FILL, 0, wr, ALL_CORNERS, TEX_RING);
         if (!w.collapsed) {
             const gc = w.grip.held ? C.GripActive : w.grip.hov ? C.GripHovered : C.Grip;
