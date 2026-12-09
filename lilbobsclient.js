@@ -10425,18 +10425,36 @@ Il2Cpp.perform(() => {
         }
         return gestureOn;
     }
-    // X on the left controller, read from the game's own poller first and from
-    // OVRInput after it: the poller is what the game itself reads, so the button
-    // is the same one that opens the computer
-    function leftX() {
+    // The menu button, read every way this build might carry it: the game's own
+    // input poller (the same button that opens the game's computer), OVRInput,
+    // HurricaneVR, the old Unity input, and the left stick press. Any of them
+    // opens the menu, because which one answers differs from build to build.
+    function menuButtonDown() {
+        let down = false;
         const gp = globalThis.__modsPoller;
         const p = gp ? gp() : null;
         if (p != null)
             try {
-                return !!p.field("leftControllerPrimaryButton").value;
+                down = down || !!p.field("leftControllerPrimaryButton").value;
             }
             catch (_) { }
-        return ovrX();
+        try {
+            down = down || !!ovrX();
+        }
+        catch (_) { }
+        try {
+            down = down || !!hvrX();
+        }
+        catch (_) { }
+        try {
+            down = down || !!legacyKey(KEY_X);
+        }
+        catch (_) { }
+        try {
+            down = down || !!ovrLeftStick();
+        }
+        catch (_) { }
+        return down;
     }
     function readOpen(dt) {
         // the left X press is handled in the frame loop as a toggle; this is the
@@ -10520,7 +10538,7 @@ Il2Cpp.perform(() => {
         }
         if (!greeted) {
             greeted = true;
-            notify(MENU_TITLE + " loaded");
+            notify(MENU_TITLE + " loaded - press X on your left controller, or push the left stick in, to open");
         }
         // the config follows whoever is playing: loaded once the name is known,
         // and saved every two seconds whenever anything in it changed
@@ -10573,7 +10591,7 @@ Il2Cpp.perform(() => {
         // Every path is held off for a moment after the menu changes, so a
         // button that chatters or a hand that passes the head cannot flip it
         // open again, and pressing X can always shut it.
-        const lx = leftX();
+        const lx = menuButtonDown();
         // the cooldown runs on the wall clock: the game's own clock starts at
         // zero and stayed there, and a cooldown measured on it never expired,
         // which is what stopped the menu opening at all
@@ -10586,8 +10604,8 @@ Il2Cpp.perform(() => {
                 menuOpen = !menuOpen;
                 menuForced = menuOpen;
                 gestureOpened = false;
-                openSrc = "left X";
-                openCooldownUntil = nowMs + 300;
+                openSrc = "menu button";
+                openCooldownUntil = nowMs + 250;
             }
         }
         xPrev = lx;
