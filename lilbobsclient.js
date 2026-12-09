@@ -1796,28 +1796,38 @@ Il2Cpp.perform(() => {
         // ---- what the title bar and the console call -------------------------
         globalThis.lilbobs = {
             disconnect: () => {
-                let left = false;
-                // LeaveRoom alone waits on a server round trip, so the room can
-                // still hold you for a moment. Disconnect closes the socket now,
-                // which is what drops you out of the lobby instantly.
+                // Leaving from inside the menu's own draw, and then closing the
+                // socket in the same frame, is what crashed the game when the
+                // Disconnect button was pressed. The mods are stopped first, so
+                // nothing reads the rigs while they are freed, and the leave is
+                // handed to the frame loop, which runs outside the draw.
                 try {
-                    PhotonNetwork.method("LeaveRoom", 0).invoke();
-                    left = true;
+                    globalThis.__modsLobbyPause && globalThis.__modsLobbyPause();
                 }
                 catch (_) { }
                 try {
-                    PhotonNetwork.method("Disconnect", 0).invoke();
-                    left = true;
+                    globalThis.__modsRoomReset && globalThis.__modsRoomReset();
                 }
-                catch (_) {
+                catch (_) { }
+                const job = () => {
                     try {
                         PhotonNetwork.method("LeaveRoom", 1).invoke(true);
-                        left = true;
+                        console.log("[Lilbobs] Disconnected from the lobby.");
+                        return true;
                     }
-                    catch (_) { }
+                    catch (e) {
+                        console.log("[Lilbobs] disconnect failed: " + e);
+                        return false;
+                    }
+                };
+                try {
+                    if (globalThis.__imguiMain) {
+                        globalThis.__imguiMain(job, 0);
+                        return true;
+                    }
                 }
-                console.log("[Lilbobs] Disconnected from the lobby.");
-                return left;
+                catch (_) { }
+                return job();
             },
             reconnect: () => {
                 try {
@@ -8912,6 +8922,8 @@ Il2Cpp.perform(() => {
         if (lobbyMods.length)
             log("left the lobby: " + lobbyMods.length + " mods stopped until the next room");
     }
+    // the Disconnect button stops the mods before it drops the room
+    globalThis.__modsLobbyPause = lobbyPause;
     // The room name is the signal the Computer tab already reads. PhotonNetwork
     // InRoom answers false on this build, and gating the mods on it is what left
     // every one of them doing nothing, so the name decides instead.
