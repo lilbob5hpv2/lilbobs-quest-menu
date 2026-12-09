@@ -8516,10 +8516,20 @@ Il2Cpp.perform(() => {
     }
 
     function settings() {
-        if (sliderInt("Menu Size %", setSize, 40, 300))
+        // The size and the width land when the slider is let go. Applying them
+        // while it is being dragged rebuilt the whole menu every frame, which is
+        // what made dragging them jump about, and the windows are placed again
+        // afterwards so they cannot be left half off the screen.
+        if (sliderInt("Menu Size %", setSize, 40, 300) && activeId === "") {
             setMenuScale(UI_SCALE * setSize.v / 100);
-        if (sliderInt("Menu Width", setWidth, 600, 1400))
+            for (const w of wins.values())
+                place(w);
+        }
+        if (sliderInt("Menu Width", setWidth, 600, 1400) && activeId === "") {
             style.width = setWidth.v;
+            for (const w of wins.values())
+                place(w);
+        }
         if (combo("Menu Position", setWrist, ["Wrist (hold X)", "Floating"])) {
             style.wrist = setWrist.v === 0;
             for (const w of wins.values())
@@ -8778,7 +8788,7 @@ Il2Cpp.perform(() => {
         if (hit)
             return { mesh: hit, owned: false };
         const mesh = make();
-        if (meshCache.size < 800) {
+        if (meshCache.size < 400) {
             meshCache.set(key, mesh);
             return { mesh, owned: false };
         }
@@ -9131,10 +9141,13 @@ Il2Cpp.perform(() => {
         let sx = c.w, sy = c.h;
         if (rad >= 1) {
             const corners = c.corners ?? ALL_CORNERS;
-            const mw = Math.max(1, Math.round(c.w)), mh = Math.max(1, Math.round(c.h)), mr = Math.round(rad * 2) / 2;
+            // the mesh is built on a 4 px grid and stretched to the real size,
+            // so dragging the size or the width slider reuses one mesh instead
+            // of building a new one for every single pixel of the drag
+            const mw = Math.max(4, Math.round(c.w / 4) * 4), mh = Math.max(4, Math.round(c.h / 4) * 4), mr = Math.round(rad * 2) / 2;
             if (k.mw !== mw || k.mh !== mh || k.mr !== mr || k.mc !== corners || k.mk === "unit") {
                 try {
-                    const got = roundedMesh(c.w, c.h, rad, corners);
+                    const got = roundedMesh(mw, mh, mr, corners);
                     call(e.cr, "SetMesh", got.mesh);
                     if (e.owned)
                         destroy(e.owned);
@@ -9150,8 +9163,8 @@ Il2Cpp.perform(() => {
                 }
             }
             if (k.mk === "round") {
-                sx = 1;
-                sy = 1;
+                sx = c.w / Math.max(1, k.mw);
+                sy = c.h / Math.max(1, k.mh);
             }
         }
         else if (k.mk !== "unit") {
