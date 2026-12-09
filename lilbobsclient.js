@@ -7479,38 +7479,41 @@ Il2Cpp.perform(() => {
         // rows draw over them, and the count is a setting.
         if (!w.hud && !w.collapsed) {
         const dotT = Date.now() / 1000, dotN = Math.max(0, Math.min(100, setDotCount.v | 0));
-        const dotC = fade(C.Accent, 0.6), linkC = fade(C.Accent, 0.26);
+        const dotC = fade(C.Accent, 0.72), linkC = fade(C.Accent, 0.3);
         const edge = Math.max(4, style.rounding + 2);
         const left = edge, right = Math.max(left + 1, w.W - edge);
         const top = style.titleH + 2, bottom = Math.max(top + 1, w.H - edge);
         // Each dot travels in a straight line and turns round at the panel's own
-        // edges. A triangle wave is that bounce, so a dot reverses at the wall
-        // instead of circling the middle, and nothing has to keep a velocity.
+        // edges, and on top of that every dot weaves at its own pace, so the
+        // web drifts the whole time instead of standing still.
         const spanX = Math.max(1, right - left), spanY = Math.max(1, bottom - top);
         const dots = [];
         for (let i = 0; i < dotN; i++) {
-            const sp = 22 + (i % 5) * 11;
-            const dx = (Math.sin(i * 12.9898) * 0.5 + 0.5) > 0.5 ? 1 : -1;
-            const dy = (Math.sin(i * 78.233) * 0.5 + 0.5) > 0.5 ? 1 : -1;
+            const sp = 30 + (i % 5) * 18;
+            const dx = Math.sin(i * 12.9898) > 0 ? 1 : -1;
+            const dy = Math.sin(i * 78.233) > 0 ? 1 : -1;
+            const wa = 0.4 + (i % 4) * 0.22, wp = i * 2.399;
+            const x = left + patternBounce(i * 41, dotT * sp * dx, spanX) + Math.sin(dotT * wa + wp) * 10;
+            const y = top + patternBounce(i * 67, dotT * sp * 0.7 * dy, spanY) + Math.cos(dotT * wa * 0.9 + wp) * 8;
             dots.push([
-                left + patternBounce(i * 41, dotT * sp * dx, spanX),
-                top + patternBounce(i * 67, dotT * sp * 0.65 * dy, spanY),
-                1.8 + (i % 3) * 0.5,
+                Math.max(left, Math.min(right, x)),
+                Math.max(top, Math.min(bottom, y)),
+                1.8 + (i % 3) * 0.6,
             ]);
         }
-        // The cursor pulls on the dots it comes near, as if they were tied to
-        // the beam: a dot inside the reach leans towards the pointer and is
-        // joined to it, and the closer it is the brighter that line.
+        // The cursor pulls on the dots it comes near, as if the web were tied to
+        // the beam: a dot inside the reach leans towards the pointer, the closer
+        // the further in, so the whole web swings round towards it.
         const cursorOn = mouseWin === w && mouseX >= 0;
         const cx = cursorOn ? Math.max(left + 1, Math.min(right - 1, mouseX)) : 0;
         const cy = cursorOn ? Math.max(top + 1, Math.min(bottom - 1, mouseY)) : 0;
-        const reach = Math.max(60, Math.min(spanX, spanY) * 0.4);
+        const reach = Math.max(90, Math.min(spanX, spanY) * 0.45);
         if (cursorOn)
             for (const d of dots) {
                 const dx = cx - d[0], dy = cy - d[1], dist = Math.hypot(dx, dy);
                 if (dist < 0.01 || dist > reach)
                     continue;
-                const pull = (1 - dist / reach) * 0.4;
+                const pull = (1 - dist / reach) * (1 - dist / reach) * 0.6;
                 d[0] += dx * pull;
                 d[1] += dy * pull;
             }
@@ -7521,7 +7524,20 @@ Il2Cpp.perform(() => {
         for (let i = 0; i < dots.length; i++)
             for (let j = i + 1; j < Math.min(dots.length, i + 4); j++) {
                 const ax = dots[i][0], ay = dots[i][1], bx = dots[j][0], by = dots[j][1];
-                if (Math.hypot(bx - ax, by - ay) <= near)
+                if (Math.hypot(bx - ax, by - ay) > near)
+                    continue;
+                // The strand bends where the beam touches it: its middle is drawn
+                // pulled towards the cursor, so the line reaches out to the
+                // pointer rather than lying still under it.
+                const mx = (ax + bx) / 2, my = (ay + by) / 2;
+                const md = cursorOn ? Math.hypot(cx - mx, cy - my) : 1e9;
+                if (md < reach) {
+                    const k = (1 - md / reach) * (1 - md / reach) * 0.8;
+                    const px = mx + (cx - mx) * k, py = my + (cy - my) * k;
+                    line(ax, ay, px, py, 1, linkC, L_BG);
+                    line(px, py, bx, by, 1, linkC, L_BG);
+                }
+                else
                     line(ax, ay, bx, by, 1, linkC, L_BG);
             }
         // the dots near the cursor hang off the beam: the nearer, the brighter
@@ -7531,13 +7547,14 @@ Il2Cpp.perform(() => {
                 if (dist > reach)
                     continue;
                 const a = 1 - dist / reach;
-                line(d[0], d[1], cx, cy, 1 + a, fade(C.Accent, 0.12 + 0.55 * a), L_BG);
+                line(d[0], d[1], cx, cy, 1 + a * 1.5, fade(C.Accent, 0.1 + 0.6 * a), L_BG);
             }
         for (const [x, y, s] of dots)
             R(x - s / 2, y - s / 2, s, s, dotC, L_BG, 0, s / 2);
-        // a small bright node where the beam meets the panel
+        // a small bright node where the beam meets the panel, so the end of the
+        // cursor line is readable while it is over the web
         if (cursorOn)
-            R(cx - 2, cy - 2, 4, 4, fade(C.Accent, 0.85), L_BG, 0, 2);
+            R(cx - 2.5, cy - 2.5, 5, 5, fade(C.Accent, 0.9), L_BG, 0, 2.5);
         }
         R(0, 0, w.W, w.H, C.Border, L_FILL, 0, wr, ALL_CORNERS, TEX_RING);
         if (!w.collapsed) {
