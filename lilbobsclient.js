@@ -440,11 +440,23 @@ Il2Cpp.perform(() => {
                 return null;
             }
         }
+        // A class this build moved to another image is still found: the whole
+        // domain is searched once, and only when the assembly has no such name.
+        function clsAny(asmOrImage, name) {
+            const k = cls(asmOrImage, name);
+            if (k)
+                return k;
+            const short = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name;
+            const found = findClassAnywhere(name) || findClassAnywhere(short) || null;
+            if (found)
+                console.log("[mods] class found elsewhere: " + name);
+            return found;
+        }
         // GTPlayer has been Player on some builds
-        const GorillaTaggerClass = cls(AssemblyCSharp, "GorillaTagger");
-        const GTPlayerClass = cls(AssemblyCSharp, "GorillaLocomotion.GTPlayer") ?? cls(AssemblyCSharp, "Player");
-        const VRRig = cls(AssemblyCSharp, "VRRig");
-        const MonkeAgent = cls(AssemblyCSharp, "MonkeAgent");
+        const GorillaTaggerClass = clsAny(AssemblyCSharp, "GorillaTagger");
+        const GTPlayerClass = clsAny(AssemblyCSharp, "GorillaLocomotion.GTPlayer") ?? clsAny(AssemblyCSharp, "Player");
+        const VRRig = clsAny(AssemblyCSharp, "VRRig");
+        const MonkeAgent = clsAny(AssemblyCSharp, "MonkeAgent");
         const GorillaParentClass = cls(AssemblyCSharp, "GorillaParent");
         const NetworkSystemClass = cls(AssemblyCSharp, "NetworkSystem");
         const GorillaReportButton = cls(AssemblyCSharp, "GorillaReportButton");
@@ -452,8 +464,8 @@ Il2Cpp.perform(() => {
         const GameMode = cls(AssemblyCSharp, "GorillaGameModes.GameMode");
         const FriendshipGroupDetection = get(() => cls(AssemblyCSharp, "GorillaTagScripts.FriendshipGroupDetection").method("get_Instance").invoke(), "FriendshipGroupDetection");
         const GorillaVelocityTracker = cls(AssemblyCSharp, "GorillaLocomotion.Climbing.GorillaVelocityTracker");
-        const PhotonNetwork = cls(PhotonUnityNetworking, "Photon.Pun.PhotonNetwork");
-        const RpcTarget = cls(PhotonUnityNetworking, "Photon.Pun.RpcTarget");
+        const PhotonNetwork = clsAny(PhotonUnityNetworking, "Photon.Pun.PhotonNetwork");
+        const RpcTarget = clsAny(PhotonUnityNetworking, "Photon.Pun.RpcTarget");
         const ScoreboardCls = (() => {
             for (const n of ["GorillaScoreboard", "GorillaScoreBoard", "GorillaPlayerScoreboardLine", "GorillaScoreboardLine", "GorillaReportButton"]) {
                 const k = cls(AssemblyCSharp, n);
@@ -514,16 +526,16 @@ Il2Cpp.perform(() => {
                 return null;
             }
         })();
-        const Hashtable = Il2Cpp.corlib.class("System.Collections.Hashtable");
-        const GorillaTagger = get(() => GorillaTaggerClass.field("_instance").value, "GorillaTagger");
-        const GorillaParent = get(() => GorillaParentClass.field("instance").value, "GorillaParent");
-        const MonkeAgentInst = get(() => MonkeAgent.field("instance").value, "MonkeAgent");
-        const NetworkSystem = get(() => NetworkSystemClass.field("Instance").value, "NetworkSystem");
-        const rigidbody = get(() => GorillaTagger.field("<rigidbody>k__BackingField").value, "local rigidbody");
-        const LocalRig = get(() => GorillaTagger.field("offlineVRRig").value, "offlineVRRig");
-        const GTPlayer = get(() => GTPlayerClass.field("_instance").value, "GTPlayer");
+        let Hashtable = Il2Cpp.corlib.class("System.Collections.Hashtable");
+        let GorillaTagger = get(() => GorillaTaggerClass.field("_instance").value, "GorillaTagger");
+        let GorillaParent = get(() => GorillaParentClass.field("instance").value, "GorillaParent");
+        let MonkeAgentInst = get(() => MonkeAgent.field("instance").value, "MonkeAgent");
+        let NetworkSystem = get(() => NetworkSystemClass.field("Instance").value, "NetworkSystem");
+        let rigidbody = get(() => GorillaTagger.field("<rigidbody>k__BackingField").value, "local rigidbody");
+        let LocalRig = get(() => GorillaTagger.field("offlineVRRig").value, "offlineVRRig");
+        let GTPlayer = get(() => GTPlayerClass.field("_instance").value, "GTPlayer");
         const GorillaComputerCls = cls(AssemblyCSharp, "GorillaNetworking.GorillaComputer");
-        const GorillaComputer = get(() => GorillaComputerCls.field("instance").value, "GorillaComputer");
+        let GorillaComputer = get(() => GorillaComputerCls.field("instance").value, "GorillaComputer");
         // ---- Computer Interface implementation (dump-verified) ----------------
         // screenText is a GorillaText object (field: currentText : string)
         // JoinQueue(string queue, bool leaveBeforeJoin) - real join method
@@ -646,10 +658,82 @@ Il2Cpp.perform(() => {
         const zeroVector = Vector3.field("zeroVector").value;
         const oneVector = Vector3.field("oneVector").value;
         const identityQuaternion = Quaternion.field("identityQuaternion").value;
-        const leftHandTransform = get(() => GorillaTagger.field("leftHandTransform").value, "leftHandTransform");
-        const rightHandTransform = get(() => GorillaTagger.field("rightHandTransform").value, "rightHandTransform");
-        const headCollider = get(() => GorillaTagger.field("headCollider").value, "headCollider");
-        const bodyCollider = get(() => GorillaTagger.field("bodyCollider").value, "bodyCollider");
+        let leftHandTransform = get(() => GorillaTagger.field("leftHandTransform").value, "leftHandTransform");
+        let rightHandTransform = get(() => GorillaTagger.field("rightHandTransform").value, "rightHandTransform");
+        let headCollider = get(() => GorillaTagger.field("headCollider").value, "headCollider");
+        let bodyCollider = get(() => GorillaTagger.field("bodyCollider").value, "bodyCollider");
+        // ---- late lookups -----------------------------------------------------
+        // Every handle above is resolved once, at load. Load the menu before the
+        // game has built these objects and they all come back null, and then
+        // every mod that moves your rig, your hands or a player does nothing at
+        // all - while the menu itself still opens, because it only needs the
+        // head. So they are looked up again until they are all there, and again
+        // after a lobby change rebuilds them.
+        let globalsReady = false;
+        function globalsFrame() {
+            if (globalsReady)
+                return;
+            const need = (v) => v == null || v.handle.isNull();
+            if (need(GorillaTagger) && GorillaTaggerClass) {
+                try {
+                    GorillaTagger = GorillaTaggerClass.field("_instance").value;
+                }
+                catch (_) { }
+            }
+            if (need(GTPlayer) && GTPlayerClass) {
+                try {
+                    GTPlayer = GTPlayerClass.field("_instance").value;
+                }
+                catch (_) { }
+            }
+            if (!need(GorillaTagger)) {
+                const fromTagger = (field) => {
+                    try {
+                        const v = GorillaTagger.field(field).value;
+                        return v && !v.handle.isNull() ? v : null;
+                    }
+                    catch (_) {
+                        return null;
+                    }
+                };
+                if (need(rigidbody))
+                    rigidbody = fromTagger("<rigidbody>k__BackingField") ?? rigidbody;
+                if (need(LocalRig))
+                    LocalRig = fromTagger("offlineVRRig") ?? LocalRig;
+                if (need(leftHandTransform))
+                    leftHandTransform = fromTagger("leftHandTransform") ?? leftHandTransform;
+                if (need(rightHandTransform))
+                    rightHandTransform = fromTagger("rightHandTransform") ?? rightHandTransform;
+                if (need(headCollider))
+                    headCollider = fromTagger("headCollider") ?? headCollider;
+                if (need(bodyCollider))
+                    bodyCollider = fromTagger("bodyCollider") ?? bodyCollider;
+            }
+            if (need(GorillaComputer) && GorillaComputerCls) {
+                try {
+                    GorillaComputer = GorillaComputerCls.field("instance").value;
+                }
+                catch (_) { }
+            }
+            if (need(GorillaParent) && GorillaParentClass) {
+                try {
+                    GorillaParent = GorillaParentClass.field("instance").value;
+                }
+                catch (_) { }
+            }
+            if (need(NetworkSystem) && NetworkSystemClass) {
+                try {
+                    NetworkSystem = NetworkSystemClass.field("Instance").value;
+                }
+                catch (_) { }
+            }
+            // GTPlayer is allowed to stay missing: some builds name it Player,
+            // and waiting on it would keep these lookups running every frame
+            globalsReady = !need(GorillaTagger) && !need(LocalRig) &&
+                !need(leftHandTransform) && !need(rightHandTransform) && !need(bodyCollider);
+            if (globalsReady)
+                log("game handles ready: rig, player and hands found");
+        }
         const punchLastLeft = [zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector];
         const punchLastRight = [zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector, zeroVector];
         let LPrev = Vector3.field("zeroVector").value;
@@ -5223,7 +5307,10 @@ Il2Cpp.perform(() => {
                     onLeave() {
                     try {
                     const poller = getPoller();
-            if (poller != null) {
+            if (poller != null)
+                // one guarded block: a field this build renamed leaves the
+                // inputs stale instead of ending the frame before the mods run
+                try {
                 leftPrimary = poller.field("leftControllerPrimaryButton").value;
                 leftSecondary = poller.field("leftControllerSecondaryButton").value;
                 rightPrimary = poller.field("rightControllerPrimaryButton").value;
@@ -5232,22 +5319,61 @@ Il2Cpp.perform(() => {
                 rightGrab = poller.field("rightGrab").value;
                 leftTrigger = poller.field("leftControllerIndexFloat").value > 0.5;
                 rightTrigger = poller.field("rightControllerIndexFloat").value > 0.5;
+                }
+                catch (e) {
+                    errOnce("input fields", e);
+                }
+            try {
+                deltaTime = Time.method("get_deltaTime").invoke();
+                time = Time.method("get_time").invoke();
             }
-            deltaTime = Time.method("get_deltaTime").invoke();
-            time = Time.method("get_time").invoke();
+            catch (_) { }
             frameCount++;
-            syncEnabled();
+            // every step below is guarded on its own. A throw in one of them
+            // used to end this frame before the mods ran, which left every mod
+            // doing nothing while the menu itself kept opening.
+            try {
+                syncEnabled();
+            }
+            catch (e) {
+                errOnce("syncEnabled", e);
+            }
             // safety: keep the networked rig out of tag range, and pull yourself
             // back out of the infection list for a moment after enabling it
             if (safetyState.antiTag)
-                safetyHidePosition();
+                try {
+                    safetyHidePosition();
+                }
+                catch (e) {
+                    errOnce("anti tag", e);
+                }
             if (time < safetyState.noTagUntil && frameCount % 5 === 0)
-                safetyUntagSelf();
+                try {
+                    safetyUntagSelf();
+                }
+                catch (e) {
+                    errOnce("untag self", e);
+                }
             // soundboard: the clip request finishes on Unity's side
-            soundboardPoll();
-            micRoutePoll();
+            try {
+                soundboardPoll();
+            }
+            catch (e) {
+                errOnce("soundboard", e);
+            }
+            try {
+                micRoutePoll();
+            }
+            catch (e) {
+                errOnce("mic route", e);
+            }
             // anyone standing on a report board
-            reportWatchTick();
+            try {
+                reportWatchTick();
+            }
+            catch (e) {
+                errOnce("report watch", e);
+            }
             try {
                 if (GunPointer != null) {
                     if (!(GunPointer.method("get_activeSelf").invoke())) {
@@ -8136,6 +8262,9 @@ Il2Cpp.perform(() => {
         rigListAt = 0;
         lockTarget = null;
         gunLocked = false;
+        // the game rebuilds its own objects in the next room: the handles are
+        // looked up again there
+        globalsReady = false;
         lobbyMods = [];
         for (const tab of MOD_TABS)
             for (const m of tab.mods) {
@@ -9297,6 +9426,7 @@ Il2Cpp.perform(() => {
         // tick() on the spot, which also skipped opening, pointing and drawing,
         // so one bad call anywhere meant the menu never opened.
         try {
+            globalsFrame();
             updateRig();
             runMainQueue();
             initResources();
