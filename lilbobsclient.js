@@ -95,8 +95,8 @@ const PAGE_HEIGHT = 470;
 const ALWAYS_ON_TOP = true;
 const STABILIZE = true;
 const SCROLL_SPEED = 900;
-const UI_IDLE_RATE = 4;
-const UI_STILL_RATE = 8;
+const UI_IDLE_RATE = 6;
+const UI_STILL_RATE = 12;
 const SHAPES = "mesh";
 const SPAWN_DISTANCE = 0.45;
 const RAY_PITCH_DEG = 0;
@@ -306,7 +306,11 @@ function drawMenu(ui) {
 }
 function drawHud(hud) {
     hud.line(hud.app);
-    hud.line("FPS: " + hud.col(hud.fps.toFixed(0), hud.fps >= 65 ? hud.GOOD : hud.fps >= 45 ? hud.WARN : hud.BAD));
+    // the script's own cost is shown beside the FPS, so a lag can be read in the
+    // headset without the log file
+    const cost = Number(globalThis.__scriptCostMs);
+    const c = hud.fps >= 65 ? hud.GOOD : hud.fps >= 45 ? hud.WARN : hud.BAD;
+    hud.line("FPS: " + hud.col(hud.fps.toFixed(0), c) + (cost > 0 ? hud.col("  " + cost.toFixed(1) + " ms", cost < 3 ? hud.GOOD : cost < 6 ? hud.WARN : hud.BAD) : ""));
     if (hud.battery >= 0) {
         const pct = Math.round(hud.battery * 100);
         hud.line("BAT: " + hud.col(pct + "%", pct > 40 ? hud.GOOD : pct > 15 ? hud.WARN : hud.BAD));
@@ -9041,7 +9045,7 @@ Il2Cpp.perform(() => {
     const setPatStyle = ref(0), setPatColor = ref(0);
     const setPatR = ref(1), setPatG = ref(1), setPatB = ref(1);
     // how many of the little dots drift on each panel
-    const setDotCount = ref(16);
+    const setDotCount = ref(10);
     // Saved mod toggles are only switched back on while this is on. Every mod
     // that turns on hooks game methods, and doing that before you are in a room
     // is what made the menu crash on a lobby load.
@@ -10918,6 +10922,8 @@ Il2Cpp.perform(() => {
             perfStats.acc = perfStats.lateAcc = 0;
             perfStats.n = 0;
             perfStats.at = now;
+            // what the script costs, for the HUD and for the log
+            globalThis.__scriptCostMs = perfStats.tickMs + perfStats.lateMs;
         }
         // One line every five seconds, so a lag report names the slow half
         // instead of "it lags": script cost, how much of it is the menu drawing,
