@@ -5605,6 +5605,7 @@ Il2Cpp.perform(() => {
     // opening, with nothing said about it. Now the error is named on a line.
     try {
     const log = (m) => console.log("[imgui] " + m);
+    log("setup: start");
     const _errs = new Set();
     function errOnce(tag, e) {
         const k = tag + ": " + e;
@@ -9911,6 +9912,7 @@ Il2Cpp.perform(() => {
         };
         return true;
     }
+    log("setup: ui built, installing the frame hook");
     const canvasHooked = false;
     // Interceptor.attach, not method.implementation: the old replacement called
     // the method it had just replaced to run the original, which went through
@@ -10000,5 +10002,9 @@ Il2Cpp.perform(() => {
     }
     catch (e) {
         console.log("[imgui] INIT FAILED: " + e);
+        try {
+            console.log("[imgui] INIT FAILED at " + (e && e.stack));
+        }
+        catch (_) { }
     }
 });
