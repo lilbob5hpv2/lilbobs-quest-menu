@@ -7208,6 +7208,10 @@ Il2Cpp.perform(() => {
         // the bar itself goes down first, so the buttons that sit on it draw over it
         const focused = mouseWin === w || dragWin === w;
         RR(0, 0, w.W, th, focused ? C.TitleBgActive : C.TitleBg, L_FRAME, 2, w.collapsed ? ALL_CORNERS : TOP_CORNERS);
+        // a thin line under the bar, the way the edge under the title reads in
+        // the picture
+        if (!w.collapsed)
+            line(0, th, w.W, th, 1, C.Separator, L_FRAME);
         // Disconnect sits right after the title, so it stays on screen even when
         // the window is wider than the view. The X stays at the right edge, for a
         // window opened with a close ref.
@@ -7321,17 +7325,20 @@ Il2Cpp.perform(() => {
         const cols = Math.max(1, Math.round(Math.sqrt(Math.max(1, dotN) * (right - left) / Math.max(1, bottom - top))));
         const rows = Math.max(1, Math.ceil(dotN / cols));
         const cw = (right - left) / cols, chh = (bottom - top) / rows;
+        // the whole web turns slowly and every dot sways on its own, so the
+        // field is visibly moving instead of just hovering in place
+        const cx0 = (left + right) / 2, cy0 = (top + bottom) / 2;
+        const ca = Math.cos(dotT * 0.12), sa = Math.sin(dotT * 0.12);
         const dots = [];
         for (let i = 0; i < dotN; i++) {
             const c = i % cols, r = Math.floor(i / cols);
-            // a jittered grid: spread like the picture, not a straight net, and
-            // each dot sways so the whole field drifts
+            // a jittered grid: spread like the picture, not a straight net
             const jx = (Math.sin(i * 12.9898) * 0.5 + 0.5), jy = (Math.sin(i * 78.233) * 0.5 + 0.5);
-            const x = left + (c + 0.15 + jx * 0.7) * cw + Math.sin(dotT * 0.6 + i) * 3;
-            const y = bottom - (r + 0.15 + jy * 0.7) * chh + Math.sin(dotT * 0.45 + i * 2.1) * 3;
+            let x = left + (c + 0.15 + jx * 0.7) * cw - cx0 + Math.sin(dotT * 0.9 + i) * 8;
+            let y = bottom - (r + 0.15 + jy * 0.7) * chh - cy0 + Math.cos(dotT * 0.7 + i * 2.3) * 8;
             dots.push([
-                Math.max(left + 1, Math.min(right - 1, x)),
-                Math.max(top + 1, Math.min(bottom - 1, y)),
+                Math.max(left + 1, Math.min(right - 1, cx0 + x * ca - y * sa)),
+                Math.max(top + 1, Math.min(bottom - 1, cy0 + x * sa + y * ca)),
                 1.6 + (i % 3) * 0.5,
             ]);
         }
@@ -7491,7 +7498,10 @@ Il2Cpp.perform(() => {
         const f = clamp01((r.v - min) / (max - min || 1));
         RR(fx, fy, fw, fh, b.held ? C.FrameBgActive : b.hov ? C.FrameBgHovered : C.FrameBg, L_FRAME);
         RR(fx, fy, fw * f, fh, b.held ? C.SliderFillActive : C.SliderFill, L_FILL);
-        T(fx, fy, fw, fh, fmt(r.v) + (style.rows ? " / " + fmt(max) : ""), C.Text, ALIGN_CENTER, L_FRAME);
+        // the value sits in the middle of the bar, and a small grab shows where
+        // it is, the way the bar reads in the picture
+        T(fx, fy, fw, fh, fmt(r.v), C.Text, ALIGN_CENTER, L_FRAME);
+        RR(fx + Math.max(0, fw * f - 2), fy, 4, fh, b.held ? C.SliderGrabActive : C.SliderGrab, L_FILL, 0.6);
         return changed;
     }
     const sliderFloat = (label, r, min, max, decimals = 2) => slider(label, r, min, max, false, decimals);
