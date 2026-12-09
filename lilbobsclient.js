@@ -5653,7 +5653,9 @@ Il2Cpp.perform(() => {
     function initResources() {
         if (resReady)
             return;
-        resReady = true;
+        // resReady is only set once everything below has run: a failure now
+        // retries on the next frame instead of leaving the menu fontless for
+        // the rest of the session.
         for (const sn of ["GUI/Text Shader", "UI/Default", "Hidden/Internal-Colored", "Unlit/Color"]) {
             try {
                 const s = Shader.method("Find").invoke(Il2Cpp.string(sn));
@@ -5668,9 +5670,15 @@ Il2Cpp.perform(() => {
         if (!menuShader)
             log("no unlit shader found - panels may render pink");
         try {
-            const all = Il2Cpp.gc.choose(Font);
-            for (const f of all) {
+            // Object.FindObjectsOfType, not Il2Cpp.gc.choose: choose stops the
+            // world and runs a full liveness pass over every managed object
+            // (livenessCalculationBegin / gcStopWorld). On a Quest that freezes
+            // the XR threads long enough to take the headset down, and this ran
+            // exactly here - as the menu's text resources were loading.
+            const all = UEObject.method("FindObjectsOfType").inflate(Font).invoke();
+            for (let i = 0; i < all.length; i++) {
                 try {
+                    const f = all.get(i);
                     const n = String(f.method("get_name").invoke().content);
                     if (!loadedFonts.some(x => x.name === n))
                         loadedFonts.push({ name: n, font: keep(f) });
@@ -5706,8 +5714,23 @@ Il2Cpp.perform(() => {
             log("font: " + loadedFonts[0].name);
         }
         if (!font)
+            // Android always carries system fonts, so a dynamic font keeps the
+            // text readable on a build whose builtin font resource is stripped.
+            for (const n of ["sans-serif", "Roboto"]) {
+                try {
+                    const f = Font.method("CreateDynamicFontFromOSFont", 2).invoke(Il2Cpp.string(n), 16);
+                    if (f && !f.isNull()) {
+                        font = keep(f);
+                        log("font: os " + n);
+                        break;
+                    }
+                }
+                catch { }
+            }
+        if (!font)
             log("no font found - text won't render");
         fontVer++;
+        resReady = true;
         try {
             appId = String(need(asmCore, "UnityEngine.Application").method("get_identifier").invoke().content);
         }
