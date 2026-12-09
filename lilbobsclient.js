@@ -334,6 +334,8 @@ Il2Cpp.perform(() => {
         let leftTrigger = false;
         let rightTrigger = false;
         let deltaTime = 0.0;
+        // how fast the left stick carries you, in metres per second at full tilt
+        const JOYSTICK_FLY_SPEED = 14.0;
         let time = 0.0;
         let frameCount = 0;
         let buttonSound = 8;
@@ -2203,6 +2205,47 @@ Il2Cpp.perform(() => {
                     }
                 },
                 toolTip: "Lets you fly around while holding trigger."
+            }),
+            new ButtonInfo({
+                buttonText: "Joystick Fly",
+                isTogglable: true,
+                method: () => {
+                    const read = globalThis.__uiLeftStick;
+                    const ax = read ? read() : null;
+                    if (!ax)
+                        return;
+                    // a dead zone, so a resting stick does not drift you about
+                    const y = Math.abs(ax.y) > 0.15 ? ax.y : 0;
+                    const x = Math.abs(ax.x) > 0.15 ? ax.x : 0;
+                    if (x === 0 && y === 0)
+                        return;
+                    try {
+                        const tr = getTransform(GorillaTagger);
+                        const hf = getTransform(headCollider).method("get_forward").invoke();
+                        // the flat way you are looking, so pushing forward moves
+                        // you forward along the ground and back moves you back
+                        let fx = hf.field("x").value, fz = hf.field("z").value;
+                        let fl = Math.hypot(fx, fz);
+                        if (fl < 0.2) {
+                            const rf = tr.method("get_forward").invoke();
+                            fx = rf.field("x").value;
+                            fz = rf.field("z").value;
+                            fl = Math.hypot(fx, fz) || 1;
+                        }
+                        fx /= fl;
+                        fz /= fl;
+                        const step = JOYSTICK_FLY_SPEED * Math.max(0.001, deltaTime);
+                        rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
+                        const p = tr.method("get_position").invoke();
+                        tr.method("set_position").invoke(Vector3.method("op_Addition", 2).invoke(p, [
+                            (fx * y - fz * x) * step, 0, (fz * y + fx * x) * step,
+                        ]));
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs] Joystick Fly: " + e);
+                    }
+                },
+                toolTip: "Left stick: forward flies forward, back flies back, sideways strafes, in the direction you look.",
             }),
             new ButtonInfo({
                 buttonText: "Slow Time",
@@ -6295,6 +6338,34 @@ Il2Cpp.perform(() => {
             return 0;
         }
     }
+    // The left stick, x sideways and y forward: OVRInput first, then the
+    // HurricaneVR axes, wrapped so the mods can read it. It is handed over on
+    // globalThis because the mods run in their own block.
+    function ovrLeftStickAxes() {
+        if (!ovr.stick)
+            return null;
+        try {
+            const v = ovr.stick.invoke(ovr.thumb, ovr.L);
+            ovrFails.stick = 0;
+            return { x: v.handle.add(0).readFloat(), y: v.handle.add(4).readFloat() };
+        }
+        catch (e) {
+            ovrFailed("stick", e);
+            return null;
+        }
+    }
+    function leftStickAxes() {
+        const a = ovrLeftStickAxes();
+        if (a)
+            return a;
+        if (hvrReady()) {
+            const x = hvrRead(hvr.left, "JoystickAxis", "x"), y = hvrRead(hvr.left, "JoystickAxis", "y");
+            if (x !== null || y !== null)
+                return { x: x ?? 0, y: y ?? 0 };
+        }
+        return null;
+    }
+    globalThis.__uiLeftStick = leftStickAxes;
     function ovrRightTrigger() {
         if (!ovr.axis)
             return 0;
