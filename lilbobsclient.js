@@ -4397,7 +4397,7 @@ Il2Cpp.perform(() => {
         let espFrameCount = 0;
         let espRigCache = [];
         let chamsFrameCount = 0;
-        let nameTagFrameCount = 0;
+        let nameTagFrameCount = 0, nameTagCount = -1;
         let chamsRigs = [];
         // Apply the through-wall shader to every remote rig and remember who was
         // touched, so the disable path can put the normal shader back.
@@ -4453,6 +4453,7 @@ Il2Cpp.perform(() => {
                 }
                 nameTagObjects.push({ host, rig });
             }
+            nameTagCount = nameTagObjects.length;
         }
         const ESP = [
             new ButtonInfo({
@@ -4780,13 +4781,23 @@ Il2Cpp.perform(() => {
                     }
                 },
                 method: () => {
-                    // rebuild now and then, so a player who joins still gets a tag
-                    if (nameTagFrameCount++ % 90 === 0)
+                    // rebuilt only when the players change: tearing down and
+                    // remaking twenty labels and their objects every ninety
+                    // frames was a hitch every second and a half
+                    if (nameTagFrameCount++ % 30 === 0) {
+                        let count = -1;
                         try {
-                            refreshNameTags();
+                            count = allRigList().length;
                         }
                         catch (_) { }
-                    // A player leaving destroys their rig, and the list is only
+                        if (count !== nameTagCount) {
+                            nameTagCount = count;
+                            try {
+                                refreshNameTags();
+                            }
+                            catch (_) { }
+                        }
+                    }                    // A player leaving destroys their rig, and the list is only
                     // rebuilt every 90 frames: drop tags whose rig is gone first,
                     // so no frame reads a freed transform.
                     nameTagObjects = nameTagObjects.filter((entry) => {
@@ -10719,8 +10730,9 @@ Il2Cpp.perform(() => {
             notify(MENU_TITLE + " loaded - press X on your left controller, or push the left stick in, to open");
         }
         // the config follows whoever is playing: loaded once the name is known,
-        // and saved every two seconds whenever anything in it changed
-        if (configTick++ % 120 === 0) {
+        // and saved every ten seconds whenever anything in it changed (a write
+        // every two seconds was a hitch of its own)
+        if (configTick++ % 600 === 0) {
             try {
                 const PhotonNet = findClassAnywhere("Photon.Pun.PhotonNetwork");
                 const np = PhotonNet ? PhotonNet.method("get_LocalPlayer").invoke() : null;
