@@ -80,7 +80,7 @@ const SHOW_LASER = true;
 const THEME = "Mono";
 const ROW_LAYOUT = true; // rows only (Compact removed)
 const WINDOW_WIDTH = 960;
-const WINDOW_PATTERN = true;
+const WINDOW_PATTERN = false;
 const SPIRAL_SPIN = 30;
 const SPIRAL_CENTER = 0.12;
 const HUD_ENABLED = true;
@@ -5601,6 +5601,9 @@ Il2Cpp.perform(() => {
 });
 
 Il2Cpp.perform(() => {
+    // A throw while this block sets itself up used to leave the menu simply not
+    // opening, with nothing said about it. Now the error is named on a line.
+    try {
     const log = (m) => console.log("[imgui] " + m);
     const _errs = new Set();
     function errOnce(tag, e) {
@@ -6047,12 +6050,18 @@ Il2Cpp.perform(() => {
             }
         if (!font)
             log("no font found - text won't render");
-        // the background is built here, once, instead of in the middle of the
-        // first draw: the build writes 147k pixels
-        if (WINDOW_PATTERN)
-            patternUpdate(true);
         fontVer++;
         resReady = true;
+        // the background is built after the menu is usable, and on its own: it
+        // used to run before resReady, so a throw there left the menu without
+        // its fonts and the window never appeared at all
+        try {
+            if (WINDOW_PATTERN)
+                patternUpdate(true);
+        }
+        catch (e) {
+            log("background build failed: " + e);
+        }
         try {
             appId = String(need(asmCore, "UnityEngine.Application").method("get_identifier").invoke().content);
         }
@@ -9961,4 +9970,8 @@ Il2Cpp.perform(() => {
     log("input: " + (ovr.btn ? "OVRInput X" : legacyGetKey ? "Unity input (X = joystick button 2) / wrist gesture" : "wrist gesture / menu()") +
         (ovr.axis ? " + trigger" : "") + (ovr.stick ? " + stick scroll" : "") + " | pointer: " + POINTER_MODE + " (auto picks ray / poke / gaze)");
     log("ready - rig is detected on the first frames; hold X (or look at your left wrist) to open");
+    }
+    catch (e) {
+        console.log("[imgui] INIT FAILED: " + e);
+    }
 });
