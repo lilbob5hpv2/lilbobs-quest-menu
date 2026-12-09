@@ -7343,6 +7343,22 @@ Il2Cpp.perform(() => {
                 1.8 + (i % 3) * 0.5,
             ]);
         }
+        // The cursor pulls on the dots it comes near, as if they were tied to
+        // the beam: a dot inside the reach leans towards the pointer and is
+        // joined to it, and the closer it is the brighter that line.
+        const cursorOn = mouseWin === w && mouseX >= 0;
+        const cx = cursorOn ? Math.max(left + 1, Math.min(right - 1, mouseX)) : 0;
+        const cy = cursorOn ? Math.max(top + 1, Math.min(bottom - 1, mouseY)) : 0;
+        const reach = Math.max(60, Math.min(spanX, spanY) * 0.4);
+        if (cursorOn)
+            for (const d of dots) {
+                const dx = cx - d[0], dy = cy - d[1], dist = Math.hypot(dx, dy);
+                if (dist < 0.01 || dist > reach)
+                    continue;
+                const pull = (1 - dist / reach) * 0.4;
+                d[0] += dx * pull;
+                d[1] += dy * pull;
+            }
         // each dot is joined to a couple of neighbours, but only while they are
         // near each other, so the lines follow the dots instead of crossing the
         // whole panel
@@ -7353,16 +7369,20 @@ Il2Cpp.perform(() => {
                 if (Math.hypot(bx - ax, by - ay) <= near)
                     line(ax, ay, bx, by, 1, linkC, L_BG);
             }
-        // the cursor is joined to a few of the dots, and that line stops at the
-        // panel edge too
-        if (mouseWin === w && mouseX >= 0) {
-            const cx = Math.max(left + 1, Math.min(right - 1, mouseX));
-            const cy = Math.max(top + 1, Math.min(bottom - 1, mouseY));
-            for (let i = 0; i < dots.length; i += 4)
-                line(dots[i][0], dots[i][1], cx, cy, 1, linkC, L_BG);
-        }
+        // the dots near the cursor hang off the beam: the nearer, the brighter
+        if (cursorOn)
+            for (const d of dots) {
+                const dist = Math.hypot(cx - d[0], cy - d[1]);
+                if (dist > reach)
+                    continue;
+                const a = 1 - dist / reach;
+                line(d[0], d[1], cx, cy, 1 + a, fade(C.Accent, 0.12 + 0.55 * a), L_BG);
+            }
         for (const [x, y, s] of dots)
             R(x - s / 2, y - s / 2, s, s, dotC, L_BG, 0, s / 2);
+        // a small bright node where the beam meets the panel
+        if (cursorOn)
+            R(cx - 2, cy - 2, 4, 4, fade(C.Accent, 0.85), L_BG, 0, 2);
         }
         R(0, 0, w.W, w.H, C.Border, L_FILL, 0, wr, ALL_CORNERS, TEX_RING);
         if (!w.collapsed) {
