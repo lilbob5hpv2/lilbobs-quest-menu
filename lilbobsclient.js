@@ -8487,7 +8487,7 @@ Il2Cpp.perform(() => {
         checkbox("HUD", setHud, "app, FPS, battery, timer");
         checkbox("Laser", setLaser, "pointer beam from your right hand");
         checkbox("Restore Mods", setRestoreMods, "switches saved mods back on at load, one per frame");
-        combo("Open With", setHold, ["Hold X", "Toggle X"]);
+        combo("Open With", setHold, ["Hold left X", "Toggle left X"]);
         const names = loadedFonts.map(f => f.name);
         if (names.length && combo("Font", setFont, names)) {
             font = loadedFonts[setFont.v].font;
@@ -9527,23 +9527,26 @@ Il2Cpp.perform(() => {
         }
         return gestureOn;
     }
-    function readOpen(dt) {
-        if (ovr.btn || hvrReady()) {
-            openSrc = "X or left stick press (" + [ovr.btn ? "OVRInput" : "", hvr.inputs ? "HurricaneVR" : ""].filter(s => s).join(" + ") + ")";
-            return ovrX() || ovrLeftStick() || hvrX();
-        }
-        if (legacyOK !== false && legacyGetKey) {
-            const x = legacyKey(KEY_X);
-            if (legacyOK) {
-                openSrc = "X (Unity input)" + (OPEN_GESTURE ? " or wrist gesture" : "");
-                return x || (OPEN_GESTURE && wristGesture(dt));
+    // X on the left controller, read from the game's own poller first and from
+    // OVRInput after it: the poller is what the game itself reads, so the button
+    // is the same one that opens the computer
+    function leftX() {
+        const p = getPoller();
+        if (p != null)
+            try {
+                return !!p.field("leftControllerPrimaryButton").value;
             }
-        }
+            catch (_) { }
+        return ovrX();
+    }
+    function readOpen(dt) {
+        // the left X press is handled in the frame loop as a toggle; this is the
+        // look-at-your-wrist gesture, which opens the menu and leaves it open
         if (OPEN_GESTURE && leftT) {
             openSrc = "look at your left wrist";
             return wristGesture(dt);
         }
-        openSrc = "menu() in the REPL";
+        openSrc = "left X or menu() in the REPL";
         return null;
     }
     function choosePointer() {
@@ -9600,7 +9603,7 @@ Il2Cpp.perform(() => {
         }
     }
 
-    let openDiagAt = 0, l3Prev = false;
+    let openDiagAt = 0;
     function tick() {
         // Each step is guarded on its own. A throw in any of them used to leave
         // tick() on the spot, which also skipped opening, pointing and drawing,
@@ -9662,32 +9665,29 @@ Il2Cpp.perform(() => {
         try {
         const now = Date.now(), dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
         lastTickMs = now;
-        const x = readOpen(dt);
-        if (x !== null) {
-            if (setHold.v === 0 || openSrc.startsWith("look"))
-                menuOpen = x || menuForced;
-            else if (x && !xPrev) {
-                menuOpen = !menuOpen;
-                menuForced = menuOpen;
-            }
-            xPrev = x;
-        }
-        // the left stick press opens and closes the menu on its own, whatever
-        // the open-with setting says: it is the button that was asked for, and
-        // it works even when X is not what this build reads
-        const l3 = ovrLeftStick();
-        if (l3 && !l3Prev) {
+        // X on the left controller toggles the menu open and shut - that is the
+        // button this menu opens with. The wrist look still opens it, and the
+        // Open With setting turns the X into hold-to-show if that is wanted.
+        const lx = leftX();
+        if (setHold.v === 0)
+            menuOpen = lx || menuForced;
+        else if (lx && !xPrev) {
             menuOpen = !menuOpen;
             menuForced = menuOpen;
-            openSrc = "left stick press";
+            openSrc = "left X";
         }
-        l3Prev = l3;
+        xPrev = lx;
+        const g = readOpen(dt);
+        if (g) {
+            menuOpen = true;
+            menuForced = true;
+        }
         // while the menu stays shut, one line every ten seconds says why: which
         // open path this build found, and whether the rig and hands it needs are
         // in place
         if (!menuOpen && Date.now() - openDiagAt > 10000) {
             openDiagAt = Date.now();
-            log("menu shut: " + openSrc + " | open with " + (setHold.v === 0 ? "hold X" : "toggle X") +
+            log("menu shut: " + openSrc + " | open with " + (setHold.v === 0 ? "hold left X" : "toggle left X") +
                 " | head " + (rig.head ? "ok" : "none") + " | hands " + (rig.left ? "ok" : "none") +
                 " | wrist " + (style.wrist ? "on" : "off") + " | windows " + wins.size);
         }
@@ -9998,7 +9998,7 @@ Il2Cpp.perform(() => {
     log("frame hooks: " + [ovrUpdate ? "OVRCameraRig." + ovrUpdate.name : "", backupSrc ? backupSrc + " (backup)" : ""].filter(s => s).join(" + ") + " | late anchoring: " + lateSrc);
     log("input: " + (ovr.btn ? "OVRInput X" : legacyGetKey ? "Unity input (X = joystick button 2) / wrist gesture" : "wrist gesture / menu()") +
         (ovr.axis ? " + trigger" : "") + (ovr.stick ? " + stick scroll" : "") + " | pointer: " + POINTER_MODE + " (auto picks ray / poke / gaze)");
-    log("ready - rig is detected on the first frames; push the left stick down (or hold X, or look at your left wrist) to open");
+    log("ready - rig is detected on the first frames; press X on your left controller to open and close");
     }
     catch (e) {
         console.log("[imgui] INIT FAILED: " + e);
