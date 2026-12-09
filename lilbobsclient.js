@@ -828,7 +828,7 @@ Il2Cpp.perform(() => {
         let rigListCache = null, rigListAt = 0;
         function allRigList() {
             const now = Date.now();
-            if (rigListCache && now - rigListAt < 100)
+            if (rigListCache && now - rigListAt < 200)
                 return rigListCache;
             rigListAt = now;
             try {
@@ -1369,13 +1369,18 @@ Il2Cpp.perform(() => {
         // borrowed from an infected player's rig and kept on your own rig for a
         // few seconds: nothing is sent, it is only what you see.
         const TAG_LOOK_SECS = 8.0;
-        let tagLookUntil = 0.0, tagLookMat = null, tagLookAt = 0.0;
+        let tagLookUntil = 0.0, tagLookMat = null, tagLookAt = 0.0, tagLookRig = null;
         function taggedMaterial() {
             const now = Date.now();
-            if (tagLookMat && now - tagLookAt < 500)
+            // the material belongs to another player's rig, so it is only used
+            // while that rig is still there: a material from a rig that left is
+            // freed memory, and putting it on your own rig killed the app
+            // between lobbies
+            if (tagLookMat && tagLookRig && alive(tagLookRig) && now - tagLookAt < 250)
                 return tagLookMat;
             tagLookAt = now;
             tagLookMat = null;
+            tagLookRig = null;
             try {
                 const gm = GameMode ? GameMode.method("get_Instance").invoke() : null;
                 if (!gm || gm.isNull())
@@ -1399,6 +1404,7 @@ Il2Cpp.perform(() => {
                     const r = rig.method("GetComponentInChildren", 1).inflate(Renderer).invoke();
                     if (r && !r.isNull()) {
                         tagLookMat = keep(r.method("get_material").invoke());
+                        tagLookRig = rig;
                         if (tagLookMat)
                             return tagLookMat;
                     }
@@ -1409,6 +1415,9 @@ Il2Cpp.perform(() => {
         }
         function tagLookTick() {
             if (time > tagLookUntil)
+                return;
+            // only while the rig this look was borrowed from is still here
+            if (!tagLookRig || !alive(tagLookRig))
                 return;
             const mat = taggedMaterial();
             if (!mat)
@@ -5798,6 +5807,12 @@ Il2Cpp.perform(() => {
             lockTarget = null;
             gunLocked = false;
             globalsReady = false;
+            // anything borrowed from the room that was just left goes with it,
+            // so nothing from it is used in the next one
+            tagLookUntil = 0;
+            tagLookMat = null;
+            tagLookRig = null;
+            flyVel[0] = flyVel[1] = flyVel[2] = 0;
         };
     }
     catch (e) {
