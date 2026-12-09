@@ -338,6 +338,9 @@ Il2Cpp.perform(() => {
         const JOYSTICK_FLY_SPEED = 14.0;
         // the speed Joystick Fly is easing towards, in each direction
         let flyVel = [0, 0, 0];
+        // flying still sinks slowly, so it feels like flying instead of hanging
+        // in the air: about a metre a second, which the up stick overcomes
+        const FLY_FALL_SPEED = 1.2;
         let time = 0.0;
         let frameCount = 0;
         let buttonSound = 8;
@@ -2188,10 +2191,12 @@ Il2Cpp.perform(() => {
                         let position = transform.method("get_position").invoke();
                         forward = Vector3.method("op_Multiply", 2).invoke(forward, 25.0 * deltaTime);
                         position = Vector3.method("op_Addition", 2).invoke(position, forward);
+                        // a slow sink, so flying does not hang in the air
+                        position = Vector3.method("op_Addition", 2).invoke(position, [0, -FLY_FALL_SPEED * deltaTime, 0]);
                         transform.method("set_position").invoke(position);
                     }
                 },
-                toolTip: "Lets you fly around while holding A."
+                toolTip: "Lets you fly around while holding A, sinking slowly."
             }),
             new ButtonInfo({
                 buttonText: "Trigger Fly",
@@ -2203,10 +2208,12 @@ Il2Cpp.perform(() => {
                         let position = transform.method("get_position").invoke();
                         forward = Vector3.method("op_Multiply", 2).invoke(forward, 25.0 * deltaTime);
                         position = Vector3.method("op_Addition", 2).invoke(position, forward);
+                        // a slow sink, so flying does not hang in the air
+                        position = Vector3.method("op_Addition", 2).invoke(position, [0, -FLY_FALL_SPEED * deltaTime, 0]);
                         transform.method("set_position").invoke(position);
                     }
                 },
-                toolTip: "Lets you fly around while holding trigger."
+                toolTip: "Lets you fly around while holding trigger, sinking slowly."
             }),
             new ButtonInfo({
                 buttonText: "Joystick Fly",
@@ -2240,7 +2247,8 @@ Il2Cpp.perform(() => {
                         const speed = Math.max(2, globalThis.__uiFlySpeed ? globalThis.__uiFlySpeed() : 14);
                         const want = [
                             (fx * y + fz * side) * speed,
-                            up * speed * 0.8,
+                            // a slow sink, which the up stick overcomes
+                            up * speed * 0.8 - FLY_FALL_SPEED,
                             (fz * y - fx * side) * speed,
                         ];
                         // eased into, so the sticks feel smooth instead of
