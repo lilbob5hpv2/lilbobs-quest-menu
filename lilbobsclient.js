@@ -7449,6 +7449,31 @@ Il2Cpp.perform(() => {
         }
         return out.sort();
     }
+    // File access through corlib: nothing in this script reached the disk
+    // directly before, so the plugin loader called a File that was never defined
+    // and every plugin failed with "can't read". These two calls cover it.
+    const File = (() => {
+        const io = () => Il2Cpp.corlib.class("System.IO.File");
+        return {
+            readAllText: (path) => String(io().method("ReadAllText", 1).invoke(Il2Cpp.string(path))),
+            writeAllText: (path, text) => io().method("WriteAllText", 2).invoke(Il2Cpp.string(path), Il2Cpp.string(text)),
+        };
+    })();
+    // The game's own files folder - the one the soundboard and the plugins use.
+    let filesDirCache = "";
+    function filesDir() {
+        if (filesDirCache)
+            return filesDirCache;
+        let base = "";
+        try {
+            base = String(need(asmCore, "UnityEngine.Application").method("get_persistentDataPath", 0).invoke().content);
+        }
+        catch { }
+        if (!base && appId)
+            base = "/sdcard/Android/data/" + appId + "/files";
+        filesDirCache = base;
+        return base;
+    }
     const EXAMPLE_PLUGIN = [
         "// example_plugin.js - every .js file in this folder becomes a plugin in the Plugins tab.",
         "//",
@@ -7659,13 +7684,7 @@ Il2Cpp.perform(() => {
     }
     function pluginsFrame() {
         if (!pluginDir) {
-            let base = "";
-            try {
-                base = String(need(asmCore, "UnityEngine.Application").method("get_persistentDataPath", 0).invoke().content);
-            }
-            catch { }
-            if (!base && appId)
-                base = "/sdcard/Android/data/" + appId + "/files";
+            const base = filesDir();
             if (base) {
                 pluginDir = base + "/imgui_plugins";
                 requestScan();
@@ -7897,6 +7916,153 @@ Il2Cpp.perform(() => {
     const setPageH = ref(style.pageH), setOnTop = ref(ALWAYS_ON_TOP), setStab = ref(STABILIZE), setSpin = ref(SPIRAL_SPIN);
     const setFont = ref(0), setOpacity = ref(1), setTheme = ref(Math.max(0, THEME_NAMES.indexOf(THEME)));
     const setLayout = ref(0), setPattern = ref(WINDOW_PATTERN), setHud = ref(HUD_ENABLED);
+    // Saved mod toggles are only switched back on while this is on. Every mod
+    // that turns on hooks game methods, and doing that before you are in a room
+    // is what made the menu crash on a lobby load.
+    const setRestoreMods = ref(false);
+    // ---- per-user config ------------------------------------------------------
+    // One JSON file per player, in <files>/lilbobs-config/. The file is named
+    // after the local player's name so two people on one headset keep separate
+    // settings; "default" is used until the name is known. Loaded once when the
+    // menu starts, saved whenever anything in it changes.
+    const CONFIG_DIR_NAME = "lilbobs-config";
+    const configRefs = {
+        menuSize: setSize, menuWidth: setWidth, menuWrist: setWrist, tabHeight: setTabH, pageHeight: setPageH,
+        onTop: setOnTop, stabilize: setStab, opacity: setOpacity, rounding: setRounding, theme: setTheme,
+        spin: setSpin, pattern: setPattern, hud: setHud, laser: setLaser, openWith: setHold,
+        restoreMods: setRestoreMods,
+    };
+    let configUser = "default";
+    let configLast = "";
+    let configTick = 0;
+    function configDir() {
+        const base = filesDir();
+        return base ? base + "/" + CONFIG_DIR_NAME : "";
+    }
+    function configPath() {
+        const dir = configDir();
+        return dir ? dir + "/" + configUser + ".json" : "";
+    }
+
+    function configSnapshot() {
+        const out = {};
+        for (const k in configRefs)
+            out[k] = configRefs[k].v;
+        // the mods that are switched on, so they can come back next launch
+        const mods = {};
+        for (const tab of MOD_TABS)
+            for (const m of tab.mods)
+                if (m.togglable && m.enabled)
+                    mods[m.name] = 1;
+        out.mods = mods;
+        return out;
+    }
+    function configLoad() {
+        const path = configPath();
+        if (!path)
+            return false;
+        let data = null;
+        try {
+            data = JSON.parse(File.readAllText(path));
+        }
+        catch (_) { }
+        if (!data)
+            return false;
+        for (const k in configRefs)
+            if (data[k] !== undefined)
+                configRefs[k].v = data[k];
+        setMenuScale(UI_SCALE * setSize.v / 100);
+        style.width = setWidth.v;
+        style.wrist = setWrist.v === 0;
+        style.pageMode = setTabH.v;
+        style.pageH = setPageH.v;
+        style.onTop = setOnTop.v;
+        style.stabilize = setStab.v;
+        style.opacity = setOpacity.v;
+        style.rounding = setRounding.v;
+        style.spin = setSpin.v;
+        applyTheme(THEME_NAMES[setTheme.v] ?? THEME);
+        // the windows sit on the wrist or in front of you, so the saved size and
+        // position take effect without reopening the menu
+        try {
+            for (const w of wins.values())
+                place(w);
+        }
+        catch (_) { }
+        configQueueMods(data.mods);
+        return true;
+    }
+    let configDirMade = false;
+    function configSave() {
+        const path = configPath();
+        if (!path)
+            return;
+        const json = JSON.stringify(configSnapshot(), null, 2);
+        if (json === configLast)
+            return;
+        try {
+            if (!configDirMade && c_mkdir) {
+                c_mkdir(Memory.allocUtf8String(configDir()), 0o771);
+                configDirMade = true;
+            }
+            const first = !configLast;
+            File.writeAllText(path, json);
+            configLast = json;
+            if (first)
+                log("config saved: " + path);
+        }
+        catch (e) {
+            errOnce("config save", e);
+        }
+    }
+    // ---- saved mod toggles ----------------------------------------------------
+    // Applied one per frame, only while Restore Mods is on, so one bad mod shows
+    // up as one line in the log instead of taking the menu down with it.
+    let configModQueue = null;
+    function configQueueMods(saved) {
+        configModQueue = [];
+        for (const tab of MOD_TABS)
+            for (const m of tab.mods)
+                if (m.togglable && !!saved?.[m.name] !== !!m.enabled)
+                    configModQueue.push(m);
+        if (configModQueue.length)
+            log("config: " + configModQueue.length + " mod" + (configModQueue.length === 1 ? "" : "s") +
+                (setRestoreMods.v ? " to restore" : " saved (Restore Mods is off)"));
+    }
+    function configSetMod(m, on) {
+        m.on.v = on;
+        m.enabled = on;
+        try {
+            if (on)
+                m.enable && m.enable();
+            else
+                m.disable && m.disable();
+        }
+        catch (e) {
+            console.log("[mods] " + m.name + (on ? " enable: " : " disable: ") + e);
+        }
+        log("config " + m.name + (on ? " on" : " off"));
+    }
+    function configModsFrame() {
+        if (!configModQueue || !setRestoreMods.v || !configModQueue.length)
+            return;
+        configSetMod(configModQueue.shift(), true);
+    }
+    // Called by the frame loop with the player's name; the first time it is
+    // known, the matching file is loaded.
+    function configSetUser(name) {
+        const safe = String(name || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || "default";
+        if (safe === configUser)
+            return;
+        configUser = safe;
+        if (configLoad())
+            log("config loaded for " + safe);
+        else
+            log("no config yet for " + safe + " - saving defaults");
+        configLast = "";
+        configSave();
+    }
+
     function settings() {
         if (sliderInt("Menu Size %", setSize, 40, 300))
             setMenuScale(UI_SCALE * setSize.v / 100);
@@ -7926,6 +8092,7 @@ Il2Cpp.perform(() => {
             style.spin = setSpin.v;
         checkbox("HUD", setHud, "app, FPS, battery, timer");
         checkbox("Laser", setLaser, "pointer beam from your right hand");
+        checkbox("Restore Mods", setRestoreMods, "switches saved mods back on at load, one per frame");
         combo("Open With", setHold, ["Hold X", "Toggle X"]);
         const names = loadedFonts.map(f => f.name);
         if (names.length && combo("Font", setFont, names)) {
@@ -7942,6 +8109,7 @@ Il2Cpp.perform(() => {
         if (button("Join Discord"))
             confirm("Open Discord?", ["This opens " + DISCORD_URL.replace("https://", "") + " in your browser.", "The game will go to the background."], "Open", () => { if (!openUrl(DISCORD_URL))
                 notify("Couldn't open a browser here - " + DISCORD_URL.replace("https://", ""), 10); });
+        configSave();
     }
     function info() {
         const bad = [1, 0.45, 0.5, 1];
@@ -8996,6 +9164,20 @@ Il2Cpp.perform(() => {
             greeted = true;
             notify(MENU_TITLE + " loaded");
         }
+        // the config follows whoever is playing: loaded once the name is known,
+        // and saved every two seconds whenever anything in it changed
+        if (configTick++ % 120 === 0) {
+            try {
+                const PhotonNet = findClassAnywhere("Photon.Pun.PhotonNetwork");
+                const np = PhotonNet ? PhotonNet.method("get_LocalPlayer").invoke() : null;
+                const nick = np && !np.isNull() ? String(np.method("get_NickName").invoke()) : "";
+                configSetUser(nick || "default");
+            }
+            catch (_) { }
+            configSave();
+        }
+        configModsFrame();
+
         try {
             onUpdate();
         }
