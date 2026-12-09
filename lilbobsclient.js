@@ -2548,6 +2548,17 @@ Il2Cpp.perform(() => {
                 toolTip: "Returns you back to the main category."
             }),
             new ButtonInfo({
+                buttonText: "Fortnite Emote",
+                isTogglable: true,
+                enableMethod: () => {
+                    const ok = emoteStart();
+                    sendNotification(ok ? "Fortnite Emote on" : "Fortnite Emote: no rig", ok ? 3 : 8);
+                },
+                method: () => emoteTick(),
+                disableMethod: () => emoteStop(),
+                toolTip: "Dances your rig on this screen, and plays the track through your mic so the room hears it.",
+            }),
+            new ButtonInfo({
                 buttonText: "Spawn Hoverboard",
                 method: () => {
                     GTPlayer.method("SetHoverAllowed").invoke(true, true);
@@ -5200,6 +5211,92 @@ Il2Cpp.perform(() => {
                 return;
             soundboardLocally(clip);
         }
+        // ---- Fortnite emote ---------------------------------------------------
+        // The dance is a loop of the rig's position bob and the head tilt, which
+        // are the two things this build lets a mod move without the game's own
+        // rig sync overwriting them. The music is handed to the same route the
+        // soundboard uses, so it goes through your microphone and everyone in
+        // the room hears it. No track ships with the menu: it is taken from the
+        // soundboard folder, and the emote still dances when there is none.
+        const emote = { on: false, t0: 0, pos: [0, 0, 0], head: [0, 0, 0] };
+        function emoteTrack() {
+            const files = soundboard.files ?? [];
+            for (const f of files)
+                if (/fortnite|emote|default ?dance|dance|griddy/i.test(f.name))
+                    return f;
+            return null;
+        }
+        function emoteStart() {
+            if (!LocalRig || LocalRig.handle.isNull())
+                return false;
+            try {
+                const tro = LocalRig.field("head").value.field("trackingRotationOffset").value;
+                emote.head = [tro.field("x").value, tro.field("y").value, tro.field("z").value];
+                // the dance is measured from where you were, so the bob is a
+                // pose of its own instead of a step added every frame
+                const p = getTransform(LocalRig).method("get_position").invoke();
+                emote.pos = [p.field("x").value, p.field("y").value, p.field("z").value];
+            }
+            catch (e) {
+                console.log("[emote] start: " + e);
+                return false;
+            }
+            emote.t0 = time;
+            emote.on = true;
+            const file = emoteTrack();
+            if (file)
+                soundboardPlay(file);
+            else
+                sendNotification("Fortnite Emote: no track in the soundboard folder (add one named \"fortnite emote.mp3\")", false, 8);
+            return true;
+        }
+        function emoteTick() {
+            if (!emote.on)
+                return;
+            if (!LocalRig || LocalRig.handle.isNull()) {
+                emote.on = false;
+                return;
+            }
+            try {
+                const beat = (time - emote.t0) * Math.PI * 2 * 2.0; // 120 bpm
+                const tr = getTransform(LocalRig);
+                tr.method("set_position").invoke([
+                    emote.pos[0] + Math.sin(beat * 0.5) * 0.03,
+                    emote.pos[1] + Math.sin(beat) * 0.06,
+                    emote.pos[2] + Math.cos(beat * 0.5) * 0.03,
+                ]);
+                const tro = LocalRig.field("head").value.field("trackingRotationOffset").value;
+                tro.field("x").value = Math.sin(beat) * 10.0;
+                tro.field("y").value = Math.sin(beat * 0.5) * 12.0;
+                tro.field("z").value = Math.cos(beat) * 16.0;
+            }
+            catch (e) {
+                console.log("[emote] tick: " + e);
+            }
+        }
+        function emoteStop() {
+            if (!emote.on)
+                return;
+            emote.on = false;
+            try {
+                // back to where the dance started, built as a Vector3 the same
+                // way the rest of the menu builds one
+                getTransform(LocalRig).method("set_position").invoke(
+                    Vector3.method("op_Addition", 2).invoke(zeroVector, emote.pos));
+            }
+            catch (_) { }
+            try {
+                const tro = LocalRig.field("head").value.field("trackingRotationOffset").value;
+                tro.field("x").value = emote.head[0];
+                tro.field("y").value = emote.head[1];
+                tro.field("z").value = emote.head[2];
+            }
+            catch (_) { }
+            try {
+                soundboardStop();
+            }
+            catch (_) { }
+        }
         // Server sided: the clip goes into the Photon Voice recorder, so the
         // server relays it to everyone. The enum member is read off the runtime
         // enum rather than guessed, so a build that numbers it differently works.
@@ -5622,6 +5719,12 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("tagged look tick", e);
+            }
+            try {
+                emoteTick();
+            }
+            catch (e) {
+                errOnce("emote tick", e);
             }
             try {
                 if (GunPointer != null) {
