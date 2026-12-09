@@ -2675,41 +2675,44 @@ Il2Cpp.perform(() => {
                     if (NetworkingClient) {
                         const dispatch = NetworkingClient.method("DispatchIncomingCommands", 0);
                         if (dispatch) {
-                            const origDispatch = dispatch.implementation;
-                            dispatch.implementation = function () {
-                                const r = origDispatch ? origDispatch.call(this) : dispatch.invoke();
-                                // process any buffered custom events
-                                try {
-                                    const eventQueue = globalThis.__lilbobsCosmeticQueue;
-                                    if (eventQueue) {
-                                        for (const [cosId, actorStr] of eventQueue) {
-                                            const actorNum = parseInt(actorStr, 10);
-                                            const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
-                                            for (let i = 0; i < allRigs.length; i++) {
-                                                const rig = allRigs.get(i);
-                                                try {
-                                                    const view = rig.method("GetComponent", 1)
-                                                        .inflate(PhotonUnityNetworking.class("Photon.Pun.PhotonView"))
-                                                        .invoke();
-                                                    const owner = view.method("get_Owner").invoke();
-                                                    if (owner && owner.method("get_ActorNumber").invoke() === actorNum && !playerIsLocal(rig)) {
-                                                        const swapper = Object.method("FindObjectsOfType")
-                                                            .inflate(CosmeticSwapperClass).invoke();
-                                                        if (swapper && swapper.length > 0) {
-                                                            swapper.get(0).method("SwapInCosmeticWithReturn", 2)
-                                                                .invoke(Il2Cpp.string(cosId), rig);
+                            // attach, not implementation: the old replacement
+                            // called DispatchIncomingCommands back to run the
+                            // original, which walked the trampoline it had just
+                            // installed and recursed forever
+                            Interceptor.attach(dispatch.virtualAddress, {
+                                onLeave() {
+                                    // process any buffered custom events
+                                    try {
+                                        const eventQueue = globalThis.__lilbobsCosmeticQueue;
+                                        if (eventQueue) {
+                                            for (const [cosId, actorStr] of eventQueue) {
+                                                const actorNum = parseInt(actorStr, 10);
+                                                const allRigs = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                                                for (let i = 0; i < allRigs.length; i++) {
+                                                    const rig = allRigs.get(i);
+                                                    try {
+                                                        const view = rig.method("GetComponent", 1)
+                                                            .inflate(PhotonUnityNetworking.class("Photon.Pun.PhotonView"))
+                                                            .invoke();
+                                                        const owner = view.method("get_Owner").invoke();
+                                                        if (owner && owner.method("get_ActorNumber").invoke() === actorNum && !playerIsLocal(rig)) {
+                                                            const swapper = Object.method("FindObjectsOfType")
+                                                                .inflate(CosmeticSwapperClass).invoke();
+                                                            if (swapper && swapper.length > 0) {
+                                                                swapper.get(0).method("SwapInCosmeticWithReturn", 2)
+                                                                    .invoke(Il2Cpp.string(cosId), rig);
+                                                            }
                                                         }
                                                     }
+                                                    catch (_) { }
                                                 }
-                                                catch (_) { }
                                             }
+                                            globalThis.__lilbobsCosmeticQueue = [];
                                         }
-                                        globalThis.__lilbobsCosmeticQueue = [];
                                     }
-                                }
-                                catch (_) { }
-                                return r;
-                            };
+                                    catch (_) { }
+                                },
+                            });
                         }
                     }
                     // Register custom event callback via PhotonNetwork.NetworkingClient event pipe
@@ -5052,10 +5055,18 @@ Il2Cpp.perform(() => {
                     e.src.enabled = e.togglable && e.enabled;
         }
         // ---- per-frame driver (same hook point the original client used) --------
+        // Interceptor.attach, not method.implementation: a replacement body that
+        // then calls the same method back goes through the trampoline the
+        // replace just installed, so every frame recursed into itself and the
+        // game died on the first frame after the menu loaded. attach lets the
+        // original run and does the tick behind it.
         const LateUpdate = GTPlayer != null ? GTPlayer.method("LateUpdate") : null;
         if (LateUpdate != null)
-            LateUpdate.implementation = function () {
-            const poller = getPoller();
+            try {
+                Interceptor.attach(LateUpdate.virtualAddress, {
+                    onLeave() {
+                    try {
+                    const poller = getPoller();
             if (poller != null) {
                 leftPrimary = poller.field("leftControllerPrimaryButton").value;
                 leftSecondary = poller.field("leftControllerSecondaryButton").value;
@@ -5114,7 +5125,7 @@ Il2Cpp.perform(() => {
                     }
                 }
             }
-            const lateUpdateResult = LateUpdate.invoke();
+            // the game's own LateUpdate already ran: attach calls back after it
             // ---- CI: poll current room name every ~60 frames ----
             if (frameCount % 60 === 0) {
                 try {
@@ -5173,8 +5184,16 @@ Il2Cpp.perform(() => {
                 }
                 sendAllOutgoing();
             }
-            return lateUpdateResult;
-        };
+            }
+                    catch (e) {
+                        console.log("[mods] frame error: " + e);
+                    }
+                    },
+                });
+            }
+            catch (e) {
+                console.log("[mods] LateUpdate hook failed: " + e);
+            }
         console.log("[mods] loaded " + allMods.length + " mods");
         // Custom boards and the motd text: this whole section is optional, so an
         // object path that differs on this build only loses the boards.
@@ -5188,10 +5207,26 @@ Il2Cpp.perform(() => {
                 if (gameObject.method("get_name").invoke().toString().includes("UnityTempFile")) {
                     boardIndex++;
                     if (boardIndex == 6) {
-                        boardMaterial = Material.new();
-                        Material.method("CreateWithShader").invoke(boardMaterial, UberShader);
-                        getComponent(gameObject, Renderer).method("set_material").invoke(boardMaterial);
-                        boardMaterial.method("set_color").invoke([0.55, 1.0, 0.0, 1.0]); // lime, independent of the menu's own color
+                        // A copy of the board's own material, not
+                        // CreateWithShader(UberShader): when the shader lookup
+                        // came back null this called CreateWithShader with a null
+                        // shader, which dereferences it natively and takes the
+                        // game down. A copy always carries a real shader.
+                        const boardRenderer = getComponent(gameObject, Renderer);
+                        const existing = boardRenderer ? boardRenderer.method("get_material").invoke() : null;
+                        if (existing && !existing.isNull()) {
+                            boardMaterial = Material.new();
+                            try {
+                                boardMaterial.method(".ctor", 1).overload("UnityEngine.Material").invoke(existing);
+                            }
+                            catch (_) {
+                                if (!UberShader)
+                                    throw new Error("no board shader in this build");
+                                Material.method("CreateWithShader").invoke(boardMaterial, UberShader);
+                            }
+                            boardRenderer.method("set_material").invoke(boardMaterial);
+                            boardMaterial.method("set_color").invoke([0.55, 1.0, 0.0, 1.0]); // lime, independent of the menu's own color
+                        }
                         break;
                     }
                 }
@@ -9079,18 +9114,14 @@ Il2Cpp.perform(() => {
         return true;
     }
     const canvasHooked = false;
+    // Interceptor.attach, not method.implementation: the old replacement called
+    // the method it had just replaced to run the original, which went through
+    // the trampoline the replace had just installed - infinite recursion on the
+    // game's own frame. attach runs the original and ticks behind it.
     const ovrUpdate = OVRRigCls ? hookMethodOf(OVRRigCls) : null;
     if (ovrUpdate) {
         const hn = ovrUpdate.name;
-        ovrUpdate.implementation = function () {
-            let r;
-            try {
-                r = callOriginal(this, hn);
-            }
-            catch { }
-            tickOnce("OVRCameraRig." + hn);
-            return r;
-        };
+        Interceptor.attach(ovrUpdate.virtualAddress, { onLeave() { tickOnce("OVRCameraRig." + hn); } });
     }
     let backupSrc = "";
     for (const name of EXTRA_FRAME_HOOKS) {
@@ -9114,17 +9145,11 @@ Il2Cpp.perform(() => {
         if (PlayerCls) {
             const hm = hookMethodOf(PlayerCls);
             if (hm) {
-                const hmMethodName = hm.name;
-                hm.implementation = function () {
-                    let r;
-                    try {
-                        r = this.method(hmMethodName, 0).invoke();
-                    }
-                    catch { }
-                    tickOnce(PlayerCls.name + "." + hmMethodName);
-                    return r;
-                };
-                return log("fallback frame hook: " + PlayerCls.name + "." + hmMethodName);
+                // attach for the same reason as the main driver: a replacement
+                // body cannot call the method it replaced back
+                const label = PlayerCls.name + "." + hm.name;
+                Interceptor.attach(hm.virtualAddress, { onLeave() { tickOnce(label); } });
+                return log("fallback frame hook: " + label);
             }
         }
         log("no frame hook fired - is this a Unity IL2CPP game with UI?");
@@ -9167,10 +9192,7 @@ Il2Cpp.perform(() => {
     }
     const lateSrc = (OVRRigCls && OVRRigCls.tryMethod("OnBeforeRenderCallback", 0)) ? (() => {
         const m = OVRRigCls.tryMethod("OnBeforeRenderCallback", 0);
-        m.implementation = function () { let r; try {
-            r = callOriginal(this, "OnBeforeRenderCallback");
-        }
-        catch { } lateAnchor(); return r; };
+        Interceptor.attach(m.virtualAddress, { onLeave() { lateAnchor(); } });
         return "OVRCameraRig.OnBeforeRenderCallback";
     })() : "none (anchored every frame instead)";
     log("frame hooks: " + [ovrUpdate ? "OVRCameraRig." + ovrUpdate.name : "", backupSrc ? backupSrc + " (backup)" : ""].filter(s => s).join(" + ") + " | late anchoring: " + lateSrc);
