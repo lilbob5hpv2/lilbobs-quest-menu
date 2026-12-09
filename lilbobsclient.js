@@ -6164,7 +6164,8 @@ Il2Cpp.perform(() => {
         // pointed at with the right controller even when the hands are not found
         // by name, and read live so a re-looked-up hand is used
         globalThis.__modsLeftHand = () => leftHandTransform;
-        globalThis.__modsRightHand = () => rightHandTransform;        globalThis.__modsRoomName = roomName;
+        globalThis.__modsRightHand = () => rightHandTransform;
+        globalThis.__modsRoomName = roomName;
         globalThis.__modsPoller = getPoller;
         globalThis.__modsRoomReset = () => {
             rigListCache = null;
