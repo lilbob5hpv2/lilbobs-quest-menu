@@ -2214,13 +2214,13 @@ Il2Cpp.perform(() => {
                 method: () => {
                     const readL = globalThis.__uiLeftStick, readR = globalThis.__uiRightStick;
                     const ax = readL ? readL() : null;
-                    const lift = readR ? readR() : 0;
+                    const rx = readR ? readR() : null;
                     const dead = 0.15;
-                    // left stick: forward and back, and sideways
+                    // left stick: forward and back only
                     const y = ax && Math.abs(ax.y) > dead ? ax.y : 0;
-                    const x = ax && Math.abs(ax.x) > dead ? ax.x : 0;
-                    // right stick: up and down
-                    const up = Math.abs(lift) > dead ? lift : 0;
+                    // right stick: sideways strafes, and up and down climbs
+                    const side = rx && Math.abs(rx.x) > dead ? rx.x : 0;
+                    const up = rx && Math.abs(rx.y) > dead ? rx.y : 0;
                     try {
                         const tr = getTransform(GorillaTagger);
                         const hf = getTransform(headCollider).method("get_forward").invoke();
@@ -2235,11 +2235,13 @@ Il2Cpp.perform(() => {
                         }
                         fx /= fl;
                         fz /= fl;
+                        // right of where you look is (fz, 0, -fx), so pushing
+                        // the right stick right carries you to the right
                         const speed = Math.max(2, globalThis.__uiFlySpeed ? globalThis.__uiFlySpeed() : 14);
                         const want = [
-                            (fx * y - fz * x) * speed,
+                            (fx * y + fz * side) * speed,
                             up * speed * 0.8,
-                            (fz * y + fx * x) * speed,
+                            (fz * y - fx * side) * speed,
                         ];
                         // eased into, so the sticks feel smooth instead of
                         // snapping you about, and it stops on its own
@@ -2261,7 +2263,7 @@ Il2Cpp.perform(() => {
                         console.log("[Lilbobs] Joystick Fly: " + e);
                     }
                 },
-                toolTip: "Left stick flies forward, back and sideways; right stick goes up and down. Eased, so it is smooth.",
+                toolTip: "Left stick: forward and back. Right stick: sideways strafes, up and down climbs. Eased, so it is smooth.",
             }),
             new ButtonInfo({
                 buttonText: "Slow Time",
@@ -6381,10 +6383,35 @@ Il2Cpp.perform(() => {
         }
         return null;
     }
+    // the right stick's own axes, x sideways and y up and down
+    function ovrRightStickAxes() {
+        if (!ovr.stick)
+            return null;
+        try {
+            const v = ovr.stick.invoke(ovr.thumb, ovr.R);
+            ovrFails.stick = 0;
+            return { x: v.handle.add(0).readFloat(), y: v.handle.add(4).readFloat() };
+        }
+        catch (e) {
+            ovrFailed("stick", e);
+            return null;
+        }
+    }
+    function rightStickAxes() {
+        const a = ovrRightStickAxes();
+        if (a)
+            return a;
+        if (hvrReady()) {
+            const x = hvrRead(hvr.right, "JoystickAxis", "x"), y = hvrRead(hvr.right, "JoystickAxis", "y");
+            if (x !== null || y !== null)
+                return { x: x ?? 0, y: y ?? 0 };
+        }
+        return null;
+    }
     globalThis.__uiLeftStick = leftStickAxes;
     // the right stick's up and down, and how fast flying is set to be: both are
     // read by the Joystick Fly mod, which runs in the other block
-    globalThis.__uiRightStick = () => ovrRightStickY();
+    globalThis.__uiRightStick = rightStickAxes;
     globalThis.__uiFlySpeed = () => setFlySpeed.v;
     function ovrRightTrigger() {
         if (!ovr.axis)
