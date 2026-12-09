@@ -5128,7 +5128,10 @@ Il2Cpp.perform(() => {
                 const type = soundboard.types.shift();
                 try {
                     const url = "file://" + encodeURI(soundboard.path);
-                    const req = m.invoke(Il2Cpp.string(url), type);
+                    // the AudioType as the runtime's own enum member: a plain
+                    // number is not what the two-argument overload takes, and it
+                    // is what made the request throw before it was ever sent
+                    const req = m.invoke(Il2Cpp.string(url), soundboardAudioType(m, type));
                     if (!req || req.isNull()) {
                         soundboard.lastError = "no request (" + (SOUND_TYPE_NAMES[type] ?? type) + ")";
                         console.log("[soundboard] GetAudioClip returned null for " + url);
@@ -5147,18 +5150,36 @@ Il2Cpp.perform(() => {
             soundboard.status = "can't load " + soundboard.name;
             return false;
         }
-        // Can this process open the file at all? Scoped storage lets the listing
-        // succeed and the read fail, which is worth saying plainly rather than
-        // reporting it as a decode failure.
+        // Can this process open the file at all? The size comes from FileInfo,
+        // which does not read the whole file. It is read here, in this block, and
+        // not through the imgui block's File helper: that helper is not in scope
+        // in this half of the script, so every track came back "unreadable" and
+        // nothing in the soundboard ever played.
         function soundboardReadable(path) {
             try {
-                const bytes = File.readAllBytes(path);
-                return bytes ? bytes.length : 0;
+                const Info = Il2Cpp.corlib.class("System.IO.FileInfo");
+                if (Info) {
+                    const info = Info.new(Il2Cpp.string(path));
+                    if (info && !info.isNull()) {
+                        const len = Number(info.method("get_Length").invoke());
+                        if (!isNaN(len))
+                            return len;
+                    }
+                }
             }
             catch (e) {
-                console.log("[soundboard] read " + path + ": " + e);
-                return -1;
+                console.log("[soundboard] size " + path + ": " + e);
             }
+            // a folder the size could not be read from: say whether it is there
+            try {
+                const F = Il2Cpp.corlib.class("System.IO.File");
+                if (F && F.method("Exists", 1).invoke(Il2Cpp.string(path)))
+                    return 1;
+            }
+            catch (e2) {
+                console.log("[soundboard] exists " + path + ": " + e2);
+            }
+            return -1;
         }
         function soundboardPlay(file) {
             soundboardStop();
@@ -5305,6 +5326,10 @@ Il2Cpp.perform(() => {
                 const { arr, base } = soundboardFloatArray(total);
                 clip.method("GetData", 2).invoke(arr, 0);
                 micRoute.samples = new Float32Array(base.readByteArray(total * 4));
+                // the route has to be switched on here, or nothing ever writes
+                // the samples into the microphone clip and the track is silent
+                micRoute.on = true;
+                micRoute.frame = 0;
                 console.log("[soundboard] mic route: " + total + " samples at " + micRoute.rate + " Hz");
                 sendNotification("Mic route: " + soundboard.name, false, 4);
                 return true;
@@ -5388,19 +5413,36 @@ Il2Cpp.perform(() => {
                 const cur = rec.method("get_SourceType").invoke();
                 if (soundboard.recorderOrig == null)
                     soundboard.recorderOrig = cur;
+                // the AudioClip member, read off the enum the setter takes: the
+                // enum value itself has no class field on this build, so that
+                // lookup failed and every track went out as the microphone
                 let member = null;
                 try {
-                    member = cur.class.field("AudioClip").value;
+                    member = rec.method("set_SourceType", 1).parameters[0].type.class.field("AudioClip").value;
                 }
                 catch (_) { }
+                if (member == null || member === undefined)
+                    try {
+                        member = cur.class.field("AudioClip").value;
+                    }
+                    catch (_) { }
                 if (member == null || member === undefined)
                     member = 1; // Microphone 0, AudioClip 1 where it is a plain int
                 rec.method("set_SourceType").invoke(member);
                 rec.method("set_AudioClip").invoke(clip);
+                // the recorder is restarted, which is how the game picks a new
+                // clip up; StartRecording alone leaves the old one running
+                let started = false;
                 try {
-                    rec.method("StartRecording").invoke();
+                    rec.method("RestartRecording", 1).invoke(true);
+                    started = true;
                 }
                 catch (_) { }
+                if (!started)
+                    try {
+                        rec.method("StartRecording").invoke();
+                    }
+                    catch (_) { }
                 soundboard.status = "server: " + soundboard.name;
                 sendNotification("Everyone hears " + soundboard.name, false, 4);
                 return true;
@@ -5456,6 +5498,7 @@ Il2Cpp.perform(() => {
             soundboard.request = null;
             soundboard.clip = null;
             // hand the microphone back to your voice
+            micRoute.on = false;
             micRoute.samples = null;
             micRoute.pos = 0;
         }
