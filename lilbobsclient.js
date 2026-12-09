@@ -9719,7 +9719,8 @@ Il2Cpp.perform(() => {
         const w = cur;
         if (!w)
             return;
-        w.indent = 0;
+        // the page stays indented past the column: clearing the indent here is
+        // what drew the mod rows on top of the category list
         w.cy = style.titleH + style.pad;
         w.rowY = w.cy;
         w.rowH = 0;
