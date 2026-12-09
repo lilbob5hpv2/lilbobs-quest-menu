@@ -167,6 +167,9 @@ function drawMods(ui, mods) {
         }
         if (ui.checkbox(m.name, m.on, m.tip)) {
             m.enabled = m.on.v;
+            // a mod the user switches on runs now, even if a lobby leave had
+            // paused it and the queue had not reached it yet
+            m.paused = false;
             try {
                 if (m.enabled)
                     m.enable && m.enable();
@@ -714,13 +717,39 @@ Il2Cpp.perform(() => {
             }
             return rigListCache;
         }
-        function inRoom() {
+        // PhotonNetwork is looked up twice over, and the room also counts as
+        // joined while CurrentRoom is still set. This build does not answer
+        // InRoom, and every mod that bails out with "!inRoom()" then did
+        // nothing at all - which is why the whole menu did nothing in a room.
+        let photonNetCls;
+        function photonNet() {
+            if (photonNetCls === undefined)
+                photonNetCls = PhotonNetwork || findClassAnywhere("Photon.Pun.PhotonNetwork") ||
+                    findClassAnywhere("PhotonNetwork") || null;
+            return photonNetCls;
+        }
+        function roomName() {
+            const p = photonNet();
+            if (!p)
+                return "";
             try {
-                return !!PhotonNetwork.method("get_InRoom").invoke();
+                const cr = p.method("get_CurrentRoom").invoke();
+                return cr && !cr.isNull() ? String(cr.method("get_Name").invoke()) : "";
             }
             catch (_) {
-                return false;
+                return "";
             }
+        }
+        function inRoom() {
+            const p = photonNet();
+            if (!p)
+                return false;
+            try {
+                if (p.method("get_InRoom").invoke())
+                    return true;
+            }
+            catch (_) { }
+            return roomName() !== "";
         }
         function isFrozen() {
             try {
@@ -5239,12 +5268,11 @@ Il2Cpp.perform(() => {
                 }
             }
             catch { }
-            // with no room there is nothing to act on, and every rig the mods
-            // had cached has just been freed by the leave
-            const inRoomNow = inRoom();
+            // a paused mod is one the last lobby leave stopped; nothing else
+            // keeps a mod from running
             for (const tab of MOD_TABS) {
                 for (const e of tab.mods) {
-                    if (!inRoomNow || e.paused || !e.togglable || !e.enabled || !e.run)
+                    if (e.paused || !e.togglable || !e.enabled || !e.run)
                         continue;
                     try {
                         e.run();
@@ -5259,8 +5287,7 @@ Il2Cpp.perform(() => {
             // ---- CI: poll current room name every ~60 frames ----
             if (frameCount % 60 === 0) {
                 try {
-                    const room = PhotonNetwork.method("get_CurrentRoom").invoke();
-                    CI.currentRoom.v = (room && !room.isNull()) ? room.method("get_Name").invoke().toString() : "";
+                    CI.currentRoom.v = roomName();
                 }
                 catch {
                     CI.currentRoom.v = "";
@@ -8103,8 +8130,8 @@ Il2Cpp.perform(() => {
     // reads memory the game has handed back. That kills the app outright instead
     // of raising an error this script could catch. So the mods stop on the way
     // out, and start again one per frame in whichever room comes next.
-    let lobbyInRoom = false, lobbyMods = null;
-    function lobbyLeave() {
+    let lobbyRoom = null, lobbyMods = null;
+    function lobbyPause() {
         rigListCache = null;
         rigListAt = 0;
         lockTarget = null;
@@ -8124,12 +8151,28 @@ Il2Cpp.perform(() => {
         if (lobbyMods.length)
             log("left the lobby: " + lobbyMods.length + " mods stopped until the next room");
     }
+    // The room name is the signal the Computer tab already reads. PhotonNetwork
+    // InRoom answers false on this build, and gating the mods on it is what left
+    // every one of them doing nothing, so the name decides instead.
     function lobbyFrame() {
-        const now = inRoom();
-        if (lobbyInRoom && !now)
-            lobbyLeave();
-        lobbyInRoom = now;
-        if (!now || !lobbyMods || !lobbyMods.length)
+        if (frameCount % 20 !== 0)
+            return;
+        let name = "";
+        try {
+            name = roomName();
+        }
+        catch (_) { }
+        if (lobbyRoom === null) {
+            lobbyRoom = name;
+            return;
+        }
+        if (name !== lobbyRoom) {
+            const left = !!lobbyRoom;
+            lobbyRoom = name;
+            if (left)
+                lobbyPause();
+        }
+        if (!name || !lobbyMods || !lobbyMods.length)
             return;
         const m = lobbyMods.shift();
         m.paused = false;
