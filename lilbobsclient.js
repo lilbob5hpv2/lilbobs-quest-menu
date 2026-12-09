@@ -1368,6 +1368,32 @@ Il2Cpp.perform(() => {
         // in your own colour as soon as the tag lands. So the infected look is
         // borrowed from an infected player's rig and kept on your own rig for a
         // few seconds: nothing is sent, it is only what you see.
+        //
+        // The liveness helpers below are this block's own: the imgui block has
+        // one of each, but the two halves of the script do not share them, and
+        // calling those from here threw on every frame and left the look dead.
+        function liveObj(o) {
+            if (!o)
+                return false;
+            try {
+                if (o.isNull())
+                    return false;
+            }
+            catch (_) { }
+            try {
+                return !!o.handle && !o.handle.isNull();
+            }
+            catch (_) {
+                return true;
+            }
+        }
+        function holdObj(o) {
+            try {
+                o.ref(false);
+            }
+            catch (_) { }
+            return o;
+        }
         const TAG_LOOK_SECS = 8.0;
         let tagLookUntil = 0.0, tagLookMat = null, tagLookAt = 0.0, tagLookRig = null;
         function taggedMaterial() {
@@ -1376,7 +1402,7 @@ Il2Cpp.perform(() => {
             // while that rig is still there: a material from a rig that left is
             // freed memory, and putting it on your own rig killed the app
             // between lobbies
-            if (tagLookMat && tagLookRig && alive(tagLookRig) && now - tagLookAt < 250)
+            if (tagLookMat && tagLookRig && liveObj(tagLookRig) && now - tagLookAt < 250)
                 return tagLookMat;
             tagLookAt = now;
             tagLookMat = null;
@@ -1403,7 +1429,7 @@ Il2Cpp.perform(() => {
                         continue;
                     const r = rig.method("GetComponentInChildren", 1).inflate(Renderer).invoke();
                     if (r && !r.isNull()) {
-                        tagLookMat = keep(r.method("get_material").invoke());
+                        tagLookMat = holdObj(r.method("get_material").invoke());
                         tagLookRig = rig;
                         if (tagLookMat)
                             return tagLookMat;
@@ -1417,7 +1443,7 @@ Il2Cpp.perform(() => {
             if (time > tagLookUntil)
                 return;
             // only while the rig this look was borrowed from is still here
-            if (!tagLookRig || !alive(tagLookRig))
+            if (!tagLookRig || !liveObj(tagLookRig))
                 return;
             const mat = taggedMaterial();
             if (!mat)
