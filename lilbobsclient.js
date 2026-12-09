@@ -9717,6 +9717,12 @@ Il2Cpp.perform(() => {
         if (!w)
             return;
         const top = style.titleH, colW = style.sidebarW;
+        // the column is held to the panel too, so a short menu does not draw
+        // categories out under its edge
+        const fixed = Math.max(0, Math.min(900, setHeight.v | 0));
+        const minH = style.titleH + style.pad * 2;
+        w.clipTop = top + style.pad;
+        w.clipBot = fixed > minH ? fixed - style.pad : Math.max(w.clipTop + 1, w.H - style.pad);
         RR(0, top, colW, Math.max(1, w.H - top), fade(C.TitleBg, 0.5), L_ROW, 0, 0, BOTTOM_CORNERS);
         line(colW, top, colW, Math.max(top + 1, w.H), 1, C.Separator, L_FRAME);
         w.sy = top + style.pad;
@@ -9732,12 +9738,14 @@ Il2Cpp.perform(() => {
             return false;
         const [disp, id] = labelId(label);
         const x = style.pad, y = w.sy, bw = style.sidebarW - style.pad * 2, bh = style.rowH;
-        if (y + bh > w.H - style.pad)
+        w.sy = y + bh + 3;
+        // a category that falls below the panel is not drawn, so it cannot run
+        // out under the menu
+        if (y < (w.clipTop ?? 0) || y + bh > (w.clipBot ?? w.H))
             return false;
         const b = behavior(id + "/side", x, y, bw, bh);
         RR(x, y, bw, bh, b.held ? C.ButtonActive : b.hov ? C.ButtonHovered : selected ? C.TabActive : C.Tab, L_FRAME, 0.6);
         T(x + 8, y, bw - 16, bh, disp, selected ? C.TextOnActive : C.Text, ALIGN_LEFT, L_FRAME);
-        w.sy = y + bh + 3;
         return b.clicked;
     }
     function sidebarEnd() {
@@ -9769,11 +9777,32 @@ Il2Cpp.perform(() => {
             w.clipOn = false;
             w.scrollTarget = w.scroll = 0;
             w.sbVisible = false;
+            w.fit = null;
+            w.usedH = 0;
             return;
         }
         w.clipOn = true;
         w.clipTop = style.titleH + style.pad;
         w.clipBot = fixed - style.pad;
+        // The page fits itself to the height: when its rows are taller than the
+        // panel, the row height, the frames and the text shrink, so a shorter
+        // menu shows the same mods smaller instead of losing them off the bottom.
+        // The floor leaves the scrollbar something to do when even that is not
+        // enough.
+        const pageH = Math.max(1, w.clipBot - w.clipTop);
+        const usedLast = w.usedH ?? 0;
+        const fit = usedLast > pageH ? Math.max(0.6, pageH / usedLast) : 1;
+        // the height is measured before the shrink, so the fit does not chase
+        // itself up and down from frame to frame
+        w.appliedFit = fit;
+        w.fit = { rowH: style.rowH, frameH: style.frameH, fontSize: style.fontSize, rowGap: style.rowGap, spacingY: style.spacingY };
+        if (fit < 0.999) {
+            style.rowH = Math.max(16, Math.round(style.rowH * fit));
+            style.frameH = Math.max(10, Math.round(style.frameH * fit));
+            style.fontSize = Math.max(9, Math.round(style.fontSize * fit));
+            style.rowGap = Math.max(1, Math.round(style.rowGap * fit));
+            style.spacingY = Math.max(2, Math.round(style.spacingY * fit));
+        }
     }
     function endPage() {
         const w = cur;
@@ -9826,6 +9855,18 @@ Il2Cpp.perform(() => {
         }
         w.clipOn = false;
         w.cy = w.clipBot + style.pad;
+        // how tall this page was before the shrink, so the next frame can fit it
+        // again without the rows pumping up and down
+        w.usedH = used / (w.appliedFit || 1);
+        const f = w.fit;
+        if (f) {
+            style.rowH = f.rowH;
+            style.frameH = f.frameH;
+            style.fontSize = f.fontSize;
+            style.rowGap = f.rowGap;
+            style.spacingY = f.spacingY;
+            w.fit = null;
+        }
     }
     // the page heading, larger than a row label
     function heading(s) {
