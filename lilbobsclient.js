@@ -682,7 +682,25 @@ Il2Cpp.perform(() => {
         globalThis.__ciPrevRoom = "";
         // -----------------------------------------------------------------------
         const UberShader = Shader.method("Find").invoke(Il2Cpp.string("GorillaTag/UberShader"));
-        const TextShader = Shader.method("Find").invoke(Il2Cpp.string("GUI/Text Shader"));
+        // The shader every ESP line and label is drawn with. Shader.Find misses
+        // on a build whose shaders are renamed or stripped, and setting a null
+        // shader throws after the line was made but before it was kept - which is
+        // why the whole ESP tab drew nothing. The first shader this build has is
+        // used instead.
+        const TextShader = (() => {
+            for (const n of ["GUI/Text Shader", "Sprites/Default", "Unlit/Color", "Hidden/Internal-Colored", "UI/Default"]) {
+                try {
+                    const s = Shader.method("Find").invoke(Il2Cpp.string(n));
+                    if (s && !s.isNull()) {
+                        console.log("[mods] text shader: " + n);
+                        return s;
+                    }
+                }
+                catch (_) { }
+            }
+            console.log("[mods] text shader: none found - lines keep their own material");
+            return null;
+        })();
         const GorillaSurfaceOverride = cls(AssemblyCSharp, "GorillaSurfaceOverride");
         const zeroVector = Vector3.field("zeroVector").value;
         const oneVector = Vector3.field("oneVector").value;
@@ -810,7 +828,20 @@ Il2Cpp.perform(() => {
         function playerIsLocal(player) {
             if (player == null || player.handle.isNull())
                 return false;
-            return player.method("get_isLocal").invoke();
+            try {
+                return !!player.method("get_isLocal").invoke();
+            }
+            catch (_) { }
+            // a rig has no isLocal of its own on some builds; the player behind
+            // it does, and that is what it is asked instead. This throwing on
+            // every rig is what left the ESP tab drawing nothing.
+            try {
+                const p = player.method("get_Creator").invoke();
+                return !!p && !p.isNull() && !!p.method("get_isLocal").invoke();
+            }
+            catch (_) {
+                return false;
+            }
         }
         // Whether a rig's player is on the game mode's infection list: that list
         // is how the game itself tells the tagged players from the rest, so the
@@ -1970,7 +2001,7 @@ Il2Cpp.perform(() => {
             pointerTransform.method("set_position").invoke(EndPosition);
             const PointerRenderer = getComponent(GunPointer, Renderer);
             const material = PointerRenderer.method("get_material").invoke();
-            material.method("set_shader").invoke(TextShader);
+            try { material.method("set_shader").invoke(TextShader); } catch (_) { }
             const pointerColor = uiColor((gunLocked || rightTrigger) ? "Text" : "Accent");
             material.method("set_color").invoke(pointerColor);
             const collider = getComponent(GunPointer, Collider);
@@ -1985,7 +2016,7 @@ Il2Cpp.perform(() => {
                 GunLine.method("get_gameObject").invoke().method("SetActive").invoke(true);
             }
             const lineMaterial = GunLine.method("get_material").invoke();
-            lineMaterial.method("set_shader").invoke(TextShader);
+            try { lineMaterial.method("set_shader").invoke(TextShader); } catch (_) { }
             GunLine.method("set_startColor").invoke(uiColor("Accent"));
             GunLine.method("set_endColor").invoke(uiColor("Accent"));
             const lineWidth = 0.025;
@@ -2046,7 +2077,7 @@ Il2Cpp.perform(() => {
             getTransform(GunPointer).method("set_position").invoke(EndPosition);
             const pr = getComponent(GunPointer, Renderer);
             const pm = pr.method("get_material").invoke();
-            pm.method("set_shader").invoke(TextShader);
+            try { pm.method("set_shader").invoke(TextShader); } catch (_) { }
             pm.method("set_color").invoke(uiColor(leftTrigger ? "Text" : "Accent"));
             const col = getComponent(GunPointer, Collider);
             if (col != null)
@@ -2059,7 +2090,7 @@ Il2Cpp.perform(() => {
                 GunLine.method("get_gameObject").invoke().method("SetActive").invoke(true);
             }
             const lm = GunLine.method("get_material").invoke();
-            lm.method("set_shader").invoke(TextShader);
+            try { lm.method("set_shader").invoke(TextShader); } catch (_) { }
             GunLine.method("set_startColor").invoke(uiColor("Accent"));
             GunLine.method("set_endColor").invoke(uiColor("Accent"));
             GunLine.method("set_startWidth").invoke(0.025);
@@ -2903,7 +2934,7 @@ Il2Cpp.perform(() => {
                         const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
                         const lr = addComponent(host, LineRenderer);
                         const mat = lr.method("get_material").invoke();
-                        mat.method("set_shader").invoke(TextShader);
+                        try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
                         lr.method("set_startColor").invoke(uiColor("Accent"));
                         lr.method("set_endColor").invoke(uiColor("Accent"));
                         lr.method("set_startWidth").invoke(0.15);
@@ -4383,7 +4414,7 @@ Il2Cpp.perform(() => {
                 const renderers = rig.method("GetComponentsInChildren", 1).inflate(MeshRenderer).invoke();
                 for (let r = 0; r < renderers.length; r++) {
                     const mat = renderers.get(r).method("get_material").invoke();
-                    mat.method("set_shader").invoke(TextShader);
+                    try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
                 }
                 chamsRigs.push(rig);
             }
@@ -4414,7 +4445,7 @@ Il2Cpp.perform(() => {
                 const mr = getComponent(host, MeshRenderer);
                 if (mr) {
                     mr.method("set_enabled").invoke(true);
-                    mr.method("get_material").invoke().method("set_shader").invoke(TextShader);
+                    try { mr.method("get_material").invoke().method("set_shader").invoke(TextShader); } catch (_) { }
                 }
                 nameTagObjects.push({ host, rig });
             }
@@ -4429,7 +4460,7 @@ Il2Cpp.perform(() => {
                         const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
                         const lr = addComponent(host, LineRenderer);
                         const mat = lr.method("get_material").invoke();
-                        mat.method("set_shader").invoke(TextShader);
+                        try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
                         lr.method("set_startColor").invoke(uiColor("Accent"));
                         lr.method("set_endColor").invoke(uiColor("Accent"));
                         lr.method("set_startWidth").invoke(0.03);
@@ -4490,7 +4521,7 @@ Il2Cpp.perform(() => {
                             const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
                             const lr = addComponent(host, LineRenderer);
                             const mat = lr.method("get_material").invoke();
-                            mat.method("set_shader").invoke(TextShader);
+                            try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
                             lr.method("set_startColor").invoke([1, 0.3, 0.3, 1]);
                             lr.method("set_endColor").invoke([1, 0.3, 0.3, 1]);
                             lr.method("set_startWidth").invoke(0.04);
@@ -4569,7 +4600,7 @@ Il2Cpp.perform(() => {
                         const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
                         const lr = addComponent(host, LineRenderer);
                         const mat = lr.method("get_material").invoke();
-                        mat.method("set_shader").invoke(TextShader);
+                        try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
                         lr.method("set_startColor").invoke([1, 0.25, 0.3, 1]);
                         lr.method("set_endColor").invoke([1, 0.25, 0.3, 1]);
                         lr.method("set_startWidth").invoke(0.03);
@@ -4629,7 +4660,7 @@ Il2Cpp.perform(() => {
                             const host = createObject(zeroVector, identityQuaternion, oneVector, 3, [0, 0, 0, 0]);
                             const lr = addComponent(host, LineRenderer);
                             const mat = lr.method("get_material").invoke();
-                            mat.method("set_shader").invoke(TextShader);
+                            try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
                             lr.method("set_startColor").invoke(uiColor("Accent"));
                             lr.method("set_endColor").invoke(uiColor("Accent"));
                             lr.method("set_startWidth").invoke(0.04);
