@@ -2548,17 +2548,6 @@ Il2Cpp.perform(() => {
                 toolTip: "Returns you back to the main category."
             }),
             new ButtonInfo({
-                buttonText: "Fortnite Emote",
-                isTogglable: true,
-                enableMethod: () => {
-                    const ok = emoteStart();
-                    sendNotification(ok ? "Fortnite Emote on" : "Fortnite Emote: no rig", ok ? 3 : 8);
-                },
-                method: () => emoteTick(),
-                disableMethod: () => emoteStop(),
-                toolTip: "Dances your rig on this screen, and plays the track through your mic so the room hears it.",
-            }),
-            new ButtonInfo({
                 buttonText: "Spawn Hoverboard",
                 method: () => {
                     GTPlayer.method("SetHoverAllowed").invoke(true, true);
@@ -5792,12 +5781,6 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("tagged look tick", e);
-            }
-            try {
-                emoteTick();
-            }
-            catch (e) {
-                errOnce("emote tick", e);
             }
             try {
                 if (GunPointer != null) {
@@ -10150,9 +10133,6 @@ Il2Cpp.perform(() => {
         return { go, tr, mat, k: {} };
     }
     let laser = null, laserOn = false;
-    // a bright marker where the beam lands, so the menu can be seen and pressed
-    // with the hand instead of the beam ending nowhere
-    let handCursor = null;
     // The beam starts out where the hand points instead of sitting on top of it,
     // and is twisted 90 degrees to the left around its own length.
     const POINTER_START = 0.0;
@@ -10164,8 +10144,6 @@ Il2Cpp.perform(() => {
                 call(laser.go, "SetActive", false);
                 laserOn = false;
             }
-            if (handCursor && alive(handCursor.go))
-                call(handCursor.go, "SetActive", false);
             return;
         }
         if (laser && !alive(laser.go))
@@ -10214,33 +10192,6 @@ Il2Cpp.perform(() => {
         call(laser.tr, "set_position", v3(mid[0], mid[1], mid[2]));
         call(laser.tr, "set_rotation", qt(quatFromBasis(r, u, b.f)));
         call(laser.tr, "set_localScale", v3(0.003, 0.003, L));
-        // the marker at the end of the beam: this is what shows where the hand
-        // points on the menu, so a row can be aimed at and pressed with it
-        if (!handCursor) {
-            if (budget <= 0)
-                return;
-            budget--;
-            try {
-                handCursor = makeQuad("imgui_hand_cursor", 0);
-                persist(handCursor.go);
-                if (handCursor.mat)
-                    call(handCursor.mat, "set_renderQueue", Q_LASER);
-                call(handCursor.tr, "set_localScale", v3(0.035, 0.035, 0.035));
-            }
-            catch (e) {
-                errOnce("hand cursor", e);
-                return;
-            }
-        }
-        if (handCursor && alive(handCursor.go)) {
-            call(handCursor.go, "SetActive", true);
-            const end = add(o, mul(d, L));
-            call(handCursor.tr, "set_position", v3(end[0], end[1], end[2]));
-            if (handCursor.mat && !same4(handCursor.k.col, C.Cursor)) {
-                call(handCursor.mat, "set_color", col(C.Cursor));
-                handCursor.k.col = C.Cursor;
-            }
-        }
     }
     let budgetHit = false;
     // ---- Fortnite emote wheel ------------------------------------------------
@@ -10571,64 +10522,41 @@ Il2Cpp.perform(() => {
             return false;
         }
         const d = sub(lp, hp.p), dist = len(d), c = dot(norm(d), norm(hp.f));
-        // Looking at your left wrist means a hand that is low, out in front and
-        // looked down on. A hand that merely passed near your face used to trip
-        // this and open the menu at random, so the hand has to be below the head
-        // and held there for longer before it counts.
-        const low = d[1] < -0.12;
-        const at = c > 0.93 && dist > 0.25 && dist < 0.6 && low;
         if (!gestureOn) {
-            gestureT = at ? gestureT + dt : 0;
-            if (gestureT > 0.6) {
+            gestureT = c > 0.9 && dist < 0.65 ? gestureT + dt : 0;
+            if (gestureT > 0.35) {
                 gestureOn = true;
                 gestureT = 0;
             }
         }
         else {
-            // it lets go a little more easily than it caught
-            gestureT = c < 0.8 || !low ? gestureT + dt : 0;
-            if (gestureT > 0.25) {
+            gestureT = c < 0.45 || dist > 0.9 ? gestureT + dt : 0;
+            if (gestureT > 0.5) {
                 gestureOn = false;
                 gestureT = 0;
             }
         }
         return gestureOn;
     }
-    // The menu button, read every way this build might carry it: the game's own
-    // input poller (the same button that opens the game's computer), OVRInput,
-    // HurricaneVR, the old Unity input, and the left stick press. Any of them
-    // opens the menu, because which one answers differs from build to build.
-    function menuButtonDown() {
-        let down = false;
-        const gp = globalThis.__modsPoller;
-        const p = gp ? gp() : null;
-        if (p != null)
-            try {
-                down = down || !!p.field("leftControllerPrimaryButton").value;
-            }
-            catch (_) { }
-        try {
-            down = down || !!ovrX();
-        }
-        catch (_) { }
-        try {
-            down = down || !!hvrX();
-        }
-        catch (_) { }
-        try {
-            down = down || !!legacyKey(KEY_X);
-        }
-        catch (_) { }
-        return down;
-    }
     function readOpen(dt) {
-        // the left X press is handled in the frame loop as a toggle; this is the
-        // look-at-your-wrist gesture, which opens the menu and leaves it open
+        // back the way it was: X (or OVRInput / HurricaneVR) opens it, the wrist
+        // look opens it, and the Open With setting decides hold from toggle
+        if (ovr.btn || hvrReady()) {
+            openSrc = "X (" + [ovr.btn ? "OVRInput" : "", hvr.inputs ? "HurricaneVR" : ""].filter(s => s).join(" + ") + ")";
+            return ovrX() || hvrX();
+        }
+        if (legacyOK !== false && legacyGetKey) {
+            const x = legacyKey(KEY_X);
+            if (legacyOK) {
+                openSrc = "X (Unity input)" + (OPEN_GESTURE ? " or wrist gesture" : "");
+                return x || (OPEN_GESTURE && wristGesture(dt));
+            }
+        }
         if (OPEN_GESTURE && leftT) {
             openSrc = "look at your left wrist";
             return wristGesture(dt);
         }
-        openSrc = "left X or menu() in the REPL";
+        openSrc = "menu() in the REPL";
         return null;
     }
     function choosePointer() {
@@ -10756,40 +10684,16 @@ Il2Cpp.perform(() => {
         // Every path is held off for a moment after the menu changes, so a
         // button that chatters or a hand that passes the head cannot flip it
         // open again, and pressing X can always shut it.
-        const lx = menuButtonDown();
-        // the cooldown runs on the wall clock: the game's own clock starts at
-        // zero and stayed there, and a cooldown measured on it never expired,
-        // which is what stopped the menu opening at all
-        let nowMs = Date.now();
-        if (nowMs > openCooldownUntil) {
-            if (setHold.v === 0) {
-                menuOpen = lx || menuForced;
-            }
-            else if (lx && !xPrev) {
+        const x = readOpen(dt);
+        if (x !== null) {
+            if (setHold.v === 0 || openSrc.startsWith("look"))
+                menuOpen = x || menuForced;
+            else if (x && !xPrev) {
                 menuOpen = !menuOpen;
                 menuForced = menuOpen;
-                gestureOpened = false;
-                openSrc = "menu button";
-                openCooldownUntil = nowMs + 250;
             }
+            xPrev = x;
         }
-        xPrev = lx;
-        // the wrist look shows the menu while it is looked at, and when it ends
-        // the menu goes back to whatever the X toggle says
-        const g = readOpen(dt);
-        nowMs = Date.now();
-        if (g && !gPrev && nowMs > openCooldownUntil) {
-            menuOpen = true;
-            gestureOpened = true;
-            openSrc = "look at your left wrist";
-            openCooldownUntil = nowMs + 300;
-        }
-        else if (!g && gPrev && gestureOpened) {
-            gestureOpened = false;
-            menuOpen = menuForced;
-            openCooldownUntil = Date.now() + 300;
-        }
-        gPrev = g;
         // while the menu stays shut, one line every ten seconds says why: which
         // open path this build found, and whether the rig and hands it needs are
         // in place
@@ -10894,14 +10798,6 @@ Il2Cpp.perform(() => {
             lastFull.x = mouseX;
             lastFull.y = mouseY;
             lastRenderedOpen = menuOpen;
-            // the emote wheel is drawn whether or not the menu is open: the left
-            // stick press opens it and letting go on a slot emotes
-            try {
-                drawWheelFrame();
-            }
-            catch (e) {
-                errOnce("emote wheel", e);
-            }
             if (menuOpen) {
                 try {
                     drawMenu(ui);
