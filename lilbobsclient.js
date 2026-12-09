@@ -10299,16 +10299,23 @@ Il2Cpp.perform(() => {
             return false;
         }
         const d = sub(lp, hp.p), dist = len(d), c = dot(norm(d), norm(hp.f));
+        // Looking at your left wrist means a hand that is low, out in front and
+        // looked down on. A hand that merely passed near your face used to trip
+        // this and open the menu at random, so the hand has to be below the head
+        // and held there for longer before it counts.
+        const low = d[1] < -0.12;
+        const at = c > 0.93 && dist > 0.25 && dist < 0.6 && low;
         if (!gestureOn) {
-            gestureT = c > 0.9 && dist < 0.65 ? gestureT + dt : 0;
-            if (gestureT > 0.35) {
+            gestureT = at ? gestureT + dt : 0;
+            if (gestureT > 0.6) {
                 gestureOn = true;
                 gestureT = 0;
             }
         }
         else {
-            gestureT = c < 0.45 || dist > 0.9 ? gestureT + dt : 0;
-            if (gestureT > 0.5) {
+            // it lets go a little more easily than it caught
+            gestureT = c < 0.8 || !low ? gestureT + dt : 0;
+            if (gestureT > 0.25) {
                 gestureOn = false;
                 gestureT = 0;
             }
@@ -10392,7 +10399,7 @@ Il2Cpp.perform(() => {
         }
     }
 
-    let openDiagAt = 0;
+    let openDiagAt = 0, openCooldownUntil = 0, gestureOpened = false;
     function tick() {
         // Each step is guarded on its own. A throw in any of them used to leave
         // tick() on the spot, which also skipped opening, pointing and drawing,
@@ -10457,26 +10464,40 @@ Il2Cpp.perform(() => {
         const now = Date.now(), dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
         lastTickMs = now;
         // X on the left controller toggles the menu open and shut - that is the
-        // button this menu opens with. The wrist look still opens it, and the
-        // Open With setting turns the X into hold-to-show if that is wanted.
+        // button this menu opens with. The wrist look shows it while the gesture
+        // lasts, and the Open With setting turns the X into hold-to-show.
+        //
+        // Every path is held off for a moment after the menu changes, so a
+        // button that chatters or a hand that passes the head cannot flip it
+        // open again, and pressing X can always shut it.
         const lx = leftX();
-        if (setHold.v === 0)
-            menuOpen = lx || menuForced;
-        else if (lx && !xPrev) {
-            menuOpen = !menuOpen;
-            menuForced = menuOpen;
-            openSrc = "left X";
+        if (time > openCooldownUntil) {
+            if (setHold.v === 0) {
+                menuOpen = lx || menuForced;
+            }
+            else if (lx && !xPrev) {
+                menuOpen = !menuOpen;
+                menuForced = menuOpen;
+                gestureOpened = false;
+                openSrc = "left X";
+                openCooldownUntil = time + 0.3;
+            }
         }
         xPrev = lx;
-        // The wrist look only shows the menu while the gesture lasts: it used to
-        // force the menu open on every frame it was held, so pressing X could
-        // not close it. When the gesture ends the menu goes back to whatever
-        // the toggle says it should be.
+        // the wrist look shows the menu while it is looked at, and when it ends
+        // the menu goes back to whatever the X toggle says
         const g = readOpen(dt);
-        if (g)
+        if (g && !gPrev && time > openCooldownUntil) {
             menuOpen = true;
-        else if (gPrev)
+            gestureOpened = true;
+            openSrc = "look at your left wrist";
+            openCooldownUntil = time + 0.3;
+        }
+        else if (!g && gPrev && gestureOpened) {
+            gestureOpened = false;
             menuOpen = menuForced;
+            openCooldownUntil = time + 0.3;
+        }
         gPrev = g;
         // while the menu stays shut, one line every ten seconds says why: which
         // open path this build found, and whether the rig and hands it needs are
