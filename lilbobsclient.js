@@ -6054,7 +6054,11 @@ Il2Cpp.perform(() => {
         // directly from that block threw on the first frame, and the menu never
         // opened because of it.
         globalThis.__modsGlobalsFrame = globalsFrame;
-        globalThis.__modsRoomName = roomName;
+        // the hand transforms, for the pointer: handed over so the menu can be
+        // pointed at with the right controller even when the hands are not found
+        // by name, and read live so a re-looked-up hand is used
+        globalThis.__modsLeftHand = () => leftHandTransform;
+        globalThis.__modsRightHand = () => rightHandTransform;        globalThis.__modsRoomName = roomName;
         globalThis.__modsPoller = getPoller;
         globalThis.__modsRoomReset = () => {
             rigListCache = null;
@@ -7053,8 +7057,11 @@ Il2Cpp.perform(() => {
                 }
             }
         }
-        leftT = rig.left;
-        rightT = rig.right;
+        // the game's own hand transforms, from the other half of the script: the
+        // pointer uses them when the hands were not found by name, which is what
+        // left the right controller unable to point the menu at all
+        leftT = rig.left ?? (globalThis.__modsLeftHand ? globalThis.__modsLeftHand() : null);
+        rightT = rig.right ?? (globalThis.__modsRightHand ? globalThis.__modsRightHand() : null);
     }
     function headT() { return rig.head ?? leftT; }
     function headPose(withUp = false) {
