@@ -1,10 +1,10 @@
-// lilbobsgtag - Combined v22
+// lilbobs client - Combined v23
 // Merged: ii's Quest Menu features + lilbobs improvements
 // TypeScript source for Frida / Il2Cpp
 //
-// Version counts up by one with every build that ships. Current: 22.
-// The file name carries it too: lilbobsgtagv<version>.ts, so this build
-// ships as lilbobsgtagv22.ts and the next as lilbobsgtagv23.ts.
+// Version counts up by one with every build that ships. Current: 23.
+// The file name carries it too: lilbobsclientv<version>.ts, so this build
+// ships as lilbobsclientv23.ts and the next as lilbobsclientv24.ts.
 //
 // Fixes in this build:
 //   - The script no longer dies at boot when the game has not loaded yet.
@@ -39,7 +39,7 @@ declare const Il2Cpp: any;
 declare const console: any;
 declare const Java: any;
 
-const version = "22";
+const version = "23";
 let boardMaterial: any = null;
 let buttonClickDelay = 0.0;
 let menu: any = null;
