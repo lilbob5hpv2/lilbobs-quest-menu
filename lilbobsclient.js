@@ -710,6 +710,7 @@ Il2Cpp.perform(() => {
         // timeline and paused the colour RPC for minutes. frameCount never
         // resets, and a room change re-arms an immediate send into the new room.
         let rgbMonkeNextSend = 0;
+        let rgbMonkeNextSave = 0;
         let rgbMonkeRoom = null;
         function hueToRgb(h) {
             const i = Math.floor(h * 6) % 6;
@@ -786,6 +787,9 @@ Il2Cpp.perform(() => {
                     for (const m of klass.methods) {
                         if (!/noob ?material|initiali[sz]e ?noob/i.test(m.name))
                             continue;
+                        // one line per candidate, so a build the colour still
+                        // will not travel on shows exactly what it offered
+                        console.log("[Lilbobs Client] colour candidate " + klass.name + "." + m.name + " (" + m.parameterCount + " args)");
                         if (/^rpc_/i.test(m.name)) {
                             // the Local/Offline handlers only repaint the
                             // sender's own rig, so they are not the broadcast
@@ -819,13 +823,44 @@ Il2Cpp.perform(() => {
         // seen by everyone. That is the first path tried here; the game's own
         // sender and the bare PhotonView are the fallbacks for builds that no
         // longer carry that wrapper.
+        // Boxing the floats is the part that decides whether anyone else sees
+        // the colour. A plain JS number in a System.Object[] arrives as a double,
+        // the receiving [PunRPC] takes floats, the cast throws on *their* client
+        // and the colour is dropped - the sender sees no error at all. That is
+        // exactly a colour that only shows up after a hop, when the room re-reads
+        // the saved shade on join. Il2Cpp.reference(..., FLOAT) boxes correctly,
+        // but it is not there in every bridge build, and the old fallback boxed
+        // doubles, i.e. the broken case. So box by hand first: System.Single is a
+        // value type whose only field is m_value, and object_new on it returns a
+        // boxed instance. No bridge API beyond class/field is needed.
+        let colorBoxHow = "not boxed yet";
+        function boxFloat(v) {
+            const single = Il2Cpp.corlib.class("System.Single");
+            const boxed = single.new();
+            boxed.field("m_value").value = v;
+            return boxed;
+        }
         function floatArray(values) {
             try {
-                return Il2Cpp.array(SystemObject, values.map((v) => Il2Cpp.reference(v, Il2Cpp.Type.Enum.FLOAT)));
+                const arr = Il2Cpp.array(SystemObject, values.map(boxFloat));
+                colorBoxHow = "System.Single";
+                return arr;
             }
-            catch (_) {
-                return Il2Cpp.array(SystemObject, values);
+            catch (e) {
+                logColorSend("box single", e);
             }
+            try {
+                const arr = Il2Cpp.array(SystemObject, values.map((v) => Il2Cpp.reference(v, Il2Cpp.Type.Enum.FLOAT)));
+                colorBoxHow = "reference FLOAT";
+                return arr;
+            }
+            catch (e) {
+                logColorSend("box reference", e);
+            }
+            // last resort only: doubles, which a float RPC drops on receipt
+            colorBoxHow = "raw doubles (colour will not arrive)";
+            logColorSend("box", "no float boxing available on this bridge");
+            return Il2Cpp.array(SystemObject, values);
         }
         // one line per failing path, not one per frame
         const colorSendLogged = {};
@@ -835,12 +870,20 @@ Il2Cpp.perform(() => {
             colorSendLogged[what] = true;
             console.log("[Lilbobs Client] colour " + what + ": " + e);
         }
+        // Every route that can carry the colour is sent, not just the first one
+        // that does not throw: a wrong RPC name fails on the receiving client,
+        // so the sender sees no error and a single guessed route silently does
+        // nothing, which again looks like "only works on a hop". The sends are
+        // once a second at most, so the extra attempts cost nothing.
         function sendColor(color) {
             if (!inRoom())
                 return false;
             const rgb = [clampColor(color[0]), clampColor(color[1]), clampColor(color[2])];
             const path = resolveColorSend();
-            const name = path.rpc || "RPC_InitializeNoobMaterial";
+            const names = [];
+            for (const n of [path.rpc, "RPC_InitializeNoobMaterial", "InitializeNoobMaterial"])
+                if (n && names.indexOf(n) < 0)
+                    names.push(n);
             let rig = null;
             try {
                 rig = GorillaTagger.method("get_myVRRig").invoke();
@@ -850,17 +893,20 @@ Il2Cpp.perform(() => {
             catch (e) {
                 logColorSend("rig", e);
             }
+            let sent = false;
             // 1. the rig's own SendRPC wrapper, the call the TypeScript menu
             //    makes: it resolves the overload and takes the arg array as is
             if (rig) {
-                try {
-                    rig.method("SendRPC", 3)
-                        .overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
-                        .invoke(Il2Cpp.string(name), 0, floatArray(rgb));
-                    return true;
-                }
-                catch (e) {
-                    logColorSend("send", e);
+                for (const name of names) {
+                    try {
+                        rig.method("SendRPC", 3)
+                            .overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                            .invoke(Il2Cpp.string(name), 0, floatArray(rgb));
+                        sent = true;
+                    }
+                    catch (e) {
+                        logColorSend("send " + name, e);
+                    }
                 }
             }
             // 2. the game's own sender: it builds the RPC arguments itself, so
@@ -869,27 +915,33 @@ Il2Cpp.perform(() => {
                 try {
                     (path.onTagger ? GorillaTagger : rig).method(path.sender, 3)
                         .invoke(rgb[0], rgb[1], rgb[2]);
-                    return true;
+                    sent = true;
                 }
                 catch (e) {
                     logColorSend("sender", e);
                 }
             }
-            // 3. the rig's PhotonView, for a rig that has neither wrapper
-            if (!rig)
-                return false;
-            try {
+            // 3. the rig's PhotonView, for a rig whose wrapper is missing
+            if (rig) {
                 const view = rigPhotonView(rig);
-                if (!view)
-                    return false;
-                view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
-                    .invoke(Il2Cpp.string(name), 0, floatArray(rgb));
-                return true;
+                if (view) {
+                    for (const name of names) {
+                        try {
+                            view.method("RPC", 4).overload("System.String", "Photon.Pun.RpcTarget", "System.Object[]")
+                                .invoke(Il2Cpp.string(name), 0, floatArray(rgb));
+                            sent = true;
+                        }
+                        catch (e) {
+                            logColorSend("view " + name, e);
+                        }
+                    }
+                }
             }
-            catch (e) {
-                logColorSend("view", e);
-                return false;
-            }
+            // flush straight away, so the shade moves this frame instead of
+            // waiting for Photon's next flush
+            if (sent)
+                sendAllOutgoing();
+            return sent;
         }
         // Send === false paints this client only.
         function setPlayerColor(color, send = true) {
@@ -2425,14 +2477,15 @@ Il2Cpp.perform(() => {
                 isTogglable: true,
                 toolTip: "Cycles your colour through the rainbow. Your rig is painted every frame and the colour goes to everyone once a second.",
                 enableMethod: () => {
-                    // paint and send straight away, and say which VRRig path this
-                    // build offered, so a build where the colour still will not
-                    // travel shows it in the log
+                    // paint, save and send straight away, and say which VRRig
+                    // path this build offered, so a build where the colour still
+                    // will not travel shows it in the log
                     const path = resolveColorSend();
                     const rgb = hueToRgb(rgbMonkeHue);
                     paintRig(rgb);
+                    saveColor(rgb);
                     const sent = inRoom() ? sendColor(rgb) : false;
-                    sendNotification("RGB Monke: " + path.path + (sent ? ", sent" : ", no room"));
+                    sendNotification("RGB Monke: " + path.path + " via " + colorBoxHow + (sent ? ", sent" : ", no room"));
                 },
                 method: () => {
                     rgbMonkeHue = (rgbMonkeHue + 0.06 * Math.max(0.001, deltaTime)) % 1.0;
@@ -2457,8 +2510,15 @@ Il2Cpp.perform(() => {
                             saveColor(rgb);
                         }
                     }
-                    // the network about once a second (the disk is written only
-                    // when the toggle is switched off and once per hop)
+                    // The saved shade is what a hop re-reads on join, so keep it
+                    // recent: one disk write every few seconds, never per frame
+                    // (the per-frame write is what made this stutter before).
+                    if (frameCount >= rgbMonkeNextSave) {
+                        rgbMonkeNextSave = frameCount + 300;
+                        saveColor(rgb);
+                    }
+                    // the network about once a second, on every route the build
+                    // answers to
                     if (frameCount >= rgbMonkeNextSend && sendColor(rgb))
                         rgbMonkeNextSend = frameCount + 60;
                 },
