@@ -5241,6 +5241,46 @@ Il2Cpp.perform(() => {
                     return f;
             return null;
         }
+        // A beat of the menu's own for when there is no track in the folder: a
+        // short loop is written into an AudioClip and handed to the same mic
+        // route the soundboard uses, so the emote always makes a sound.
+        let emoteBeatClip = null;
+        function emoteSyntheticClip(bpm) {
+            if (emoteBeatClip && !emoteBeatClip.handle.isNull())
+                return emoteBeatClip;
+            try {
+                const clipCls = soundboardFindClass("UnityEngine.AudioClip") ?? cls(UnityEngineCore, "UnityEngine.AudioClip");
+                if (!clipCls)
+                    return null;
+                const rate = 44100, secs = 4, n = rate * secs;
+                const clip = clipCls.method("Create", 5)
+                    .overload("System.String", "System.Int32", "System.Int32", "System.Int32", "System.Boolean")
+                    .invoke(Il2Cpp.string("emote beat"), n, 1, rate, false);
+                if (!clip || clip.isNull())
+                    return null;
+                const fa = soundboardFloatArray(n);
+                if (!fa || !fa.base)
+                    return null;
+                const buf = new Float32Array(n), bps = Math.max(0.5, bpm) / 60;
+                for (let i = 0; i < n; i++) {
+                    const t = i / rate, b = t * bps, on = b - Math.floor(b), off = (b + 0.5) % 1;
+                    // a kick on the beat, a hat between them, and a bass note under it
+                    const kick = Math.exp(-on * 16) * Math.sin(2 * Math.PI * 58 * t);
+                    const bass = Math.sin(2 * Math.PI * 110 * t) * 0.35 * Math.exp(-on * 2.2);
+                    const hat = Math.exp(-off * 46) * (((i * 1103515245) & 0xffff) / 32768 - 1) * 0.25;
+                    const v = (kick * 0.7 + bass + hat) * 0.6;
+                    buf[i] = v < -1 ? -1 : v > 1 ? 1 : v;
+                }
+                fa.base.writeByteArray(buf.buffer);
+                clip.method("SetData", 2).invoke(fa.arr, 0);
+                emoteBeatClip = clip;
+                return clip;
+            }
+            catch (e) {
+                console.log("[emote] beat: " + e);
+                return null;
+            }
+        }
         function emoteStart(index = 0) {
             if (!LocalRig || LocalRig.handle.isNull())
                 return false;
@@ -5264,10 +5304,17 @@ Il2Cpp.perform(() => {
             emote.t0 = time;
             emote.on = true;
             const file = emoteTrack(emote.i);
-            if (file)
+            if (file) {
                 soundboardPlay(file);
-            else
-                sendNotification("Fortnite Emote: no track in the soundboard folder (add one named \"" + e[0] + ".mp3\")", false, 8);
+            }
+            else {
+                // no track in the folder: the menu's own beat keeps it audible
+                const beat = emoteSyntheticClip(Math.round(60 * emote.bpm));
+                if (beat)
+                    soundboardRoute(beat);
+                else
+                    sendNotification("Fortnite Emote: no track and no audio clip on this build", false, 8);
+            }
             return true;
         }
         // the wheel hands an index over from its own block
