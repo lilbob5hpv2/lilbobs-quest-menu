@@ -6047,6 +6047,10 @@ Il2Cpp.perform(() => {
             }
         if (!font)
             log("no font found - text won't render");
+        // the background is built here, once, instead of in the middle of the
+        // first draw: the build writes 147k pixels
+        if (WINDOW_PATTERN)
+            patternUpdate(true);
         fontVer++;
         resReady = true;
         try {
@@ -9125,6 +9129,21 @@ Il2Cpp.perform(() => {
         }
     }
     function syncPattern(w) {
+        // the whole background is guarded: a mesh or a texture this build does
+        // not carry must cost the pattern, not the window it sits behind
+        try {
+            syncPatternInner(w);
+        }
+        catch (e) {
+            errOnce("pattern", e);
+            if (w.pattern)
+                try {
+                    setCull(w.pattern, true);
+                }
+                catch (_) { }
+        }
+    }
+    function syncPatternInner(w) {
         const want = setPattern.v && !w.hud && rectMode === "mesh" && !!getPatternTex();
         if (!want) {
             if (w.pattern)
@@ -9614,7 +9633,6 @@ Il2Cpp.perform(() => {
         // the open, pointer and draw half runs even when a mod or the config
         // above failed, so a broken feature cannot stop the menu from opening
         try {
-        patternUpdate();
         const now = Date.now(), dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
         lastTickMs = now;
         const x = readOpen(dt);
