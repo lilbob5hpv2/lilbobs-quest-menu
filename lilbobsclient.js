@@ -4823,7 +4823,7 @@ Il2Cpp.perform(() => {
         const SOUND_PAGE_SIZE = 18;
         const soundboard = {
             files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
-            request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0,
+            request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0, plainUrl: false,
             clip: null, audio: null, recorder: null, recorderOrig: null,
         };
         // ---- folder walking --------------------------------------------------
@@ -5114,6 +5114,13 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return type;
         }
+        // A file URI has to escape the characters a URL treats specially, and
+        // encodeURI leaves # and ? alone: a track whose name holds one was cut off
+        // there and the request looked for a file that is not there.
+        function soundboardFileUrl(path) {
+            const abs = path.startsWith("/") ? path : "/" + path;
+            return ("file://" + encodeURI(abs)).replace(/#/g, "%23").replace(/\?/g, "%3F");
+        }
         // Ask Unity for the clip. A container Unity cannot decode comes back as an
         // error, so the next AudioType for that extension is tried instead.
         function soundboardStart() {
@@ -5127,7 +5134,10 @@ Il2Cpp.perform(() => {
             while (soundboard.types.length) {
                 const type = soundboard.types.shift();
                 try {
-                    const url = "file://" + encodeURI(soundboard.path);
+                    // a file URI first, then the plain path: some builds answer
+                    // only one of the two, and the plain path is the other way
+                    // to hand a local file to Unity
+                    const url = soundboard.plainUrl ? soundboard.path : soundboardFileUrl(soundboard.path);
                     // the AudioType as the runtime's own enum member: a plain
                     // number is not what the two-argument overload takes, and it
                     // is what made the request throw before it was ever sent
@@ -5227,6 +5237,14 @@ Il2Cpp.perform(() => {
             if (error || !soundboardGetClip(req)) {
                 if (error)
                     soundboard.lastError = error;
+                // the AudioTypes were used up by the first attempt, so they are
+                // filled again from the extension for the retry; and a request
+                // that failed is tried again with the other kind of path, since
+                // a build can answer only one of the two
+                const dot = soundboard.path.lastIndexOf(".");
+                const ext = dot < 0 ? "" : soundboard.path.slice(dot + 1).toLowerCase();
+                soundboard.types = (SOUND_TYPES[ext] ?? [13, 20, 14]).slice();
+                soundboard.plainUrl = !soundboard.plainUrl;
                 if (soundboardStart())
                     return;
                 sendNotification("Can't decode " + soundboard.name + (soundboard.lastError ? " - " + soundboard.lastError : ""), false, 10);
@@ -5482,6 +5500,14 @@ Il2Cpp.perform(() => {
                     soundboard.audio.method("Stop").invoke();
             }
             catch (_) { }
+            const req = soundboard.request;
+            if (req && !req.isNull())
+                try {
+                    // the request that was being decoded is let go, so its memory
+                    // and its download handler do not pile up
+                    req.method("Dispose").invoke();
+                }
+                catch (_) { }
             const rec = soundboard.recorder;
             if (rec && !rec.handle.isNull()) {
                 try {
@@ -5491,6 +5517,12 @@ Il2Cpp.perform(() => {
                 try {
                     if (soundboard.recorderOrig != null)
                         rec.method("set_SourceType").invoke(soundboard.recorderOrig);
+                }
+                catch (_) { }
+                // the recording is restarted, so the microphone is picked up
+                // again instead of the recorder staying on the old clip
+                try {
+                    rec.method("RestartRecording", 1).invoke(true);
                 }
                 catch (_) { }
             }
