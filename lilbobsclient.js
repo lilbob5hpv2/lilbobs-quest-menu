@@ -272,6 +272,7 @@ function drawMenu(ui) {
     // the layout of the panel in the reference picture.
     const infoSel = MOD_TABS.length, setSel = MOD_TABS.length + 1;
     ui.sidebarBegin();
+    const prevSel = menuSel;
     for (let i = 0; i < MOD_TABS.length; i++)
         if (ui.sidebarItem(MOD_TABS[i].title, menuSel === i))
             menuSel = i;
@@ -279,7 +280,13 @@ function drawMenu(ui) {
         menuSel = infoSel;
     if (ui.sidebarItem("Settings", menuSel === setSel))
         menuSel = setSel;
+    // a page that is opened at the top, not where the last one was left
+    if (menuSel !== prevSel)
+        ui.pageReset();
     ui.sidebarEnd();
+    // the page is clipped to the panel and scrolls inside it, so it follows the
+    // height the menu is set to
+    ui.beginPage();
     if (menuSel >= setSel)
         ui.settings();
     else if (menuSel === infoSel)
@@ -294,6 +301,7 @@ function drawMenu(ui) {
                 drawMods(ui, tab.mods);
         }
     }
+    ui.endPage();
     ui.end();
 }
 function drawHud(hud) {
@@ -9736,12 +9744,88 @@ Il2Cpp.perform(() => {
         const w = cur;
         if (!w)
             return;
-        // the page stays indented past the column: clearing the indent here is
-        // what drew the mod rows on top of the category list
         w.cy = style.titleH + style.pad;
         w.rowY = w.cy;
         w.rowH = 0;
         w.sameLine = false;
+    }
+    // The page is clipped to the panel and scrolls inside it, so a page taller
+    // than the menu runs on behind the panel's edge instead of out under it -
+    // that is what happened to the settings page when Menu Height was smaller
+    // than its rows.
+    function beginPage() {
+        const w = cur;
+        if (!w)
+            return;
+        const fixed = Math.max(0, Math.min(900, setHeight.v | 0));
+        const minH = style.titleH + style.pad * 2;
+        w.indent = style.sidebarW + style.pad;
+        w.cy = style.titleH + style.pad;
+        w.rowY = w.cy;
+        w.rowH = 0;
+        w.sameLine = false;
+        if (fixed <= minH) {
+            // the panel fits its rows, so there is nothing to clip or scroll
+            w.clipOn = false;
+            w.scrollTarget = w.scroll = 0;
+            w.sbVisible = false;
+            return;
+        }
+        w.clipOn = true;
+        w.clipTop = style.titleH + style.pad;
+        w.clipBot = fixed - style.pad;
+    }
+    function endPage() {
+        const w = cur;
+        if (!w || !w.clipOn)
+            return;
+        const pageH = Math.max(1, w.clipBot - w.clipTop);
+        const used = Math.max(0, w.cy - w.clipTop);
+        const maxScroll = Math.max(0, used - pageH);
+        if (io.scroll && (mouseWin === w || (!mouseWin && w.order === 0)))
+            w.scrollTarget += io.scroll;
+        if (io.pressed && mouseWin === w && mouseY >= w.clipTop && mouseY < w.clipBot)
+            scrollDrag = { win: w, y: mouseY, start: w.scrollTarget, on: false };
+        if (scrollDrag && scrollDrag.win === w) {
+            if (!io.down)
+                scrollDrag = null;
+            else if (mouseWin === w) {
+                const dy = mouseY - scrollDrag.y;
+                if (!scrollDrag.on && maxScroll > 0 && Math.abs(dy) > 14 && !isDragWidget(activeId)) {
+                    scrollDrag.on = true;
+                    activeId = "##scrolldrag";
+                    activeWin = w;
+                }
+                if (scrollDrag.on)
+                    w.scrollTarget = w.scroll = scrollDrag.start - dy;
+            }
+        }
+        w.scrollTarget = Math.max(0, Math.min(maxScroll, w.scrollTarget));
+        w.scroll += (w.scrollTarget - w.scroll) * 0.35;
+        if (Math.abs(w.scrollTarget - w.scroll) < 0.5)
+            w.scroll = w.scrollTarget;
+        if (maxScroll > 0) {
+            const trackH = pageH - 14, tx = w.W - style.pad - 8;
+            const thumbH = Math.max(28, trackH * pageH / Math.max(pageH, used));
+            const sid = w.title + "/##sb";
+            const ty = w.clipTop + 7 + (trackH - thumbH) * (w.scroll / maxScroll);
+            const sb = behavior(sid, tx - 6, ty, 20, thumbH);
+            if (sb.hov && io.pressed && activeId === sid)
+                sbGrab = mouseY - ty;
+            if (sb.held) {
+                const want = (mouseY - sbGrab - w.clipTop - 7) / Math.max(1, trackH - thumbH);
+                w.scrollTarget = w.scroll = Math.max(0, Math.min(maxScroll, want * maxScroll));
+            }
+            R(tx, w.clipTop + 7, 6, trackH, C.FrameBg, L_FRAME, 0, 3);
+            R(tx, ty, 6, thumbH, sb.held ? C.SliderFillActive : sb.hov ? C.SliderGrab : C.SliderFill, L_FILL, 0, 3);
+            w.sbVisible = true;
+        }
+        else {
+            w.scrollTarget = w.scroll = 0;
+            w.sbVisible = false;
+        }
+        w.clipOn = false;
+        w.cy = w.clipBot + style.pad;
     }
     // the page heading, larger than a row label
     function heading(s) {
@@ -9755,7 +9839,11 @@ Il2Cpp.perform(() => {
         begin, end, text, textColored: (c, s) => text(s, c), textDisabled: (s) => text(s, C.TextDisabled),
         button, checkbox, sliderFloat, sliderInt, combo, collapsingHeader, separator, spacing, sameLine, indent, unindent,
         progressBar, beginTabBar, tabItem, endTabBar, settings, info, notify, confirm, openUrl, style, ref,
-        sidebarBegin, sidebarItem, sidebarEnd, heading,
+        sidebarBegin, sidebarItem, sidebarEnd, beginPage, endPage, heading,
+        pageReset: () => { const w = wins.get(MENU_TITLE); if (w) {
+            w.scroll = 0;
+            w.scrollTarget = 0;
+        } },
         pluginsTab, plugins: () => filePlugins(), pluginPage,
         theme: (name) => applyTheme(name), themes: () => THEME_NAMES.slice(),
         fonts: () => loadedFonts.map(f => f.name),
