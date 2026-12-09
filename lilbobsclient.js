@@ -109,6 +109,8 @@ const EXTRA_FRAME_HOOKS = ["HurricaneVR.Framework.Core.Player.HVRPlayerControlle
 const POINTER_MODE = "auto";
 const OPEN_GESTURE = true;
 const POKE_REACH = 0.06;
+// the pointer and the cursor start at the fingers, not at the top of the hand
+const FINGER_REACH = 0.09;
 const CONTROLLER_COMPONENTS = [
     "UnityEngine.SpatialTracking.TrackedPoseDriver", "UnityEngine.InputSystem.XR.TrackedPoseDriver",
     "UnityEngine.XR.Interaction.Toolkit.ActionBasedController", "UnityEngine.XR.Interaction.Toolkit.XRController",
@@ -1748,12 +1750,30 @@ Il2Cpp.perform(() => {
             }
             catch (_) { }
         }
+        // The hands hand back the top of the hand; the pointer beam and the guns
+        // belong at the fingers instead, so they start a little way out along the
+        // hand's own forward axis.
+        const FINGER_REACH = 0.09;
+        function fingerPos(hand) {
+            if (!hand)
+                return null;
+            try {
+                const p = hand.method("get_position").invoke();
+                const f = hand.method("get_forward").invoke();
+                if (!p || !f)
+                    return p;
+                return Vector3.method("op_Addition", 2).invoke(p, Vector3.method("op_Multiply", 2).invoke(f, FINGER_REACH));
+            }
+            catch (_) {
+                return null;
+            }
+        }
         let gunLocked = false;
         let lockTarget = null;
         let GunPointer = null;
         let GunLine = null;
         function renderGun(overrideLayerMask = null) {
-            const StartPosition = rightHandTransform.method("get_position").invoke();
+            const StartPosition = fingerPos(rightHandTransform) ?? rightHandTransform.method("get_position").invoke();
             const Direction = rightHandTransform.method("get_forward").invoke();
             const DirectionDivided = Vector3.method("op_Division").invoke(Direction, 4);
             const rayStartPosition = Vector3.method("op_Addition").invoke(StartPosition, DirectionDivided);
@@ -1841,7 +1861,7 @@ Il2Cpp.perform(() => {
             return { ray: finalRay, gunPointer: GunPointer };
         }
         function renderGunLeft(overrideLayerMask = null) {
-            const StartPosition = leftHandTransform.method("get_position").invoke();
+            const StartPosition = fingerPos(leftHandTransform) ?? leftHandTransform.method("get_position").invoke();
             const Direction = leftHandTransform.method("get_forward").invoke();
             const DirectionDivided = Vector3.method("op_Division", 2).invoke(Direction, 4);
             const rayStartPosition = Vector3.method("op_Addition", 2).invoke(StartPosition, DirectionDivided);
@@ -7251,14 +7271,28 @@ Il2Cpp.perform(() => {
         const wr = winRadius();
         R(0, 0, w.W, w.H, fade(C.WindowBg, style.opacity), L_BG, 0, wr);
         // ---- moving dots ------------------------------------------------------
-        // A few small dots drift up through every window in the menu's own accent
-        // colour. They are rounded quads on the background layer, so they cost a
-        // handful of draws and need no texture.
-        const dotT = Date.now() / 1000, dotC = fade(C.Accent, 0.5);
-        for (let i = 0; i < 12; i++) {
+        // A few small dots drift up through every menu panel in the menu's own
+        // accent colour, joined by faint lines, and the nearest ones reach out to
+        // the cursor. They are rounded quads and thin lines on the background
+        // layer, so they need no texture, and the count is a setting. The HUD is
+        // not a menu panel, so it gets none.
+        if (!w.hud) {
+        const dotT = Date.now() / 1000, dotN = Math.max(0, Math.min(40, setDotCount.v | 0));
+        const dotC = fade(C.Accent, 0.5), linkC = fade(C.Accent, 0.22);
+        const dots = [];
+        for (let i = 0; i < dotN; i++) {
             const s = 2.5 + (i % 3);
             const x = (i * 0.271 + 0.07) * w.W + Math.sin(dotT * 0.5 + i * 1.7) * 10;
             const y = w.H - ((i * 0.173 + dotT * (0.03 + (i % 4) * 0.012)) % 1) * w.H;
+            dots.push([x, y, s]);
+        }
+        for (let i = 1; i < dots.length; i++)
+            line(dots[i - 1][0], dots[i - 1][1], dots[i][0], dots[i][1], 1.2, linkC, L_BG);
+        // the cursor is joined to every third dot, so the lines follow the pointer
+        if (mouseWin === w && mouseX >= 0)
+            for (let i = 0; i < dots.length; i += 3)
+                line(dots[i][0], dots[i][1], mouseX, mouseY, 1, linkC, L_BG);
+        for (const [x, y, s] of dots)
             R(x - s / 2, y - s / 2, s, s, dotC, L_BG, 0, s / 2);
         }
         R(0, 0, w.W, w.H, C.Border, L_FILL, 0, wr, ALL_CORNERS, TEX_RING);
@@ -8239,6 +8273,8 @@ Il2Cpp.perform(() => {
     // background: which look, and the colour that is written into its pixels
     const setPatStyle = ref(0), setPatColor = ref(0);
     const setPatR = ref(1), setPatG = ref(1), setPatB = ref(1);
+    // how many of the little dots drift on each panel
+    const setDotCount = ref(12);
     // Saved mod toggles are only switched back on while this is on. Every mod
     // that turns on hooks game methods, and doing that before you are in a room
     // is what made the menu crash on a lobby load.
@@ -8255,6 +8291,7 @@ Il2Cpp.perform(() => {
         spin: setSpin, pattern: setPattern, hud: setHud, laser: setLaser, openWith: setHold,
         patternStyle: setPatStyle, patternColor: setPatColor,
         patternR: setPatR, patternG: setPatG, patternB: setPatB,
+        menuDots: setDotCount,
         restoreMods: setRestoreMods,
     };
     let configUser = "default";
@@ -8503,6 +8540,7 @@ Il2Cpp.perform(() => {
         if (combo("Layout", setLayout, ["Rows"]))
             style.rows = true;
         checkbox("Background Pattern", setPattern, "pattern behind the menu");
+        sliderInt("Menu Dots", setDotCount, 0, 40);
         if (setPattern.v) {
             if (combo("Background Style", setPatStyle, PAT_STYLES))
                 patternUpdate(true);
@@ -9598,11 +9636,11 @@ Il2Cpp.perform(() => {
     }
     let dwell = { x: -1, y: -1, t: 0, fired: false };
     function pokeRay() {
-        let tip = get3(rightT, "get_position");
+        const base = get3(rightT, "get_position");
         const fwd = get3(rightT, "get_forward");
-        if (!tip || !fwd)
+        if (!base || !fwd)
             return null;
-        tip = add(tip, mul(fwd, POKE_REACH));
+        let tip = add(base, mul(fwd, FINGER_REACH + POKE_REACH));
         let best = null, bestD = 1e9;
         for (const w of wins.values()) {
             if (!w.wasVisible || !w.placed)
@@ -9743,8 +9781,10 @@ Il2Cpp.perform(() => {
         if (menuOpen) {
             try {
                 if (pointerMode === "ray" && rightT) {
-                    rayO = get3(rightT, "get_position");
+                    // the beam starts at the fingers, not at the top of the hand
+                    const rp = get3(rightT, "get_position");
                     rayD = get3(rightT, "get_forward");
+                    rayO = rp && rayD ? add(rp, mul(rayD, FINGER_REACH)) : rp;
                     if (rayD && RAY_PITCH_DEG !== 0) {
                         const up = get3(rightT, "get_up") ?? [0, 1, 0], a = RAY_PITCH_DEG * Math.PI / 180;
                         rayD = add(mul(rayD, Math.cos(a)), mul(up, -Math.sin(a)));
