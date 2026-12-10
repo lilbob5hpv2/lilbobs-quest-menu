@@ -4924,6 +4924,7 @@ Il2Cpp.perform(() => {
             files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
             request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0, plainUrl: false,
             clip: null, audio: null, recorder: null, recorderOrig: null, transmitOrig: undefined, until: 0,
+            lastType: 13, recWarned: false,
         };
         // ---- folder walking --------------------------------------------------
         // libc first: opendir/readdir need neither the Java bridge nor System.IO,
@@ -5155,25 +5156,43 @@ Il2Cpp.perform(() => {
                 console.log("[soundboard] nothing readable in " + soundboardMusicDir());
             return files.length;
         }
-        // The web-request classes live in their own assembly: find them by name in
-        // whichever assembly this build keeps them in.
+        // Class lookup with three passes, because a stripped build can move a
+        // type or drop it: exact name in every image first, then a scan by full
+        // name (which also catches a type kept under another assembly). Results
+        // are cached, misses included, since these are asked for on every play.
+        const soundboardClasses = new Map();
         function soundboardFindClass(name) {
-            try {
-                const asm = Il2Cpp.domain.assembly("UnityEngine.UnityWebRequestAudioModule");
-                const c = asm ? asm.image.class(name) : null;
-                if (c)
-                    return c;
-            }
-            catch (_) { }
+            if (soundboardClasses.has(name))
+                return soundboardClasses.get(name);
+            let found = null;
             for (const asm of Il2Cpp.domain.assemblies) {
                 try {
                     const c = asm.image.tryClass(name);
-                    if (c)
-                        return c;
+                    if (c) {
+                        found = c;
+                        break;
+                    }
                 }
                 catch (_) { }
             }
-            return null;
+            if (!found)
+                for (const asm of Il2Cpp.domain.assemblies) {
+                    try {
+                        for (const k of asm.image.classes) {
+                            if (k.fullName === name || k.name === name) {
+                                found = k;
+                                break;
+                            }
+                        }
+                    }
+                    catch (_) { }
+                    if (found)
+                        break;
+                }
+            soundboardClasses.set(name, found);
+            if (!found)
+                console.log("[soundboard] class not in this build: " + name);
+            return found;
         }
         // Take the string overload: the class also has (Uri, AudioType), and
         // handing it a string is what makes the call throw. Some builds only keep
@@ -5224,16 +5243,218 @@ Il2Cpp.perform(() => {
             const abs = path.startsWith("/") ? path : "/" + path;
             return "file://" + abs.split("/").map(encodeURIComponent).join("/");
         }
-        // Ask Unity for the clip. A container Unity cannot decode comes back as an
-        // error, so the next AudioType for that extension is tried instead.
-        function soundboardStart() {
+        // ---- what this build can load a file with -----------------------------
+        // GT is built with engine code stripping, so the web-audio classes are
+        // often gone (that is the "no UnityWebRequestMultimedia" line). Each
+        // route is probed once and the first that exists is used; when none
+        // does, WAV files are decoded here instead of by the engine.
+        const soundboardLoaders = { tried: false, kind: "", method: null, uwrm: null, req: null, dh: null, www: null };
+        function soundboardProbe() {
+            if (soundboardLoaders.tried)
+                return soundboardLoaders;
+            soundboardLoaders.tried = true;
             const uwrm = soundboardFindClass("UnityEngine.Networking.UnityWebRequestMultimedia");
             const m = uwrm ? soundboardGetAudioClip(uwrm) : null;
-            if (!m) {
-                soundboard.lastError = uwrm ? "no GetAudioClip" : "no UnityWebRequestMultimedia";
+            if (m) {
+                soundboardLoaders.kind = "webrequest";
+                soundboardLoaders.uwrm = uwrm;
+                soundboardLoaders.method = m;
+            }
+            else {
+                soundboardLoaders.req = soundboardFindClass("UnityEngine.Networking.UnityWebRequest");
+                soundboardLoaders.dh = soundboardFindClass("UnityEngine.Networking.DownloadHandlerAudioClip");
+                soundboardLoaders.www = soundboardFindClass("UnityEngine.WWW");
+                if (soundboardLoaders.req && soundboardLoaders.dh)
+                    soundboardLoaders.kind = "handler";
+                else if (soundboardLoaders.www)
+                    soundboardLoaders.kind = "www";
+                else
+                    soundboardLoaders.kind = "wav";
+            }
+            console.log("[soundboard] loader: " + soundboardLoaders.kind +
+                " (webrequest " + (uwrm ? "yes" : "no") +
+                ", handler " + (soundboardLoaders.dh ? "yes" : "no") +
+                ", www " + (soundboardLoaders.www ? "yes" : "no") +
+                ", audioclip " + (soundboardFindClass("UnityEngine.AudioClip") ? "yes" : "no") + ")");
+            return soundboardLoaders;
+        }
+        // ---- WAV, decoded here -------------------------------------------------
+        // No engine decoder needed: libc reads the bytes, the RIFF chunks are
+        // parsed in JS, and the samples go into an AudioClip created at runtime.
+        const wavLib = { tried: false, fopen: null, fseek: null, ftell: null, fread: null, fclose: null };
+        function wavLibReady() {
+            if (wavLib.tried)
+                return wavLib.fopen != null;
+            wavLib.tried = true;
+            try {
+                const fopen = soundboardExport("fopen");
+                const fseek = soundboardExport("fseek");
+                const ftell = soundboardExport("ftell");
+                const fread = soundboardExport("fread");
+                const fclose = soundboardExport("fclose");
+                if (fopen && fseek && ftell && fread) {
+                    wavLib.fopen = new NativeFunction(fopen, "pointer", ["pointer", "pointer"]);
+                    wavLib.fseek = new NativeFunction(fseek, "int", ["pointer", "int64", "int"]);
+                    wavLib.ftell = new NativeFunction(ftell, "int64", ["pointer"]);
+                    wavLib.fread = new NativeFunction(fread, "pointer", ["pointer", "size_t", "size_t", "pointer"]);
+                    wavLib.fclose = fclose ? new NativeFunction(fclose, "int", ["pointer"]) : null;
+                }
+            }
+            catch (e) {
+                console.log("[soundboard] wav libc: " + e);
+            }
+            return wavLib.fopen != null;
+        }
+        function wavReadFile(path) {
+            if (!wavLibReady())
+                throw new Error("no libc file read");
+            const fp = wavLib.fopen(Memory.allocUtf8String(path), Memory.allocUtf8String("rb"));
+            if (fp.isNull())
+                throw new Error("cannot open the file");
+            try {
+                wavLib.fseek(fp, 0, 2); // SEEK_END
+                const size = Number(wavLib.ftell(fp));
+                wavLib.fseek(fp, 0, 0); // SEEK_SET
+                if (!size || size < 44)
+                    throw new Error("file is too small");
+                const buf = Memory.alloc(size);
+                const got = Number(wavLib.fread(buf, 1, size, fp));
+                if (got < 44)
+                    throw new Error("short read (" + got + ")");
+                return new Uint8Array(buf.readByteArray(got));
+            }
+            finally {
+                if (wavLib.fclose)
+                    wavLib.fclose(fp);
+            }
+        }
+        function wavDecode(bytes) {
+            const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const tag = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+            if (bytes.length < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE")
+                throw new Error("not a RIFF/WAVE file");
+            let pos = 12, fmt = null, dataStart = -1, dataLen = 0;
+            while (pos + 8 <= bytes.length) {
+                const id = tag(pos);
+                const size = dv.getUint32(pos + 4, true);
+                const body = pos + 8;
+                if (id === "fmt " && body + 16 <= bytes.length) {
+                    fmt = {
+                        format: dv.getUint16(body, true),
+                        channels: dv.getUint16(body + 2, true),
+                        rate: dv.getUint32(body + 4, true),
+                        bits: dv.getUint16(body + 14, true),
+                    };
+                }
+                else if (id === "data") {
+                    dataStart = body;
+                    dataLen = Math.min(size, bytes.length - body);
+                }
+                pos = body + size + (size & 1);
+                if (fmt && dataStart >= 0)
+                    break;
+            }
+            if (!fmt || dataStart < 0)
+                throw new Error("no fmt/data chunk");
+            const ch = Math.max(1, fmt.channels | 0), bits = fmt.bits | 0, rate = fmt.rate | 0;
+            if (!rate)
+                throw new Error("bad sample rate");
+            const bytesPer = Math.max(1, bits >> 3);
+            const frames = Math.floor(dataLen / (bytesPer * ch));
+            if (!frames)
+                throw new Error("no samples");
+            const out = new Float32Array(frames * ch);
+            for (let i = 0, o = dataStart; i < out.length; i++, o += bytesPer) {
+                let v;
+                if (fmt.format === 3 && bits === 32)
+                    v = dv.getFloat32(o, true);
+                else if (bits === 8)
+                    v = (bytes[o] - 128) / 128;
+                else if (bits === 16)
+                    v = dv.getInt16(o, true) / 32768;
+                else if (bits === 24) {
+                    let s = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
+                    if (s & 0x800000)
+                        s |= -16777216;
+                    v = s / 8388608;
+                }
+                else if (bits === 32)
+                    v = dv.getInt32(o, true) / 2147483648;
+                else
+                    throw new Error("unsupported " + bits + "-bit wav");
+                out[i] = v;
+            }
+            return { rate, channels: ch, samples: out, frames };
+        }
+        function wavClip(bytes, name) {
+            const wav = wavDecode(bytes);
+            const clipCls = soundboardFindClass("UnityEngine.AudioClip");
+            if (!clipCls)
+                throw new Error("no AudioClip in this build");
+            const clip = clipCls.method("Create", 5)
+                .invoke(Il2Cpp.string(name), wav.frames, wav.channels, wav.rate, false);
+            if (!clip || clip.isNull())
+                throw new Error("AudioClip.Create returned null");
+            const made = soundboardFloatArray(wav.samples.length);
+            made.base.writeByteArray(wav.samples.buffer);
+            clip.method("SetData", 2).invoke(made.arr, 0);
+            return { clip, seconds: wav.frames / wav.rate };
+        }
+        function soundboardHandlerRequest(url, type) {
+            // the string overload, falling back to whichever one-argument Get
+            // this build kept (the other takes a Uri)
+            let req;
+            try {
+                req = soundboardLoaders.req.method("Get", 1).overload("System.String").invoke(Il2Cpp.string(url));
+            }
+            catch (_) {
+                req = soundboardLoaders.req.method("Get", 1).invoke(Il2Cpp.string(url));
+            }
+            const handler = soundboardLoaders.dh.alloc();
+            try {
+                handler.method(".ctor", 2).overload("System.String", "UnityEngine.AudioType")
+                    .invoke(Il2Cpp.string(url), soundboardAudioType(null, type));
+            }
+            catch (_) {
+                handler.method(".ctor", 2).invoke(Il2Cpp.string(url), soundboardAudioType(null, type));
+            }
+            req.method("set_downloadHandler").invoke(handler);
+            return req;
+        }
+        function soundboardWwwRequest(url) {
+            const www = soundboardLoaders.www.alloc();
+            www.method(".ctor", 1).overload("System.String").invoke(Il2Cpp.string(url));
+            return www;
+        }
+        function soundboardStartWav() {
+            try {
+                if (!/\.wav$/i.test(soundboard.path)) {
+                    soundboard.lastError = "this build has no mp3/ogg decoder - use a .wav";
+                    soundboard.status = "can't load " + soundboard.name;
+                    sendNotification("This build plays .wav only - convert " + soundboard.name, false, 10);
+                    return false;
+                }
+                const bytes = wavReadFile(soundboard.path);
+                const made = wavClip(bytes, soundboard.name);
+                soundboard.clip = made.clip;
+                console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s");
+                soundboardRoute(made.clip, made.seconds);
+                return true;
+            }
+            catch (e) {
+                soundboard.lastError = "wav: " + e;
                 soundboard.status = "can't load " + soundboard.name;
+                console.log("[soundboard] wav: " + e);
+                sendNotification("Can't load " + soundboard.name + " - " + e, false, 10);
                 return false;
             }
+        }
+        // Ask the build for the clip. A container it cannot decode comes back as
+        // an error, so the next AudioType for that extension is tried instead.
+        function soundboardStart() {
+            const loaders = soundboardProbe();
+            if (loaders.kind === "wav")
+                return soundboardStartWav();
             while (soundboard.types.length) {
                 const type = soundboard.types.shift();
                 try {
@@ -5241,19 +5462,34 @@ Il2Cpp.perform(() => {
                     // only one of the two, and the plain path is the other way
                     // to hand a local file to Unity
                     const url = soundboard.plainUrl ? soundboard.path : soundboardFileUrl(soundboard.path);
-                    // the AudioType is Unity's fixed number for the container,
-                    // and the three-argument overload also wants streamAudio
-                    const args = m.parameterCount >= 3
-                        ? [Il2Cpp.string(url), soundboardAudioType(m, type), false]
-                        : [Il2Cpp.string(url), soundboardAudioType(m, type)];
-                    const req = m.invoke(...args);
+                    let req = null;
+                    let sent = false;
+                    if (loaders.kind === "webrequest") {
+                        // the AudioType is Unity's fixed number for the container,
+                        // and the three-argument overload also wants streamAudio
+                        const m = loaders.method;
+                        const args = m.parameterCount >= 3
+                            ? [Il2Cpp.string(url), soundboardAudioType(m, type), false]
+                            : [Il2Cpp.string(url), soundboardAudioType(m, type)];
+                        req = m.invoke(...args);
+                    }
+                    else if (loaders.kind === "handler") {
+                        req = soundboardHandlerRequest(url, type);
+                        sent = true;
+                    }
+                    else if (loaders.kind === "www") {
+                        req = soundboardWwwRequest(url);
+                        sent = true;
+                    }
                     if (!req || req.isNull()) {
                         soundboard.lastError = "no request (" + (SOUND_TYPE_NAMES[type] ?? type) + ")";
-                        console.log("[soundboard] GetAudioClip returned null for " + url);
+                        console.log("[soundboard] no request for " + url);
                         continue;
                     }
                     console.log("[soundboard] request: " + url + " as " + (SOUND_TYPE_NAMES[type] ?? type));
-                    req.method("SendWebRequest").invoke();
+                    soundboard.lastType = type;
+                    if (!sent)
+                        req.method("SendWebRequest").invoke();
                     soundboard.request = req;
                     soundboard.status = "loading " + soundboard.name;
                     return true;
@@ -5370,6 +5606,25 @@ Il2Cpp.perform(() => {
         }
         function soundboardGetClip(req) {
             try {
+                // the old WWW API hands the clip back itself, and it needs the
+                // AudioType that was used for the request
+                if (soundboardLoaders.kind === "www") {
+                    const clip = req.method("GetAudioClip", 3)
+                        .invoke(false, false, soundboardAudioType(null, soundboard.lastType ?? 13));
+                    if (!clip || clip.isNull()) {
+                        soundboard.lastError = "no clip from WWW";
+                        return false;
+                    }
+                    let seconds = 0;
+                    try {
+                        seconds = Number(clip.method("get_length").invoke());
+                    }
+                    catch (_) { }
+                    console.log("[soundboard] clip: '" + soundboard.name + "' " + seconds.toFixed(1) + "s (www)");
+                    soundboard.clip = clip;
+                    soundboardRoute(clip, seconds);
+                    return true;
+                }
                 const dh = soundboardFindClass("UnityEngine.Networking.DownloadHandlerAudioClip");
                 if (!dh)
                     return false;
@@ -5826,6 +6081,7 @@ Il2Cpp.perform(() => {
                 isTogglable: false,
                 toolTip: "Prints the last track, its size, the path and what the load failed on.",
                 method: () => {
+                    const loaders = soundboardProbe();
                     const rec = soundboardRecorder();
                     let recState = "no voice recorder";
                     if (rec) {
@@ -5842,7 +6098,7 @@ Il2Cpp.perform(() => {
                         recState = "recorder source " + src + ", voice " + tx;
                     }
                     const msg = (soundboard.name || "(none)") + " " + (soundboard.size ? Math.round(soundboard.size / 1024) + "kb" : "0kb") +
-                        " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState;
+                        " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState + " - loader " + loaders.kind;
                     console.log("[soundboard] " + msg + " - " + soundboard.path);
                     sendNotification(msg, false, 10);
                 },
