@@ -79,12 +79,17 @@ const fileLog = (() => {
             const lines = ["native crash: " + details.type + " at " + details.address + " in " + module];
             if (details.memory)
                 lines.push("  memory " + details.memory.operation + " " + details.memory.address);
+            // the step the script was in when it faulted, so a crash names the
+            // mod or phase rather than only an address
+            if (globalThis.__step)
+                lines.push("  last step: " + globalThis.__step);
             lines.push("  pc " + details.context.pc + "  sp " + details.context.sp);
             lines.push("  backtrace:");
             for (const f of Thread.backtrace(details.context, Backtracer.ACCURATE))
                 lines.push("    " + DebugSymbol.fromAddress(f).toString());
             writeLine(crashFd, lines.join("\n"));
-            writeLine(logFd, "native crash: " + details.type + " at " + details.address + " in " + module + " (see lilbobs-crash.txt)");
+            writeLine(logFd, "native crash: " + details.type + " at " + details.address + " in " + module +
+                (globalThis.__step ? " while " + globalThis.__step : "") + " (see lilbobs-crash.txt)");
         }
         catch (_) { }
         return false;
@@ -6660,6 +6665,8 @@ Il2Cpp.perform(() => {
             try {
                 Interceptor.attach(LateUpdate.virtualAddress, {
                     onLeave() {
+                    // the crash report names the phase this frame was in
+                    globalThis.__step = "input";
                     try {
                     const poller = getPoller();
             if (poller != null)
@@ -6710,12 +6717,14 @@ Il2Cpp.perform(() => {
                     errOnce("untag self", e);
                 }
             // soundboard: the clip request finishes on Unity's side
+            globalThis.__step = "soundboard";
             try {
                 soundboardPoll();
             }
             catch (e) {
                 errOnce("soundboard", e);
             }
+            globalThis.__step = "mic route";
             try {
                 micRoutePoll();
             }
@@ -6723,18 +6732,21 @@ Il2Cpp.perform(() => {
                 errOnce("mic route", e);
             }
             // anyone standing on a report board
+            globalThis.__step = "report watch";
             try {
                 reportWatchTick();
             }
             catch (e) {
                 errOnce("report watch", e);
             }
+            globalThis.__step = "tag look";
             try {
                 tagLookTick();
             }
             catch (e) {
                 errOnce("tagged look tick", e);
             }
+            globalThis.__step = "gun cleanup";
             try {
                 if (GunPointer != null) {
                     if (!(GunPointer.method("get_activeSelf").invoke())) {
@@ -6761,10 +6773,15 @@ Il2Cpp.perform(() => {
                 for (const e of tab.mods) {
                     if (e.paused || !e.togglable || !e.enabled || !e.run)
                         continue;
+                    // the crash report names the mod it was in, so a native fault
+                    // points at one mod instead of the whole menu
+                    globalThis.__step = "mod " + e.name;
                     try {
                         e.run();
+                        globalThis.__step = "";
                     }
                     catch (error) {
+                        globalThis.__step = "";
                         if (e.errs++ < 3)
                             console.log("[mods] " + e.name + " error: " + error);
                     }
@@ -6773,6 +6790,7 @@ Il2Cpp.perform(() => {
             // the game's own LateUpdate already ran: attach calls back after it
             // ---- CI: poll current room name every ~60 frames ----
             if (frameCount % 60 === 0) {
+                globalThis.__step = "room name";
                 try {
                     CI.currentRoom.v = roomName();
                 }
@@ -6811,6 +6829,7 @@ Il2Cpp.perform(() => {
                 ghostMonkeyNetRig = null;
             }
             if (btn?.enabled && ghostMonkeyRigPos != null) {
+                globalThis.__step = "ghost monkey";
                 LocalRig.method("set_enabled").invoke(false);
                 getTransform(LocalRig).method("set_position").invoke(ghostMonkeyRigPos);
                 getTransform(LocalRig).method("set_rotation").invoke(ghostMonkeyRigRot);
@@ -11558,6 +11577,7 @@ Il2Cpp.perform(() => {
             const gf = globalThis.__modsGlobalsFrame;
             if (gf)
                 gf();
+            globalThis.__step = "ui rig";
             updateRig();
             runMainQueue();
             initResources();
@@ -11573,6 +11593,7 @@ Il2Cpp.perform(() => {
         // and saved every ten seconds whenever anything in it changed (a write
         // every two seconds was a hitch of its own)
         if (configTick++ % 600 === 0) {
+            globalThis.__step = "ui config";
             try {
                 const PhotonNet = findClassAnywhere("Photon.Pun.PhotonNetwork");
                 const np = PhotonNet ? PhotonNet.method("get_LocalPlayer").invoke() : null;
@@ -11590,6 +11611,7 @@ Il2Cpp.perform(() => {
             }
         }
         try {
+            globalThis.__step = "ui lobby";
             configModsFrame();
             lobbyFrame();
         }
@@ -11598,12 +11620,14 @@ Il2Cpp.perform(() => {
         }
 
         try {
+            globalThis.__step = "ui onUpdate";
             onUpdate();
         }
         catch (e) {
             errOnce("onUpdate", e);
         }
         try {
+            globalThis.__step = "ui plugins";
             pluginsFrame();
         }
         catch (e) {
@@ -11614,6 +11638,7 @@ Il2Cpp.perform(() => {
         try {
         const now = Date.now(), dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
         lastTickMs = now;
+        globalThis.__step = "menu open";
         // X on the left controller toggles the menu open and shut - that is the
         // button this menu opens with. The wrist look shows it while the gesture
         // lasts, and the Open With setting turns the X into hold-to-show.
@@ -11698,6 +11723,7 @@ Il2Cpp.perform(() => {
             for (const w of wins.values())
                 if (isWrist(w) && !(activeWin === w && activeId.endsWith("##resize")))
                     anchorWrist(w);
+        globalThis.__step = "pointer";
         newFrame({ rayO, rayD, down, open: menuOpen, scroll });
         if (pointerMode === "gaze" && menuOpen && mouseWin) {
             if (Math.hypot(mouseX - dwell.x, mouseY - dwell.y) > 8)
@@ -11737,6 +11763,7 @@ Il2Cpp.perform(() => {
             lastRenderedOpen = menuOpen;
             if (menuOpen) {
                 try {
+                    globalThis.__step = "draw menu";
                     drawMenu(ui);
                 }
                 catch (e) {
@@ -11747,10 +11774,13 @@ Il2Cpp.perform(() => {
                     cur = null;
                 }
             }
+            globalThis.__step = "render";
             render(hudContent);
         }
-        else
+        else {
+            globalThis.__step = "render light";
             renderLight(hudContent);
+        }
         if (pointerMode !== "ray" && laser && laserOn) {
             call(laser.go, "SetActive", false);
             laserOn = false;
@@ -11926,6 +11956,7 @@ Il2Cpp.perform(() => {
         try {
             if (!menuOpen || !style.wrist)
                 return;
+            globalThis.__step = "late anchor";
             lateAt = Date.now();
             for (const w of wins.values()) {
                 if (!isWrist(w) || !w.rootT || !w.rootOn || !alive(w.rootT))
