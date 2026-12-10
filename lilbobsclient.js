@@ -916,10 +916,15 @@ Il2Cpp.perform(() => {
             if (rigListCache && now - rigListAt < 150)
                 return rigListCache;
             rigListAt = now;
+            // the scene scan itself. This called allRigList() again, i.e. itself,
+            // so the first mod that ran went into infinite recursion and took the
+            // app down without a crash report - which is why enabling any mod
+            // crashed. It never reached a frame with a cached list to stop it.
             try {
-                rigListCache = allRigList();
+                rigListCache = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
             }
-            catch (_) {
+            catch (e) {
+                errOnce("rig list", e);
                 rigListCache = null;
             }
             return rigListCache;
@@ -6288,6 +6293,34 @@ Il2Cpp.perform(() => {
                     catch (e) {
                         console.log("[soundboard] tone: " + e);
                         sendNotification("Tone failed: " + e, false, 6);
+                    }
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Test Local Sound",
+                isTogglable: false,
+                toolTip: "Plays the last track on this device only, no voice route, so a missing local sound is separated from the server route.",
+                method: () => {
+                    if (!soundboard.clip && !soundboard.path) {
+                        sendNotification("Play a sound first", false, 3);
+                        return;
+                    }
+                    if (soundboard.clip) {
+                        const ok = soundboardLocally(soundboard.clip);
+                        sendNotification(ok ? "Local sound: playing" : "Local sound: failed (see log)", false, 6);
+                        return;
+                    }
+                    // no decoded clip in hand (the web routes): decode a wav here
+                    // and play only locally
+                    try {
+                        const read = wavReadFile(soundboard.path);
+                        const made = wavClip(read, soundboard.name);
+                        const ok = soundboardLocally(made.clip);
+                        sendNotification(ok ? "Local sound: playing" : "Local sound: failed (see log)", false, 6);
+                    }
+                    catch (e) {
+                        console.log("[soundboard] local test: " + e);
+                        sendNotification("Local test failed: " + e, false, 6);
                     }
                 },
             }),
