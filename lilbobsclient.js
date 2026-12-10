@@ -11496,8 +11496,10 @@ Il2Cpp.perform(() => {
         // back the way it was: X (or OVRInput / HurricaneVR) opens it, the wrist
         // look opens it, and the Open With setting decides hold from toggle
         if (ovr.btn || hvrReady()) {
-            openSrc = "X (" + [ovr.btn ? "OVRInput" : "", hvr.inputs ? "HurricaneVR" : ""].filter(s => s).join(" + ") + ")";
-            return ovrX() || hvrX();
+            openSrc = "X or left stick press (" + [ovr.btn ? "OVRInput" : "", hvr.inputs ? "HurricaneVR" : ""].filter(s => s).join(" + ") + ")";
+            // the left stick pushed in opens it too: in toggle mode either
+            // button flips the menu, in hold mode either one holds it open
+            return ovrX() || hvrX() || ovrLeftStick();
         }
         if (legacyOK !== false && legacyGetKey) {
             const x = legacyKey(KEY_X);
