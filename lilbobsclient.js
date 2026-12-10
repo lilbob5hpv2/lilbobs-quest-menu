@@ -5176,49 +5176,53 @@ Il2Cpp.perform(() => {
             return null;
         }
         // Take the string overload: the class also has (Uri, AudioType), and
-        // handing it a string is what makes the call throw.
+        // handing it a string is what makes the call throw. Some builds only keep
+        // the three-argument form, which also takes streamAudio, so that one is
+        // tried as well.
         function soundboardGetAudioClip(uwrm) {
             if (soundboard.method)
                 return soundboard.method;
-            try {
-                soundboard.method = uwrm.method("GetAudioClip", 2).overload("System.String", "UnityEngine.AudioType");
-            }
-            catch (_) {
+            const tries = [
+                () => uwrm.method("GetAudioClip", 2).overload("System.String", "UnityEngine.AudioType"),
+                () => uwrm.method("GetAudioClip", 2),
+                () => uwrm.method("GetAudioClip", 3).overload("System.String", "UnityEngine.AudioType", "System.Boolean"),
+                () => uwrm.method("GetAudioClip", 3),
+            ];
+            for (let i = 0; i < tries.length; i++) {
                 try {
-                    soundboard.method = uwrm.method("GetAudioClip", 2);
+                    const m = tries[i]();
+                    if (m) {
+                        soundboard.method = m;
+                        return m;
+                    }
                 }
-                catch (e2) {
-                    console.log("[soundboard] GetAudioClip: " + e2);
-                    soundboard.lastError = "GetAudioClip: " + e2;
-                    soundboard.method = null;
+                catch (e) {
+                    if (i === tries.length - 1) {
+                        console.log("[soundboard] GetAudioClip: " + e);
+                        soundboard.lastError = "GetAudioClip: " + e;
+                    }
                 }
             }
-            return soundboard.method;
+            soundboard.method = null;
+            return null;
         }
         // The AudioType as the runtime enum member, so the value matches this build.
         const SOUND_TYPE_NAMES = {
             1: "ACC", 2: "AIFF", 10: "IT", 12: "MOD", 13: "MPEG", 14: "OGGVORBIS",
             17: "S3M", 20: "WAV", 21: "XM", 22: "XMA", 23: "VAG", 24: "AUDIOQUEUE",
         };
+        // Unity's AudioType numbers are fixed by its serialisation ABI, so the
+        // number is passed through as is. Reading the enum member off the class
+        // was the risky part: those members are literals, a literal has no
+        // storage, and a read that came back wrong made every request fail.
         function soundboardAudioType(m, type) {
-            try {
-                const enumCls = m.parameters[1].type.class;
-                const name = SOUND_TYPE_NAMES[type];
-                if (enumCls && name) {
-                    const f = enumCls.field(name);
-                    if (f)
-                        return f.value;
-                }
-            }
-            catch (_) { }
             return type;
         }
-        // A file URI has to escape the characters a URL treats specially, and
-        // encodeURI leaves # and ? alone: a track whose name holds one was cut off
-        // there and the request looked for a file that is not there.
+        // Every path segment is escaped, so a '#' or '?' or '%' or a space in a
+        // track's name cannot cut the URL short or corrupt it.
         function soundboardFileUrl(path) {
             const abs = path.startsWith("/") ? path : "/" + path;
-            return ("file://" + encodeURI(abs)).replace(/#/g, "%23").replace(/\?/g, "%3F");
+            return "file://" + abs.split("/").map(encodeURIComponent).join("/");
         }
         // Ask Unity for the clip. A container Unity cannot decode comes back as an
         // error, so the next AudioType for that extension is tried instead.
@@ -5237,15 +5241,18 @@ Il2Cpp.perform(() => {
                     // only one of the two, and the plain path is the other way
                     // to hand a local file to Unity
                     const url = soundboard.plainUrl ? soundboard.path : soundboardFileUrl(soundboard.path);
-                    // the AudioType as the runtime's own enum member: a plain
-                    // number is not what the two-argument overload takes, and it
-                    // is what made the request throw before it was ever sent
-                    const req = m.invoke(Il2Cpp.string(url), soundboardAudioType(m, type));
+                    // the AudioType is Unity's fixed number for the container,
+                    // and the three-argument overload also wants streamAudio
+                    const args = m.parameterCount >= 3
+                        ? [Il2Cpp.string(url), soundboardAudioType(m, type), false]
+                        : [Il2Cpp.string(url), soundboardAudioType(m, type)];
+                    const req = m.invoke(...args);
                     if (!req || req.isNull()) {
                         soundboard.lastError = "no request (" + (SOUND_TYPE_NAMES[type] ?? type) + ")";
                         console.log("[soundboard] GetAudioClip returned null for " + url);
                         continue;
                     }
+                    console.log("[soundboard] request: " + url + " as " + (SOUND_TYPE_NAMES[type] ?? type));
                     req.method("SendWebRequest").invoke();
                     soundboard.request = req;
                     soundboard.status = "loading " + soundboard.name;
@@ -6363,6 +6370,16 @@ Il2Cpp.perform(() => {
             tagLookMat = null;
             tagLookRig = null;
             flyVel[0] = flyVel[1] = flyVel[2] = 0;
+            // sound: stop cleanly while the recorder is still there, so the next
+            // room records the microphone instead of the clip that was playing,
+            // then drop every handle that belonged to the room that just went
+            try {
+                soundboardStop();
+            }
+            catch (_) { }
+            soundboard.recorder = null;
+            soundboard.audio = null;
+            micRoute.clip = null;
         };
     }
     catch (e) {
