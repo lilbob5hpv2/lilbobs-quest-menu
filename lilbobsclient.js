@@ -55,9 +55,28 @@ const fileLog = (() => {
     // A native crash (access violation, abort, illegal instruction...) is written
     // with its address and a symbolised backtrace; returning false keeps the
     // normal crash going after the report is saved.
+    // ART raises SIGSEGV on purpose for Java null checks and catches it again,
+    // and the VR runtime does the same; reporting those filled the log with
+    // hundreds of "crashes" from a game that was still running. Only a fault in
+    // the game's own native code is written down, and only a few of them.
+    let crashReports = 0;
     Process.setExceptionHandler((details) => {
         try {
-            const lines = ["native crash: " + details.type + " at " + details.address];
+            const pc = details.context ? details.context.pc : null;
+            if (pc == null)
+                return false;
+            let module = "";
+            try {
+                const mod = Process.findModuleByAddress(pc);
+                module = mod ? mod.name : "";
+            }
+            catch (_) { }
+            if (!/libil2cpp\.so|libunity\.so/i.test(module))
+                return false;
+            if (crashReports >= 8)
+                return false;
+            crashReports++;
+            const lines = ["native crash: " + details.type + " at " + details.address + " in " + module];
             if (details.memory)
                 lines.push("  memory " + details.memory.operation + " " + details.memory.address);
             lines.push("  pc " + details.context.pc + "  sp " + details.context.sp);
@@ -65,7 +84,7 @@ const fileLog = (() => {
             for (const f of Thread.backtrace(details.context, Backtracer.ACCURATE))
                 lines.push("    " + DebugSymbol.fromAddress(f).toString());
             writeLine(crashFd, lines.join("\n"));
-            writeLine(logFd, "native crash: " + details.type + " at " + details.address + " (see lilbobs-crash.txt)");
+            writeLine(logFd, "native crash: " + details.type + " at " + details.address + " in " + module + " (see lilbobs-crash.txt)");
         }
         catch (_) { }
         return false;
@@ -6169,10 +6188,10 @@ Il2Cpp.perform(() => {
                     a.method("set_priority").invoke(0);
                 }
                 catch (_) { }
-                a.method("Play").invoke();
+                a.method("Play", 0).invoke();
                 let playing = false;
                 try {
-                    playing = !!a.method("get_isPlaying").invoke();
+                    playing = !!a.method("get_isPlaying", 0).invoke();
                 }
                 catch (_) { }
                 if (!playing) {
@@ -6197,7 +6216,7 @@ Il2Cpp.perform(() => {
         function soundboardStop(keepMic) {
             try {
                 if (liveUnity(soundboard.audio))
-                    soundboard.audio.method("Stop").invoke();
+                    soundboard.audio.method("Stop", 0).invoke();
             }
             catch (_) { }
             const req = soundboard.request;
@@ -9428,7 +9447,7 @@ Il2Cpp.perform(() => {
         "",
         "log(\"example plugin loaded - open its section in the Plugins tab\");",
         "",
-    ].join("\\n");
+    ].join("\n");
     function runPlugin(pl, code) {
         const push = (m) => {
             const line = String(m);
