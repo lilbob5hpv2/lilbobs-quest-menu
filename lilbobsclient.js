@@ -5601,10 +5601,9 @@ Il2Cpp.perform(() => {
                 const made = wavClip(read, soundboard.name);
                 soundboard.clip = made.clip;
                 console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s");
-                soundboardRoute(made.clip, made.seconds);
+                const localOk = soundboardRoute(made.clip, made.seconds);
                 // the user has no way to know whether it played at all unless
                 // this is said out loud in the menu
-                const localOk = liveUnity(soundboard.audio) && (() => { try { return !!soundboard.audio.method("get_isPlaying").invoke(); } catch (_) { return false; } })();
                 sendNotification(localOk ? "Heard: " + soundboard.name : "Loaded " + soundboard.name + " but no local sound - see log", false, 6);
                 return true;
             }
@@ -6004,14 +6003,16 @@ Il2Cpp.perform(() => {
         // device, and the mic route rewrites a clip nobody listens to here. So
         // it is always played here, and each route is only for the other players.
         function soundboardRoute(clip, seconds) {
+            // whether this device actually started it is the return value, so the
+            // caller can say so instead of claiming a sound nobody heard
             const heard = soundboardLocally(clip, true);
             if (soundboard.server && soundboardToRecorder(clip, seconds))
-                return;
+                return heard;
             if (micRoute.on && micRouteStart(clip))
-                return;
+                return heard;
             if (heard)
                 soundboard.status = "local only: " + soundboard.name;
-            // the local route is the only one left, and it has already said so
+            return heard;
         }
         // The recorder, kept alive and re-found after a scene change: a destroyed
         // Recorder still has a handle, and calling into it killed the app.
@@ -6143,68 +6144,74 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
+        // Starts the clip on the local source, and when that source refuses to
+        // start it again (which is what stopped a second sound from playing) the
+        // host object is thrown away and a fresh source is made.
         function soundboardLocally(clip, quiet) {
-            try {
-                if (!liveUnity(soundboard.audio)) {
-                    // an empty GameObject, not CreatePrimitive: the old host was a
-                    // hidden sphere whose collider was left at the world origin,
-                    // sitting in the map
-                    const host = GameObject.new();
+            const attempt = (a) => {
+                try {
+                    a.method("set_clip").invoke(clip);
+                    a.method("set_loop").invoke(false);
+                    a.method("set_volume").invoke(soundboard.volume);
                     try {
-                        host.method("set_name", 1).invoke(Il2Cpp.string("lilbobs_audio"));
+                        // 2D: heard wherever the listener is
+                        a.method("set_spatialBlend").invoke(0.0);
                     }
                     catch (_) { }
-                    // the AudioSource class is looked up again here: a build that
-                    // stripped it would otherwise have no way to be heard at all,
-                    // with nothing said about why
-                    const src = AudioSource ?? soundboardFindClass("UnityEngine.AudioSource");
-                    if (!src) {
-                        console.log("[soundboard] local: no AudioSource in this build");
-                        if (!quiet)
-                            sendNotification("No local sound: AudioSource is not in this build", false, 6);
-                        return false;
+                    try {
+                        a.method("set_priority").invoke(0);
                     }
-                    soundboard.audio = holdObj(addComponent(host, src));
-                }
-                const a = soundboard.audio;
-                if (!liveUnity(a)) {
-                    console.log("[soundboard] local: host is gone");
-                    if (!quiet)
-                        sendNotification("Local sound host is gone", false, 6);
-                    return false;
-                }
-                a.method("set_clip").invoke(clip);
-                a.method("set_loop").invoke(false);
-                a.method("set_volume").invoke(soundboard.volume);
-                try {
-                    // 2D: heard wherever the listener is, and no failure of this
-                    // call can leave the sound buried at the world origin
-                    a.method("set_spatialBlend").invoke(0.0);
+                    catch (_) { }
+                    a.method("Play", 0).invoke();
+                    return !!a.method("get_isPlaying", 0).invoke();
                 }
                 catch (e) {
-                    console.log("[soundboard] local spatialBlend: " + e);
-                }
-                try {
-                    a.method("set_priority").invoke(0);
-                }
-                catch (_) { }
-                a.method("Play", 0).invoke();
-                let playing = false;
-                try {
-                    playing = !!a.method("get_isPlaying", 0).invoke();
-                }
-                catch (_) { }
-                if (!playing) {
-                    console.log("[soundboard] local: did not start");
-                    if (!quiet)
-                        sendNotification("Local sound failed to start", false, 6);
+                    console.log("[soundboard] local play: " + e);
                     return false;
                 }
-                if (!quiet) {
-                    soundboard.status = "local: " + soundboard.name;
-                    sendNotification("Playing " + soundboard.name + " (local)", false, 4);
+            };
+            try {
+                if (liveUnity(soundboard.audio) && attempt(soundboard.audio))
+                    return true;
+                // the old source did not start: build a new host and try once
+                if (liveUnity(soundboard.audio)) {
+                    try {
+                        UEObject.method("Destroy", 1).invoke(soundboard.audio.method("get_gameObject").invoke());
+                    }
+                    catch (_) { }
+                    soundboard.audio = null;
                 }
-                return true;
+                const src = AudioSource ?? soundboardFindClass("UnityEngine.AudioSource");
+                if (!src) {
+                    console.log("[soundboard] local: no AudioSource in this build");
+                    if (!quiet)
+                        sendNotification("No local sound: AudioSource is not in this build", false, 6);
+                    return false;
+                }
+                const host = GameObject.new();
+                try {
+                    host.method("set_name", 1).invoke(Il2Cpp.string("lilbobs_audio"));
+                }
+                catch (_) { }
+                const made = addComponent(host, src);
+                if (!liveUnity(made)) {
+                    console.log("[soundboard] local: could not add an AudioSource");
+                    if (!quiet)
+                        sendNotification("No local sound: could not add an AudioSource", false, 6);
+                    return false;
+                }
+                soundboard.audio = holdObj(made);
+                if (attempt(soundboard.audio)) {
+                    if (!quiet) {
+                        soundboard.status = "local: " + soundboard.name;
+                        sendNotification("Playing " + soundboard.name + " (local)", false, 4);
+                    }
+                    return true;
+                }
+                console.log("[soundboard] local: did not start");
+                if (!quiet)
+                    sendNotification("Local sound failed to start", false, 6);
+                return false;
             }
             catch (e) {
                 console.log("[soundboard] local: " + e);
@@ -6228,14 +6235,17 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
             const rec = soundboard.recorder;
-            if (liveUnity(rec)) {
+            // the recorder is only put back when this play actually took it over.
+            // Restarting it on every play (even the first, before it was touched)
+            // left it in a state where the next clip was ignored, which is what
+            // made a sound play once and never again.
+            if (liveUnity(rec) && soundboard.recorderOrig != null) {
                 try {
                     rec.method("set_AudioClip").invoke(null);
                 }
                 catch (_) { }
                 try {
-                    if (soundboard.recorderOrig != null)
-                        rec.method("set_SourceType").invoke(soundboard.recorderOrig);
+                    rec.method("set_SourceType").invoke(soundboard.recorderOrig);
                 }
                 catch (_) { }
                 try {
