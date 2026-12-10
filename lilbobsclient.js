@@ -5610,6 +5610,10 @@ Il2Cpp.perform(() => {
                 const rec = soundboardRecorder();
                 if (!rec) {
                     soundboard.lastError = "no voice recorder found";
+                    if (!soundboard.recWarned) {
+                        soundboard.recWarned = true;
+                        console.log("[soundboard] no voice recorder found: nothing to send the clip through");
+                    }
                     return false;
                 }
                 let cur = null;
