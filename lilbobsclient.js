@@ -114,8 +114,12 @@ const PAGE_HEIGHT = 470;
 const ALWAYS_ON_TOP = true;
 const STABILIZE = true;
 const SCROLL_SPEED = 900;
-const UI_IDLE_RATE = 6;
-const UI_STILL_RATE = 12;
+// How many frames may pass with nothing happening before the menu redraws
+// itself anyway. Nothing on screen changes without input, so rebuilding every
+// few frames was pure cost: at 20/40 the redraw only happens when the pointer
+// moves or a value changes, and the frame time stays flat.
+const UI_IDLE_RATE = 20;
+const UI_STILL_RATE = 40;
 const SHAPES = "mesh";
 const SPAWN_DISTANCE = 0.45;
 const RAY_PITCH_DEG = 0;
@@ -8142,9 +8146,9 @@ Il2Cpp.perform(() => {
     })();
     const THEME_NAMES = Object.keys(THEMES);
     const style = {
-        scale: UI_SCALE * DEFAULT_SIZE / 100, width: WINDOW_WIDTH, titleH: 28, pad: 10, spacingX: 8, spacingY: 6,
-        frameH: 28, framePadX: 12, fontSize: 15, grabW: 14,
-        rows: ROW_LAYOUT, rowH: 32, rowGap: 2, labelFrac: 0.42, tabsFill: true, opacity: 1, rounding: ROUNDING,
+        scale: UI_SCALE * DEFAULT_SIZE / 100, width: WINDOW_WIDTH, titleH: 32, pad: 10, spacingX: 8, spacingY: 6,
+        frameH: 32, framePadX: 12, fontSize: 18, grabW: 14,
+        rows: ROW_LAYOUT, rowH: 36, rowGap: 3, labelFrac: 0.42, tabsFill: true, opacity: 1, rounding: ROUNDING,
         wrist: WRIST_MENU, onTop: ALWAYS_ON_TOP, stabilize: STABILIZE,
         spin: SPIRAL_SPIN,
         pageMode: PAGE_HEIGHT > 0 ? 0 : 1, pageH: PAGE_HEIGHT > 0 ? PAGE_HEIGHT : 470,
@@ -10621,8 +10625,15 @@ Il2Cpp.perform(() => {
             if (canvas)
                 call(canvas, "set_renderMode", 2);
             const scaler = addComp(cgo, CanvasScaler);
-            if (scaler)
-                call(scaler, "set_dynamicPixelsPerUnit", 3.0);
+            if (scaler) {
+                // the text is a dynamic font, and this is how many pixels per
+                // unit it is rendered into before the canvas scales it. 3 gave
+                // glyphs drawn at three times the font size and then magnified
+                // onto a panel a fraction of a metre wide, which is why the text
+                // was soft and hard to read. The TypeScript menu used 1000.
+                call(scaler, "set_dynamicPixelsPerUnit", 1000.0);
+                call(scaler, "set_referencePixelsPerUnit", 100);
+            }
             const buckets = [];
             for (let b = 0; b < NBUCKETS; b++) {
                 const g = newGO("imgui_layer" + b);
@@ -10701,8 +10712,22 @@ Il2Cpp.perform(() => {
             if (CanvasRendererCls)
                 cr = keep(getComp(go, CanvasRendererCls));
         }
-        if (w.hud && OutlineCls)
-            addComp(go, OutlineCls);
+        // the outline is what keeps the text legible over the moving dots and
+        // over whatever the headset is looking at, so every label gets one, not
+        // only the HUD lines
+        if (OutlineCls) {
+            const outline = addComp(go, OutlineCls);
+            if (outline) {
+                try {
+                    outline.method("set_effectColor", 1).invoke([0, 0, 0, 0.9]);
+                }
+                catch (_) { }
+                try {
+                    outline.method("set_effectDistance", 1).invoke([1.6, -1.6]);
+                }
+                catch (_) { }
+            }
+        }
         return { go, tr, txt, cr, k: {} };
     }
     function setCull(e, on) {
@@ -11245,13 +11270,15 @@ Il2Cpp.perform(() => {
         // frame changed the row heights every frame, and every rounded panel
         // mesh in the menu was rebuilt with them - that is what made the menu
         // lag while the height was short
-        const fit = needH > panelH ? Math.round(Math.max(0.6, panelH / needH) * 20) / 20 : 1;
+        const fit = needH > panelH ? Math.round(Math.max(0.78, panelH / needH) * 20) / 20 : 1;
         w.appliedFit = fit;
         w.fit = { rowH: style.rowH, frameH: style.frameH, fontSize: style.fontSize, rowGap: style.rowGap, spacingY: style.spacingY };
         if (fit < 0.999) {
-            style.rowH = Math.max(14, Math.round(style.rowH * fit));
-            style.frameH = Math.max(9, Math.round(style.frameH * fit));
-            style.fontSize = Math.max(8, Math.round(style.fontSize * fit));
+            style.rowH = Math.max(22, Math.round(style.rowH * fit));
+            style.frameH = Math.max(16, Math.round(style.frameH * fit));
+            // the font never shrinks below a size that is readable on a headset:
+            // the page scrolls instead, which is better than text nobody can read
+            style.fontSize = Math.max(14, Math.round(style.fontSize * fit));
             style.rowGap = Math.max(1, Math.round(style.rowGap * fit));
             style.spacingY = Math.max(2, Math.round(style.spacingY * fit));
         }
