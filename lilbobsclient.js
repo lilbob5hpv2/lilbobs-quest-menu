@@ -5976,6 +5976,12 @@ Il2Cpp.perform(() => {
                 out.set(src.subarray(start, start + head), 0);
                 if (head < total)
                     out.set(src.subarray(0, total - head), head);
+                // this route has no AudioSource, so the volume is applied to the
+                // samples on their way into the clip
+                const vol = soundboard.volume;
+                if (vol !== 1)
+                    for (let i = 0; i < total; i++)
+                        out[i] *= vol;
                 micRoute.bufBase.writeByteArray(out.buffer);
                 target.method("SetData", 2).invoke(micRoute.buf, 0);
                 micRoute.pos = (micRoute.pos + total) % len;
@@ -6151,6 +6157,24 @@ Il2Cpp.perform(() => {
         // Starts the clip on the local source, and when that source refuses to
         // start it again (which is what stopped a second sound from playing) the
         // host object is thrown away and a fresh source is made.
+        // One place sets the loudness, and it is applied to the source that is
+        // playing right now, so pressing the buttons mid-track is heard. The
+        // microphone route is scaled as it is written, since that route never
+        // goes through an AudioSource at all.
+        function soundboardSetVolume(v) {
+            // up to 200%: a track that was recorded quietly can be pushed up, and
+            // the "+" button does something even when it starts at 100%
+            soundboard.volume = Math.max(0, Math.min(2, Math.round(v * 100) / 100));
+            try {
+                if (liveUnity(soundboard.audio))
+                    soundboard.audio.method("set_volume", 1).invoke(soundboard.volume);
+            }
+            catch (e) {
+                console.log("[soundboard] volume: " + e);
+            }
+            console.log("[soundboard] volume " + Math.round(soundboard.volume * 100) + "%");
+            return soundboard.volume;
+        }
         function soundboardLocally(clip, quiet) {
             const attempt = (a) => {
                 try {
@@ -6507,26 +6531,16 @@ Il2Cpp.perform(() => {
                 buttonText: "Volume +",
                 isTogglable: false,
                 method: () => {
-                    soundboard.volume = Math.min(1.0, Math.round((soundboard.volume + 0.1) * 10) / 10);
-                    if (soundboard.audio && !soundboard.audio.handle.isNull())
-                        try {
-                            soundboard.audio.method("set_volume").invoke(soundboard.volume);
-                        }
-                        catch (_) { }
-                    sendNotification("Volume " + Math.round(soundboard.volume * 100) + "%", false, 2);
+                    const v = soundboardSetVolume(soundboard.volume + 0.1);
+                    sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
                 },
             }),
             new ButtonInfo({
                 buttonText: "Volume -",
                 isTogglable: false,
                 method: () => {
-                    soundboard.volume = Math.max(0.1, Math.round((soundboard.volume - 0.1) * 10) / 10);
-                    if (soundboard.audio && !soundboard.audio.handle.isNull())
-                        try {
-                            soundboard.audio.method("set_volume").invoke(soundboard.volume);
-                        }
-                        catch (_) { }
-                    sendNotification("Volume " + Math.round(soundboard.volume * 100) + "%", false, 2);
+                    const v = soundboardSetVolume(soundboard.volume - 0.1);
+                    sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
                 },
             }),
             new ButtonInfo({
