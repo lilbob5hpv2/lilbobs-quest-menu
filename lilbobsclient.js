@@ -5331,6 +5331,10 @@ Il2Cpp.perform(() => {
                 wavLib.fseek(fp, 0, 0); // SEEK_SET
                 if (!size || size < 44)
                     throw new Error("file is too small");
+                // the samples are held in memory as floats, so a huge file would
+                // be four times its size here and take the app down
+                if (size > 40 * 1024 * 1024)
+                    throw new Error("file is over 40 MB - use a shorter wav");
                 const buf = Memory.alloc(size);
                 const got = Number(wavLib.fread(buf, 1, size, fp));
                 if (got < 44)
@@ -5374,7 +5378,12 @@ Il2Cpp.perform(() => {
             if (!rate)
                 throw new Error("bad sample rate");
             const bytesPer = Math.max(1, bits >> 3);
-            const frames = Math.floor(dataLen / (bytesPer * ch));
+            let frames = Math.floor(dataLen / (bytesPer * ch));
+            // two minutes is plenty for a single sound, and it keeps the sample
+            // buffer from growing without limit
+            const maxFrames = rate * 120;
+            if (frames > maxFrames)
+                frames = maxFrames;
             if (!frames)
                 throw new Error("no samples");
             const out = new Float32Array(frames * ch);
