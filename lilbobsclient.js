@@ -5301,7 +5301,8 @@ Il2Cpp.perform(() => {
             return -1;
         }
         function soundboardPlay(file) {
-            soundboardStop();
+            // true: the old track stops but the user's Mic Route choice survives
+            soundboardStop(true);
             soundboard.lastError = "";
             soundboard.size = 0;
             if (!file) {
@@ -5717,7 +5718,7 @@ Il2Cpp.perform(() => {
                 console.log("[soundboard] local: " + e);
             }
         }
-        function soundboardStop() {
+        function soundboardStop(keepMic) {
             try {
                 if (liveUnity(soundboard.audio))
                     soundboard.audio.method("Stop").invoke();
@@ -5761,9 +5762,25 @@ Il2Cpp.perform(() => {
             soundboard.request = null;
             soundboard.clip = null;
             // hand the microphone back to your voice
-            micRoute.on = false;
-            micRoute.samples = null;
-            micRoute.pos = 0;
+            if (keepMic) {
+                // the route the user chose is kept for the next track: only the
+                // old track's samples go. Before this, playing a file switched
+                // the Mic Route off on the way in, so it was never used at all
+                micRoute.samples = null;
+                micRoute.pos = 0;
+            }
+            else {
+                micRoute.on = false;
+                micRoute.samples = null;
+                micRoute.pos = 0;
+                // the Mic Route button is switched off with it, or it keeps
+                // claiming a route that is no longer running
+                const micEntry = MOD_TABS.find(t => t.title === "Sound").mods.find(e => e.name === "Mic Route");
+                if (micEntry) {
+                    micEntry.enabled = false;
+                    micEntry.on.v = false;
+                }
+            }
         }
         // Hand the microphone back when the track is over. Without this the
         // recorder keeps the clip after it ends and your own voice stays dead
