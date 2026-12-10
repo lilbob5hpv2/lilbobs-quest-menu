@@ -5275,8 +5275,22 @@ Il2Cpp.perform(() => {
                 " (webrequest " + (uwrm ? "yes" : "no") +
                 ", handler " + (soundboardLoaders.dh ? "yes" : "no") +
                 ", www " + (soundboardLoaders.www ? "yes" : "no") +
-                ", audioclip " + (soundboardFindClass("UnityEngine.AudioClip") ? "yes" : "no") + ")");
+                ", audioclip " + (soundboardFindClass("UnityEngine.AudioClip") ? "yes" : "no") +
+                ", create " + (soundboardCanCreateClip() ? "yes" : "no") + ")");
             return soundboardLoaders;
+        }
+        // The WAV route needs both halves of AudioClip: creating one and filling
+        // it with samples.
+        function soundboardCanCreateClip() {
+            const clipCls = soundboardFindClass("UnityEngine.AudioClip");
+            if (!clipCls)
+                return false;
+            try {
+                return !!clipCls.method("Create", 5) && !!clipCls.method("SetData", 2);
+            }
+            catch (_) {
+                return false;
+            }
         }
         // ---- WAV, decoded here -------------------------------------------------
         // No engine decoder needed: libc reads the bytes, the RIFF chunks are
