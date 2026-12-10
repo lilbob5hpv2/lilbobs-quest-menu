@@ -5583,6 +5583,10 @@ Il2Cpp.perform(() => {
                 soundboard.clip = made.clip;
                 console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s");
                 soundboardRoute(made.clip, made.seconds);
+                // the user has no way to know whether it played at all unless
+                // this is said out loud in the menu
+                const localOk = liveUnity(soundboard.audio) && (() => { try { return !!soundboard.audio.method("get_isPlaying").invoke(); } catch (_) { return false; } })();
+                sendNotification(localOk ? "Heard: " + soundboard.name : "Loaded " + soundboard.name + " but no local sound - see log", false, 6);
                 return true;
             }
             catch (e) {
