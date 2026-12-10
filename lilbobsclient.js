@@ -5249,6 +5249,21 @@ Il2Cpp.perform(() => {
         // route is probed once and the first that exists is used; when none
         // does, WAV files are decoded here instead of by the engine.
         const soundboardLoaders = { tried: false, kind: "", method: null, uwrm: null, req: null, dh: null, www: null };
+        // A constructor, found by walking the class rather than by asking the
+        // object for ".ctor": that lookup is what raised "couldn't find
+        // non-static method .ctor in hierarchy of ..." on this build.
+        function soundboardCtor(klass, count) {
+            if (!klass)
+                return null;
+            try {
+                for (const m of klass.methods) {
+                    if (m.name === ".ctor" && m.parameterCount === count)
+                        return m;
+                }
+            }
+            catch (_) { }
+            return null;
+        }
         function soundboardProbe() {
             if (soundboardLoaders.tried)
                 return soundboardLoaders;
@@ -5264,9 +5279,12 @@ Il2Cpp.perform(() => {
                 soundboardLoaders.req = soundboardFindClass("UnityEngine.Networking.UnityWebRequest");
                 soundboardLoaders.dh = soundboardFindClass("UnityEngine.Networking.DownloadHandlerAudioClip");
                 soundboardLoaders.www = soundboardFindClass("UnityEngine.WWW");
-                if (soundboardLoaders.req && soundboardLoaders.dh)
+                // a route is only chosen when its constructor can actually be
+                // found: asking for it later is what raised "couldn't find
+                // non-static method .ctor" and left the request dead
+                if (soundboardLoaders.req && soundboardLoaders.dh && soundboardCtor(soundboardLoaders.dh, 2))
                     soundboardLoaders.kind = "handler";
-                else if (soundboardLoaders.www)
+                else if (soundboardLoaders.www && soundboardCtor(soundboardLoaders.www, 1))
                     soundboardLoaders.kind = "www";
                 else
                     soundboardLoaders.kind = "wav";
@@ -5434,30 +5452,44 @@ Il2Cpp.perform(() => {
                 req = soundboardLoaders.req.method("Get", 1).invoke(Il2Cpp.string(url));
             }
             const handler = soundboardLoaders.dh.alloc();
+            const ctor = soundboardCtor(soundboardLoaders.dh, 2);
+            if (!ctor)
+                throw new Error("no DownloadHandlerAudioClip constructor");
+            const args = [Il2Cpp.string(url), soundboardAudioType(null, type)];
             try {
-                handler.method(".ctor", 2).overload("System.String", "UnityEngine.AudioType")
-                    .invoke(Il2Cpp.string(url), soundboardAudioType(null, type));
+                ctor.bind(handler).invoke(...args);
             }
             catch (_) {
-                handler.method(".ctor", 2).invoke(Il2Cpp.string(url), soundboardAudioType(null, type));
+                handler.method(".ctor", 2).invoke(...args);
             }
             req.method("set_downloadHandler").invoke(handler);
             return req;
         }
         function soundboardWwwRequest(url) {
             const www = soundboardLoaders.www.alloc();
-            www.method(".ctor", 1).overload("System.String").invoke(Il2Cpp.string(url));
+            const ctor = soundboardCtor(soundboardLoaders.www, 1);
+            if (!ctor)
+                throw new Error("no WWW constructor");
+            try {
+                ctor.bind(www).invoke(Il2Cpp.string(url));
+            }
+            catch (_) {
+                www.method(".ctor", 1).invoke(Il2Cpp.string(url));
+            }
             return www;
         }
         function soundboardStartWav() {
             try {
-                if (!/\.wav$/i.test(soundboard.path)) {
-                    soundboard.lastError = "this build has no mp3/ogg decoder - use a .wav";
+                const bytes = wavReadFile(soundboard.path);
+                // decided by the header, not the name: a wav under any name, or
+                // a name with a stray character on the end, still decodes
+                if (bytes.length < 12 || String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== "RIFF" ||
+                    String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) !== "WAVE") {
+                    soundboard.lastError = "not a wav and this build has no mp3/ogg decoder";
                     soundboard.status = "can't load " + soundboard.name;
                     sendNotification("This build plays .wav only - convert " + soundboard.name, false, 10);
                     return false;
                 }
-                const bytes = wavReadFile(soundboard.path);
                 const made = wavClip(bytes, soundboard.name);
                 soundboard.clip = made.clip;
                 console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s");
@@ -5522,21 +5554,44 @@ Il2Cpp.perform(() => {
                     console.log("[soundboard] request failed (" + type + "): " + e);
                 }
             }
+            // the web routes could not carry it: a wav is still decoded here,
+            // so a route that turned out to be dead does not kill the track
+            if (/wav$/i.test(soundboard.path) && soundboardStartWav())
+                return true;
             soundboard.status = "can't load " + soundboard.name;
             return false;
         }
-        // Can this process open the file at all? The size comes from FileInfo,
         // which does not read the whole file. It is read here, in this block, and
         // not through the imgui block's File helper: that helper is not in scope
         // in this half of the script, so every track came back "unreadable" and
         // nothing in the soundboard ever played.
         function soundboardReadable(path) {
+            // the size from libc first: it needs nothing from the build, while
+            // the managed path below depends on types a stripped build may not
+            // carry (which also produced the ".ctor" error before)
+            try {
+                if (wavLibReady()) {
+                    const fp = wavLib.fopen(Memory.allocUtf8String(path), Memory.allocUtf8String("rb"));
+                    if (!fp.isNull()) {
+                        try {
+                            wavLib.fseek(fp, 0, 2);
+                            const n = Number(wavLib.ftell(fp));
+                            if (n > 0)
+                                return n;
+                        }
+                        finally {
+                            if (wavLib.fclose)
+                                wavLib.fclose(fp);
+                        }
+                    }
+                }
+            }
+            catch (e) {
+                console.log("[soundboard] size " + path + ": " + e);
+            }
             try {
                 const Info = Il2Cpp.corlib.class("System.IO.FileInfo");
                 if (Info) {
-                    // alloc + the (string) constructor. Class.new() invokes the
-                    // *default* constructor, FileInfo has none, so every track
-                    // logged a size error and the length was never read.
                     const info = Info.alloc();
                     info.method(".ctor", 1).overload("System.String").invoke(Il2Cpp.string(path));
                     const len = Number(info.method("get_Length").invoke());
@@ -5580,7 +5635,8 @@ Il2Cpp.perform(() => {
             const ext = file.path.slice(file.path.lastIndexOf(".") + 1).toLowerCase();
             soundboard.types = (SOUND_TYPES[ext] ?? [13, 20, 14]).slice();
             if (!soundboardStart())
-                sendNotification("Can't load " + file.name + (soundboard.lastError ? " - " + soundboard.lastError : ""), false, 10);
+                sendNotification("Can't load " + file.name + (soundboard.lastError ? " - " + soundboard.lastError : "") +
+                    " [loader " + soundboardProbe().kind + "]", false, 10);
         }
         // The request finishes on Unity's side, so this runs every frame until
         // it is done rather than blocking.
