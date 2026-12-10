@@ -1479,6 +1479,31 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return o;
         }
+        // liveObj only knows the handle is not null. This also asks Unity whether
+        // the object behind it still exists, which is what a scene change breaks;
+        // without it a destroyed Recorder or AudioSource is still "alive" here
+        // and calling into it is what kills the app.
+        let modsCachedPtrOff = -2;
+        function liveUnity(o) {
+            if (!liveObj(o))
+                return false;
+            if (modsCachedPtrOff === -2) {
+                try {
+                    modsCachedPtrOff = Object.field("m_CachedPtr").offset;
+                }
+                catch (_) {
+                    modsCachedPtrOff = -1;
+                }
+            }
+            if (modsCachedPtrOff < 0)
+                return true;
+            try {
+                return !o.handle.add(modsCachedPtrOff).readPointer().isNull();
+            }
+            catch (_) {
+                return false;
+            }
+        }
         const TAG_LOOK_SECS = 8.0;
         let tagLookUntil = 0.0, tagLookMat = null, tagLookAt = 0.0, tagLookRig = null;
         function taggedMaterial() {
@@ -4898,7 +4923,7 @@ Il2Cpp.perform(() => {
         const soundboard = {
             files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
             request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0, plainUrl: false,
-            clip: null, audio: null, recorder: null, recorderOrig: null,
+            clip: null, audio: null, recorder: null, recorderOrig: null, transmitOrig: undefined, until: 0,
         };
         // ---- folder walking --------------------------------------------------
         // libc first: opendir/readdir need neither the Java bridge nor System.IO,
@@ -5243,18 +5268,21 @@ Il2Cpp.perform(() => {
             try {
                 const Info = Il2Cpp.corlib.class("System.IO.FileInfo");
                 if (Info) {
-                    const info = Info.new(Il2Cpp.string(path));
-                    if (info && !info.isNull()) {
-                        const len = Number(info.method("get_Length").invoke());
-                        if (!isNaN(len))
-                            return len;
-                    }
+                    // alloc + the (string) constructor. Class.new() invokes the
+                    // *default* constructor, FileInfo has none, so every track
+                    // logged a size error and the length was never read.
+                    const info = Info.alloc();
+                    info.method(".ctor", 1).overload("System.String").invoke(Il2Cpp.string(path));
+                    const len = Number(info.method("get_Length").invoke());
+                    if (!isNaN(len) && len > 0)
+                        return len;
                 }
             }
             catch (e) {
                 console.log("[soundboard] size " + path + ": " + e);
             }
-            // a folder the size could not be read from: say whether it is there
+            // the size could not be read, but the file may still be there and
+            // readable by Unity; say so rather than refusing to play it
             try {
                 const F = Il2Cpp.corlib.class("System.IO.File");
                 if (F && F.method("Exists", 1).invoke(Il2Cpp.string(path)))
@@ -5290,6 +5318,13 @@ Il2Cpp.perform(() => {
         // The request finishes on Unity's side, so this runs every frame until
         // it is done rather than blocking.
         function soundboardPoll() {
+            if (soundboard.until)
+                try {
+                    soundboardWatch();
+                }
+                catch (e) {
+                    console.log("[soundboard] watch: " + e);
+                }
             const req = soundboard.request;
             if (!req)
                 return;
@@ -5336,14 +5371,30 @@ Il2Cpp.perform(() => {
                     // the handler carries the clip: get_audioClip() takes no argument
                     clip = handler.method("get_audioClip").invoke();
                 }
-                catch (_) {
-                    // older builds only expose the static reader, which wants the request
-                    clip = dh.method("GetContent", 1).invoke(req);
+                catch (_) { }
+                if (!clip || clip.isNull()) {
+                    // the property can answer null instead of throwing, so the
+                    // static reader is tried whenever the clip did not arrive,
+                    // not only when the property threw
+                    try {
+                        clip = dh.method("GetContent", 1).invoke(req);
+                    }
+                    catch (e) {
+                        console.log("[soundboard] GetContent: " + e);
+                    }
                 }
-                if (!clip || clip.isNull())
+                if (!clip || clip.isNull()) {
+                    soundboard.lastError = "no clip in the response";
                     return false;
+                }
+                let seconds = 0;
+                try {
+                    seconds = Number(clip.method("get_length").invoke());
+                }
+                catch (_) { }
+                console.log("[soundboard] clip: '" + soundboard.name + "' " + (isFinite(seconds) ? seconds.toFixed(1) : "?") + "s");
                 soundboard.clip = clip;
-                soundboardRoute(clip);
+                soundboardRoute(clip, seconds);
                 return true;
             }
             catch (e) {
@@ -5371,7 +5422,7 @@ Il2Cpp.perform(() => {
         // The microphone clip the game records from. Unity names those clips
         // "Microphone" or after the device, so they are found by name.
         function micRouteTarget() {
-            if (micRoute.clip && !micRoute.clip.handle.isNull())
+            if (liveUnity(micRoute.clip))
                 return micRoute.clip;
             micRoute.clip = null;
             try {
@@ -5389,7 +5440,7 @@ Il2Cpp.perform(() => {
                         continue;
                     if (Number(c.method("get_length").invoke()) < 1.0)
                         continue;
-                    micRoute.clip = c;
+                    micRoute.clip = holdObj(c);
                     console.log("[soundboard] mic clip: " + name);
                     break;
                 }
@@ -5469,41 +5520,98 @@ Il2Cpp.perform(() => {
                 micRoute.on = false;
                 micRoute.samples = null;
                 console.log("[soundboard] mic route: " + e);
-                sendNotification("Mic route stopped: " + e, false, 6);
+                // a mic clip that will not take samples does not have to end the
+                // track: it goes out through the voice channel instead
+                let fellBack = false;
+                try {
+                    if (soundboard.server && soundboard.clip) {
+                        let len = 0;
+                        try {
+                            len = Number(soundboard.clip.method("get_length").invoke());
+                        }
+                        catch (_) { }
+                        fellBack = soundboardToRecorder(soundboard.clip, len);
+                    }
+                }
+                catch (_) { }
+                sendNotification(fellBack ? "Mic route failed - using the voice channel" : "Mic route stopped: " + e, false, 6);
             }
         }
-        function soundboardRoute(clip) {
-            if (micRoute.on && micRouteStart(clip))
+        // The Photon Voice route first: it is the game's own audio path, so it is
+        // the one vanilla players hear too. The microphone route is the fallback
+        // for a build whose recorder refuses a clip, and local playback the last
+        // resort.
+        function soundboardRoute(clip, seconds) {
+            if (soundboard.server && soundboardToRecorder(clip, seconds))
                 return;
-            if (soundboard.server && soundboardToRecorder(clip))
+            if (micRoute.on && micRouteStart(clip))
                 return;
             soundboardLocally(clip);
         }
-        // Server sided: the clip goes into the Photon Voice recorder, so the
+        // The recorder, kept alive and re-found after a scene change: a destroyed
+        // Recorder still has a handle, and calling into it killed the app.
+        function soundboardRecorder() {
+            if (liveUnity(soundboard.recorder))
+                return soundboard.recorder;
+            soundboard.recorder = null;
+            let recCls = null;
+            for (const a of Il2Cpp.domain.assemblies) {
+                try {
+                    recCls = a.image.tryClass("Photon.Voice.Unity.Recorder");
+                    if (recCls)
+                        break;
+                }
+                catch (_) { }
+            }
+            if (!recCls) {
+                console.log("[soundboard] no Photon.Voice.Unity.Recorder in this build");
+                return null;
+            }
+            // three ways, because which of these a build keeps varies: the
+            // generic one-argument lookup, the plural one, and the plain
+            // FindObjectOfType(Type)
+            let found = null;
+            try {
+                found = Object.method("FindObjectOfType").inflate(recCls).invoke();
+            }
+            catch (_) { }
+            if (!liveUnity(found))
+                try {
+                    const many = Object.method("FindObjectsOfType").inflate(recCls).invoke();
+                    if (many && many.length > 0)
+                        found = many.get(0);
+                }
+                catch (_) { }
+            if (!liveUnity(found))
+                try {
+                    found = Object.method("FindObjectOfType", 1).invoke(recCls.type.object);
+                }
+                catch (_) { }
+            if (!liveUnity(found)) {
+                soundboard.recorder = null;
+                return null;
+            }
+            soundboard.recorder = holdObj(found);
+            return soundboard.recorder;
+        }
         // Server sided: the clip goes into the Photon Voice recorder, so the
         // server relays it to everyone. The enum member is read off the runtime
         // enum rather than guessed, so a build that numbers it differently works.
-        function soundboardToRecorder(clip) {
+        function soundboardToRecorder(clip, seconds) {
             try {
-                if (soundboard.recorder == null || soundboard.recorder.handle.isNull()) {
-                    let recCls = null;
-                    for (const a of Il2Cpp.domain.assemblies) {
-                        try {
-                            recCls = a.image.tryClass("Photon.Voice.Unity.Recorder");
-                            if (recCls)
-                                break;
-                        }
-                        catch (_) { }
-                    }
-                    if (!recCls)
-                        return false;
-                    soundboard.recorder = Object.method("FindObjectOfType").inflate(recCls).invoke();
-                }
-                const rec = soundboard.recorder;
-                if (!rec || rec.handle.isNull())
+                const rec = soundboardRecorder();
+                if (!rec) {
+                    soundboard.lastError = "no voice recorder found";
                     return false;
-                const cur = rec.method("get_SourceType").invoke();
-                if (soundboard.recorderOrig == null)
+                }
+                let cur = null;
+                try {
+                    cur = rec.method("get_SourceType").invoke();
+                }
+                catch (e) {
+                    console.log("[soundboard] recorder source: " + e);
+                }
+                if (soundboard.recorderOrig == null && cur != null)
                     soundboard.recorderOrig = cur;
                 // the AudioClip member, read off the enum the setter takes: the
                 // enum value itself has no class field on this build, so that
@@ -5513,15 +5621,31 @@ Il2Cpp.perform(() => {
                     member = rec.method("set_SourceType", 1).parameters[0].type.class.field("AudioClip").value;
                 }
                 catch (_) { }
-                if (member == null || member === undefined)
+                if (member == null || member === undefined || typeof member !== "number") {
                     try {
                         member = cur.class.field("AudioClip").value;
                     }
                     catch (_) { }
-                if (member == null || member === undefined)
+                }
+                if (member == null || member === undefined || typeof member !== "number")
                     member = 1; // Microphone 0, AudioClip 1 where it is a plain int
+                // voice can be off in the game's own settings: it is switched on
+                // for the track and put back as it was when the track ends
+                if (soundboard.transmitOrig === undefined) {
+                    try {
+                        soundboard.transmitOrig = !!rec.method("get_TransmitEnabled").invoke();
+                    }
+                    catch (_) {
+                        soundboard.transmitOrig = null;
+                    }
+                }
                 rec.method("set_SourceType").invoke(member);
                 rec.method("set_AudioClip").invoke(clip);
+                if (soundboard.transmitOrig === false)
+                    try {
+                        rec.method("set_TransmitEnabled").invoke(true);
+                    }
+                    catch (_) { }
                 // the recorder is restarted, which is how the game picks a new
                 // clip up; StartRecording alone leaves the old one running
                 let started = false;
@@ -5535,8 +5659,17 @@ Il2Cpp.perform(() => {
                         rec.method("StartRecording").invoke();
                     }
                     catch (_) { }
+                const len = isFinite(seconds) && seconds > 0 ? seconds : 20;
+                // the microphone is handed back when the track is over: without
+                // this the recorder stays on the clip, and your voice is gone
+                // until Stop is pressed
+                soundboard.until = Date.now() + len * 1000 + 700;
                 soundboard.status = "server: " + soundboard.name;
+                console.log("[soundboard] recorder: source " + member + ", " + len.toFixed(1) + "s");
                 sendNotification("Everyone hears " + soundboard.name, false, 4);
+                // the streamed clip is not played on this device, so it is played
+                // here as well; otherwise you cannot hear what the room hears
+                soundboardLocally(clip, true);
                 return true;
             }
             catch (e) {
@@ -5544,14 +5677,21 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
-        function soundboardLocally(clip) {
+        function soundboardLocally(clip, quiet) {
             try {
-                if (soundboard.audio == null || soundboard.audio.handle.isNull()) {
-                    const host = createObject(zeroVector, identityQuaternion, oneVector, 0, [0, 0, 0, 0]);
-                    soundboard.audio = addComponent(host, AudioSource);
+                if (!liveUnity(soundboard.audio)) {
+                    // an empty GameObject, not CreatePrimitive: the old host was a
+                    // hidden sphere whose collider was left at the world origin,
+                    // sitting in the map
+                    const host = GameObject.new();
+                    try {
+                        host.method("set_name", 1).invoke(Il2Cpp.string("lilbobs_audio"));
+                    }
+                    catch (_) { }
+                    soundboard.audio = holdObj(addComponent(host, AudioSource));
                 }
                 const a = soundboard.audio;
-                if (!a || a.handle.isNull())
+                if (!liveUnity(a))
                     return;
                 a.method("set_clip").invoke(clip);
                 a.method("set_loop").invoke(false);
@@ -5561,8 +5701,10 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
                 a.method("Play").invoke();
-                soundboard.status = "local: " + soundboard.name;
-                sendNotification("Playing " + soundboard.name + " (local)", false, 4);
+                if (!quiet) {
+                    soundboard.status = "local: " + soundboard.name;
+                    sendNotification("Playing " + soundboard.name + " (local)", false, 4);
+                }
             }
             catch (e) {
                 console.log("[soundboard] local: " + e);
@@ -5570,7 +5712,7 @@ Il2Cpp.perform(() => {
         }
         function soundboardStop() {
             try {
-                if (soundboard.audio && !soundboard.audio.handle.isNull())
+                if (liveUnity(soundboard.audio))
                     soundboard.audio.method("Stop").invoke();
             }
             catch (_) { }
@@ -5583,7 +5725,7 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
             const rec = soundboard.recorder;
-            if (rec && !rec.handle.isNull()) {
+            if (liveUnity(rec)) {
                 try {
                     rec.method("set_AudioClip").invoke(null);
                 }
@@ -5591,6 +5733,12 @@ Il2Cpp.perform(() => {
                 try {
                     if (soundboard.recorderOrig != null)
                         rec.method("set_SourceType").invoke(soundboard.recorderOrig);
+                }
+                catch (_) { }
+                try {
+                    // voice is put back exactly as it was found: off stays off
+                    if (soundboard.transmitOrig === false)
+                        rec.method("set_TransmitEnabled").invoke(false);
                 }
                 catch (_) { }
                 // the recording is restarted, so the microphone is picked up
@@ -5601,12 +5749,25 @@ Il2Cpp.perform(() => {
                 catch (_) { }
             }
             soundboard.recorderOrig = null;
+            soundboard.transmitOrig = undefined;
+            soundboard.until = 0;
             soundboard.request = null;
             soundboard.clip = null;
             // hand the microphone back to your voice
             micRoute.on = false;
             micRoute.samples = null;
             micRoute.pos = 0;
+        }
+        // Hand the microphone back when the track is over. Without this the
+        // recorder keeps the clip after it ends and your own voice stays dead
+        // until Stop is pressed.
+        function soundboardWatch() {
+            if (!soundboard.until || Date.now() < soundboard.until)
+                return;
+            soundboard.until = 0;
+            console.log("[soundboard] track finished: microphone back");
+            soundboardStop();
+            sendNotification("Sound finished", false, 2);
         }
         const SOUND = [
             new ButtonInfo({
@@ -5637,8 +5798,23 @@ Il2Cpp.perform(() => {
                 isTogglable: false,
                 toolTip: "Prints the last track, its size, the path and what the load failed on.",
                 method: () => {
+                    const rec = soundboardRecorder();
+                    let recState = "no voice recorder";
+                    if (rec) {
+                        let src = "?", tx = "?";
+                        try {
+                            const st = rec.method("get_SourceType").invoke();
+                            src = String(Number(st.field("value__").value));
+                        }
+                        catch (_) { }
+                        try {
+                            tx = String(!!rec.method("get_TransmitEnabled").invoke());
+                        }
+                        catch (_) { }
+                        recState = "recorder source " + src + ", voice " + tx;
+                    }
                     const msg = (soundboard.name || "(none)") + " " + (soundboard.size ? Math.round(soundboard.size / 1024) + "kb" : "0kb") +
-                        " - " + soundboard.status + " - " + (soundboard.lastError || "no error");
+                        " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState;
                     console.log("[soundboard] " + msg + " - " + soundboard.path);
                     sendNotification(msg, false, 10);
                 },
@@ -5806,8 +5982,16 @@ Il2Cpp.perform(() => {
             if (!tab)
                 return;
             for (let i = tab.mods.length - 1; i >= 0; i--)
-                if (tab.mods[i].file)
-                    tab.mods.splice(i, 1);
+                if (tab.mods[i].file) {
+                    // the old page's rows are dropped from the shared lists too,
+                    // or every rescan piles them up for as long as the menu runs
+                    const gone = tab.mods.splice(i, 1)[0];
+                    const at = allMods.indexOf(gone);
+                    if (at >= 0)
+                        allMods.splice(at, 1);
+                    if (buttonMap.get(gone.name) === gone.src)
+                        buttonMap.delete(gone.name);
+                }
             const files = soundboard.files;
             const pages = Math.max(1, Math.ceil(files.length / SOUND_PAGE_SIZE));
             if (soundboard.page >= pages)
