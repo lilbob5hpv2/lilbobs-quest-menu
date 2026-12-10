@@ -5848,6 +5848,44 @@ Il2Cpp.perform(() => {
                 },
             }),
             new ButtonInfo({
+                buttonText: "Test Tone",
+                isTogglable: false,
+                toolTip: "Plays a two-second beep through the voice recorder, so you can tell whether the server route works without any file.",
+                method: () => {
+                    try {
+                        const clipCls = soundboardFindClass("UnityEngine.AudioClip");
+                        if (!clipCls) {
+                            sendNotification("No AudioClip in this build", false, 6);
+                            return;
+                        }
+                        const rate = 22050, secs = 2, n = rate * secs;
+                        const made = soundboardFloatArray(n);
+                        const tone = new Float32Array(n);
+                        for (let i = 0; i < n; i++)
+                            tone[i] = Math.sin(2 * Math.PI * 440 * i / rate) * 0.25;
+                        made.base.writeByteArray(tone.buffer);
+                        // Create(name, lengthSamples, channels, frequency, stream)
+                        const clip = clipCls.method("Create", 5)
+                            .invoke(Il2Cpp.string("lilbobs_tone"), n, 1, rate, false);
+                        if (!clip || clip.isNull()) {
+                            sendNotification("Could not make a clip", false, 6);
+                            return;
+                        }
+                        clip.method("SetData", 2).invoke(made.arr, 0);
+                        soundboardStop(true);
+                        soundboard.name = "test tone";
+                        soundboard.path = "";
+                        soundboard.size = n * 4;
+                        if (!soundboardToRecorder(clip, secs))
+                            soundboardLocally(clip);
+                    }
+                    catch (e) {
+                        console.log("[soundboard] tone: " + e);
+                        sendNotification("Tone failed: " + e, false, 6);
+                    }
+                },
+            }),
+            new ButtonInfo({
                 buttonText: "Storage Access",
                 isTogglable: false,
                 toolTip: "Opens this app's storage settings, so all-files access can be granted and the real Downloads folder becomes readable.",
