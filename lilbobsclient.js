@@ -5337,26 +5337,19 @@ Il2Cpp.perform(() => {
             }
             return wavLib.fopen != null;
         }
-        function wavReadFile(path) {
+        function wavReadBytes(path, offset, count) {
             if (!wavLibReady())
                 throw new Error("no libc file read");
             const fp = wavLib.fopen(Memory.allocUtf8String(path), Memory.allocUtf8String("rb"));
             if (fp.isNull())
                 throw new Error("cannot open the file");
             try {
-                wavLib.fseek(fp, 0, 2); // SEEK_END
-                const size = Number(wavLib.ftell(fp));
-                wavLib.fseek(fp, 0, 0); // SEEK_SET
-                if (!size || size < 44)
-                    throw new Error("file is too small");
-                // the samples are held in memory as floats, so a huge file would
-                // be four times its size here and take the app down
-                if (size > 40 * 1024 * 1024)
-                    throw new Error("file is over 40 MB - use a shorter wav");
-                const buf = Memory.alloc(size);
-                const got = Number(wavLib.fread(buf, 1, size, fp));
-                if (got < 44)
-                    throw new Error("short read (" + got + ")");
+                if (offset > 0)
+                    wavLib.fseek(fp, offset, 0);
+                const buf = Memory.alloc(count);
+                const got = Number(wavLib.fread(buf, 1, count, fp));
+                if (got <= 0)
+                    throw new Error("nothing read");
                 return new Uint8Array(buf.readByteArray(got));
             }
             finally {
@@ -5364,7 +5357,19 @@ Il2Cpp.perform(() => {
                     wavLib.fclose(fp);
             }
         }
-        function wavDecode(bytes) {
+        function wavReadFile(path) {
+            // The header is read first, so a whole track is never held in memory:
+            // only the part that is played is read. Holding the file, a float
+            // array four times its size, and a copy of each sample in JS at once
+            // is what a long track ran the headset out of memory on.
+            const head = wavReadBytes(path, 0, 4096);
+            const info = wavHeader(head);
+            const full = info.frames * info.channels * info.bytesPer;
+            const need = info.dataStart + full;
+            const bytes = need <= head.length ? head : wavReadBytes(path, 0, need);
+            return { bytes, info };
+        }
+        function wavHeader(bytes) {
             const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
             const tag = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
             if (bytes.length < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE")
@@ -5384,7 +5389,9 @@ Il2Cpp.perform(() => {
                 }
                 else if (id === "data") {
                     dataStart = body;
-                    dataLen = Math.min(size, bytes.length - body);
+                    // a streaming writer writes 0xFFFFFFFF here; the length is
+                    // the rest of the file in that case
+                    dataLen = size > (1 << 30) ? 0x7fffffff : size;
                 }
                 pos = body + size + (size & 1);
                 if (fmt && dataStart >= 0)
@@ -5397,49 +5404,77 @@ Il2Cpp.perform(() => {
                 throw new Error("bad sample rate");
             const bytesPer = Math.max(1, bits >> 3);
             let frames = Math.floor(dataLen / (bytesPer * ch));
-            // two minutes is plenty for a single sound, and it keeps the sample
-            // buffer from growing without limit
-            const maxFrames = rate * 120;
+            // a minute is plenty for one sound, and it keeps the samples (four
+            // bytes each) and the read that produced them from growing without
+            // limit on a headset
+            const maxFrames = rate * 60;
             if (frames > maxFrames)
                 frames = maxFrames;
             if (!frames)
                 throw new Error("no samples");
-            const out = new Float32Array(frames * ch);
-            for (let i = 0, o = dataStart; i < out.length; i++, o += bytesPer) {
-                let v;
-                if (fmt.format === 3 && bits === 32)
-                    v = dv.getFloat32(o, true);
-                else if (bits === 8)
-                    v = (bytes[o] - 128) / 128;
-                else if (bits === 16)
-                    v = dv.getInt16(o, true) / 32768;
-                else if (bits === 24) {
-                    let s = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
-                    if (s & 0x800000)
-                        s |= -16777216;
-                    v = s / 8388608;
-                }
-                else if (bits === 32)
-                    v = dv.getInt32(o, true) / 2147483648;
-                else
-                    throw new Error("unsupported " + bits + "-bit wav");
-                out[i] = v;
-            }
-            return { rate, channels: ch, samples: out, frames };
+            return { format: fmt.format, channels: ch, bits, rate, bytesPer, dataStart, frames };
         }
-        function wavClip(bytes, name) {
-            const wav = wavDecode(bytes);
+        function wavClip(read, name) {
+            const info = read.info;
+            const bytes = read.bytes;
             const clipCls = soundboardFindClass("UnityEngine.AudioClip");
             if (!clipCls)
                 throw new Error("no AudioClip in this build");
+            // the clip is made for what is really there, so a truncated read or
+            // a declared length past the end cannot ask for more than exists
+            const have = Math.floor((bytes.length - info.dataStart) / (info.bytesPer * info.channels));
+            const frames = Math.max(0, Math.min(info.frames, have));
+            if (!frames)
+                throw new Error("no samples");
+            const total = frames * info.channels;
             const clip = clipCls.method("Create", 5)
-                .invoke(Il2Cpp.string(name), wav.frames, wav.channels, wav.rate, false);
+                .invoke(Il2Cpp.string(name), frames, info.channels, info.rate, false);
             if (!clip || clip.isNull())
                 throw new Error("AudioClip.Create returned null");
-            const made = soundboardFloatArray(wav.samples.length);
-            made.base.writeByteArray(wav.samples.buffer);
+            const made = soundboardFloatArray(total);
+            // filled a million samples at a time, straight into the engine array,
+            // from a typed-array view where the samples allow one
+            const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const i16 = info.bits === 16 && (info.dataStart & 1) === 0
+                ? new Int16Array(bytes.buffer, bytes.byteOffset + info.dataStart, total) : null;
+            const u8 = info.bits === 8
+                ? new Uint8Array(bytes.buffer, bytes.byteOffset + info.dataStart, total) : null;
+            const CHUNK = 1 << 20;
+            const tmp = new Float32Array(Math.min(CHUNK, total));
+            let done = 0;
+            while (done < total) {
+                const n = Math.min(CHUNK, total - done);
+                for (let i = 0; i < n; i++) {
+                    const s = done + i;
+                    let v;
+                    if (i16)
+                        v = i16[s] / 32768;
+                    else if (u8)
+                        v = (u8[s] - 128) / 128;
+                    else {
+                        const o = info.dataStart + s * info.bytesPer;
+                        if (info.format === 3 && info.bits === 32)
+                            v = dv.getFloat32(o, true);
+                        else if (info.bits === 16)
+                            v = dv.getInt16(o, true) / 32768;
+                        else if (info.bits === 24) {
+                            let t = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
+                            if (t & 0x800000)
+                                t |= -16777216;
+                            v = t / 8388608;
+                        }
+                        else if (info.bits === 32)
+                            v = dv.getInt32(o, true) / 2147483648;
+                        else
+                            throw new Error("unsupported " + info.bits + "-bit wav");
+                    }
+                    tmp[i] = v;
+                }
+                made.base.add(done * 4).writeByteArray(tmp.buffer.slice(0, n * 4));
+                done += n;
+            }
             clip.method("SetData", 2).invoke(made.arr, 0);
-            return { clip, seconds: wav.frames / wav.rate };
+            return { clip, seconds: frames / info.rate };
         }
         function soundboardHandlerRequest(url, type) {
             // the string overload, falling back to whichever one-argument Get
@@ -5480,27 +5515,25 @@ Il2Cpp.perform(() => {
         }
         function soundboardStartWav() {
             try {
-                const bytes = wavReadFile(soundboard.path);
-                // decided by the header, not the name: a wav under any name, or
-                // a name with a stray character on the end, still decodes
-                if (bytes.length < 12 || String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== "RIFF" ||
-                    String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) !== "WAVE") {
-                    soundboard.lastError = "not a wav and this build has no mp3/ogg decoder";
-                    soundboard.status = "can't load " + soundboard.name;
-                    sendNotification("This build plays .wav only - convert " + soundboard.name, false, 10);
-                    return false;
-                }
-                const made = wavClip(bytes, soundboard.name);
+                const read = wavReadFile(soundboard.path);
+                const made = wavClip(read, soundboard.name);
                 soundboard.clip = made.clip;
                 console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s");
                 soundboardRoute(made.clip, made.seconds);
                 return true;
             }
             catch (e) {
-                soundboard.lastError = "wav: " + e;
+                // decided by the header, not the name: a wav under any name, or a
+                // name with a stray character on the end, still decodes
+                const notWav = String(e).includes("not a RIFF/WAVE");
+                soundboard.lastError = notWav
+                    ? "this build has no mp3/ogg decoder - convert it to .wav"
+                    : "wav: " + e;
                 soundboard.status = "can't load " + soundboard.name;
                 console.log("[soundboard] wav: " + e);
-                sendNotification("Can't load " + soundboard.name + " - " + e, false, 10);
+                sendNotification(notWav
+                    ? "This build plays .wav only - convert " + soundboard.name
+                    : "Can't load " + soundboard.name + " - " + e, false, 10);
                 return false;
             }
         }
@@ -5879,16 +5912,20 @@ Il2Cpp.perform(() => {
                 sendNotification(fellBack ? "Mic route failed - using the voice channel" : "Mic route stopped: " + e, false, 6);
             }
         }
-        // The Photon Voice route first: it is the game's own audio path, so it is
-        // the one vanilla players hear too. The microphone route is the fallback
-        // for a build whose recorder refuses a clip, and local playback the last
-        // resort.
+        // The local AudioSource is what puts the sound in your ears, and it is
+        // played no matter which route carries it to the room: the server route
+        // streams the clip as your voice, which is not played back on this
+        // device, and the mic route rewrites a clip nobody listens to here. So
+        // it is always played here, and each route is only for the other players.
         function soundboardRoute(clip, seconds) {
+            const heard = soundboardLocally(clip, true);
             if (soundboard.server && soundboardToRecorder(clip, seconds))
                 return;
             if (micRoute.on && micRouteStart(clip))
                 return;
-            soundboardLocally(clip);
+            if (heard)
+                soundboard.status = "local only: " + soundboard.name;
+            // the local route is the only one left, and it has already said so
         }
         // The recorder, kept alive and re-found after a scene change: a destroyed
         // Recorder still has a handle, and calling into it killed the app.
@@ -6013,9 +6050,6 @@ Il2Cpp.perform(() => {
                 soundboard.status = "server: " + soundboard.name;
                 console.log("[soundboard] recorder: source " + member + ", " + len.toFixed(1) + "s");
                 sendNotification("Everyone hears " + soundboard.name, false, 4);
-                // the streamed clip is not played on this device, so it is played
-                // here as well; otherwise you cannot hear what the room hears
-                soundboardLocally(clip, true);
                 return true;
             }
             catch (e) {
@@ -6034,26 +6068,63 @@ Il2Cpp.perform(() => {
                         host.method("set_name", 1).invoke(Il2Cpp.string("lilbobs_audio"));
                     }
                     catch (_) { }
-                    soundboard.audio = holdObj(addComponent(host, AudioSource));
+                    // the AudioSource class is looked up again here: a build that
+                    // stripped it would otherwise have no way to be heard at all,
+                    // with nothing said about why
+                    const src = AudioSource ?? soundboardFindClass("UnityEngine.AudioSource");
+                    if (!src) {
+                        console.log("[soundboard] local: no AudioSource in this build");
+                        if (!quiet)
+                            sendNotification("No local sound: AudioSource is not in this build", false, 6);
+                        return false;
+                    }
+                    soundboard.audio = holdObj(addComponent(host, src));
                 }
                 const a = soundboard.audio;
-                if (!liveUnity(a))
-                    return;
+                if (!liveUnity(a)) {
+                    console.log("[soundboard] local: host is gone");
+                    if (!quiet)
+                        sendNotification("Local sound host is gone", false, 6);
+                    return false;
+                }
                 a.method("set_clip").invoke(clip);
                 a.method("set_loop").invoke(false);
                 a.method("set_volume").invoke(soundboard.volume);
                 try {
+                    // 2D: heard wherever the listener is, and no failure of this
+                    // call can leave the sound buried at the world origin
                     a.method("set_spatialBlend").invoke(0.0);
+                }
+                catch (e) {
+                    console.log("[soundboard] local spatialBlend: " + e);
+                }
+                try {
+                    a.method("set_priority").invoke(0);
                 }
                 catch (_) { }
                 a.method("Play").invoke();
+                let playing = false;
+                try {
+                    playing = !!a.method("get_isPlaying").invoke();
+                }
+                catch (_) { }
+                if (!playing) {
+                    console.log("[soundboard] local: did not start");
+                    if (!quiet)
+                        sendNotification("Local sound failed to start", false, 6);
+                    return false;
+                }
                 if (!quiet) {
                     soundboard.status = "local: " + soundboard.name;
                     sendNotification("Playing " + soundboard.name + " (local)", false, 4);
                 }
+                return true;
             }
             catch (e) {
                 console.log("[soundboard] local: " + e);
+                if (!quiet)
+                    sendNotification("Local sound failed: " + e, false, 6);
+                return false;
             }
         }
         function soundboardStop(keepMic) {
