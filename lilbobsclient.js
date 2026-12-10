@@ -6176,7 +6176,9 @@ Il2Cpp.perform(() => {
                 // the old source did not start: build a new host and try once
                 if (liveUnity(soundboard.audio)) {
                     try {
-                        UEObject.method("Destroy", 1).invoke(soundboard.audio.method("get_gameObject").invoke());
+                        const go = soundboard.audio.method("get_gameObject").invoke();
+                        if (go && !go.isNull())
+                            Destroy(go);
                     }
                     catch (_) { }
                     soundboard.audio = null;
