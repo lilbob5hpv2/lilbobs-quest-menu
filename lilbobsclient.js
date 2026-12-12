@@ -5539,6 +5539,10 @@ Il2Cpp.perform(() => {
                 const n = Math.min(CHUNK, total - done);
                 const at = made.base.add(done * 4);
                 const raw = at.readByteArray(n * 4);
+                // the samples cannot be read back on this build: the track is left
+                // exactly as it was decoded rather than played at half a level
+                if (!raw)
+                    return false;
                 const view = new Float32Array(raw, 0, n);
                 for (let i = 0; i < n; i++) {
                     let v = view[i] * gain;
@@ -5554,6 +5558,7 @@ Il2Cpp.perform(() => {
                 at.writeByteArray(raw);
                 done += n;
             }
+            return true;
         }
         // volume is the setting the samples are levelled at, into is an existing
         // clip to fill again (used when the volume is changed while it plays).
@@ -5625,9 +5630,9 @@ Il2Cpp.perform(() => {
             }
             // the level is put into the samples here, once, so nothing has to
             // touch them again while the track plays
-            const gain = soundboardGain(peak, volume);
-            if (gain !== 1)
-                soundboardApplyGain(made, total, gain);
+            let gain = soundboardGain(peak, volume);
+            if (gain !== 1 && !soundboardApplyGain(made, total, gain))
+                gain = 1;
             clip.method("SetData", 2).invoke(made.arr, 0);
             console.log("[soundboard] clip made: " + name + " " + (frames / info.rate).toFixed(1) + "s, " +
                 frames + " samples, peak " + peak.toFixed(2) + ", level x" + gain.toFixed(2));
@@ -5683,7 +5688,9 @@ Il2Cpp.perform(() => {
                 const localOk = soundboardRoute(made.clip, made.seconds);
                 // the user has no way to know whether it played at all unless
                 // this is said out loud in the menu
-                sendNotification(localOk ? "Heard: " + soundboard.name : "Loaded " + soundboard.name + " but no local sound - see log", false, 6);
+                sendNotification(localOk
+                    ? "Heard: " + soundboard.name + " (" + Math.round(made.gain * 100) + "%)"
+                    : "Loaded " + soundboard.name + " but no local sound - see log", false, 6);
                 return true;
             }
             catch (e) {
