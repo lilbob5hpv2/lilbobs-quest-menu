@@ -34,20 +34,51 @@ const fileLog = (() => {
         }
         return n;
     }
+    // One buffer for every line. Memory.allocUtf8String made a new native
+    // allocation per logged line and never freed it, so anything that logged
+    // every frame was a leak that grew until the app died, with nothing in the
+    // log to say why.
+    const lineBuf = Memory.alloc(4096);
     function put(fd, text) {
         if (fd < 0 || !c_write)
             return;
-        c_write(fd, Memory.allocUtf8String(text), utf8Length(text));
+        // the buffer is fixed, so a long line is cut rather than written past it
+        const s = text.length > 1000 ? text.slice(0, 997) + "..." : text;
+        try {
+            lineBuf.writeUtf8String(s);
+        }
+        catch (_) {
+            return;
+        }
+        c_write(fd, lineBuf, utf8Length(s));
     }
 
     function writeLine(fd, text) {
         put(fd, "[" + new Date().toTimeString().slice(0, 8) + "] " + text + "\n");
     }
+    // A line that repeats (a mod failing every frame, a scene scan going wrong)
+    // is written once every two seconds, and the file stops at 4 MB: a loop
+    // cannot fill the card or spend every frame on a write.
+    const FILE_LOG_MAX = 4 * 1024 * 1024;
+    let fileWritten = 0, fileMuted = false, lastLine = "", lastLineAt = 0;
     const origLog = console.log;
     console.log = (...args) => {
         origLog(...args);
         try {
-            writeLine(logFd, args.map((a) => String(a)).join(" "));
+            const text = args.map((a) => String(a)).join(" ");
+            const now = Date.now();
+            if (fileMuted || (text === lastLine && now - lastLineAt < 2000))
+                return;
+            lastLine = text;
+            lastLineAt = now;
+            const line = "[" + new Date().toTimeString().slice(0, 8) + "] " + text + "\n";
+            if (fileWritten > FILE_LOG_MAX) {
+                fileMuted = true;
+                put(logFd, "[log] file log stopped at 4 MB; the console keeps going\n");
+                return;
+            }
+            fileWritten += utf8Length(line);
+            put(logFd, line);
         }
         catch (_) { }
     };
@@ -1327,7 +1358,14 @@ Il2Cpp.perform(() => {
             saveColor(color);
             sendColor(color);
         }
+        // A transform is fetched through here everywhere, so this is also where a
+        // component the game has already destroyed is turned away: a lobby change
+        // leaves handles that are not null but whose player object is gone, and
+        // asking Unity for the transform of one of those is the shape of a random
+        // crash. Null comes back instead, and the caller's own guard handles it.
         function getTransform(obj) {
+            if (obj == null || obj.handle.isNull() || !liveUnity(obj))
+                return null;
             return obj.method("get_transform").invoke();
         }
         function world2Player(position) {
@@ -4512,24 +4550,34 @@ Il2Cpp.perform(() => {
         // touched, so the disable path can put the normal shader back.
         function chamsApply() {
             const all = allRigList();
+            // rigs that left are dropped: this list was only ever appended to, so
+            // a long session held a wrapper for every player it had ever seen
+            if (chamsRigs.length > 12)
+                chamsRigs = chamsRigs.filter((r) => liveUnity(r));
             for (let i = 0; i < all.length; i++) {
                 const rig = all.get(i);
-                if (playerIsLocal(rig))
+                // a rig that left the room between the scan and here is skipped:
+                // reading its renderers is what a lobby change used to kill the
+                // app on
+                if (!liveUnity(rig) || playerIsLocal(rig))
                     continue;
                 let known = false;
                 for (const r of chamsRigs)
-                    if (liveUnity(r) && rig && r.handle.equals(rig.handle)) {
+                    if (r.handle.equals(rig.handle)) {
                         known = true;
                         break;
                     }
                 if (known)
                     continue;
-                const renderers = rig.method("GetComponentsInChildren", 1).inflate(MeshRenderer).invoke();
-                for (let r = 0; r < renderers.length; r++) {
-                    const mat = renderers.get(r).method("get_material").invoke();
-                    try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
-                }
                 chamsRigs.push(rig);
+                try {
+                    const renderers = rig.method("GetComponentsInChildren", 1).inflate(MeshRenderer).invoke();
+                    for (let r = 0; r < renderers.length; r++) {
+                        const mat = renderers.get(r).method("get_material").invoke();
+                        try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
+                    }
+                }
+                catch (_) { }
             }
         }
         // Rebuild the name tags: 20 labels at most, and it picks up players who
@@ -4677,10 +4725,12 @@ Il2Cpp.perform(() => {
                     }
                     catch (_) { }
                     for (const lines of infBoxLines)
-                        for (const lr of lines) {
-                            lr.method("SetPosition").invoke(0, [0, -9999, 0]);
-                            lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
-                        }
+                        for (const lr of lines)
+                            try {
+                                lr.method("SetPosition").invoke(0, [0, -9999, 0]);
+                                lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
+                            }
+                            catch (_) { }
                     const count = Math.min(espRigCache.length, infBoxLines.length);
                     const hw = 0.35, hh = 0.75;
                     for (let i = 0; i < count; i++) {
@@ -4692,21 +4742,21 @@ Il2Cpp.perform(() => {
                         const lines = infBoxLines[i];
                         // red for tagged, green for the rest
                         const c = rigIsTagged(rig) ? [1, 0.25, 0.3, 1] : [0.3, 1, 0.45, 1];
-                        for (const lr of lines) {
-                            try {
+                        try {
+                            for (const lr of lines) {
                                 lr.method("set_startColor").invoke(c);
                                 lr.method("set_endColor").invoke(c);
                             }
-                            catch (_) { }
+                            lines[0].method("SetPosition").invoke(0, [x - hw, y + hh, z]);
+                            lines[0].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
+                            lines[1].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
+                            lines[1].method("SetPosition").invoke(1, [x + hw, y - hh, z]);
+                            lines[2].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
+                            lines[2].method("SetPosition").invoke(1, [x - hw, y + hh, z]);
+                            lines[3].method("SetPosition").invoke(0, [x + hw, y - hh, z]);
+                            lines[3].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
                         }
-                        lines[0].method("SetPosition").invoke(0, [x - hw, y + hh, z]);
-                        lines[0].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
-                        lines[1].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
-                        lines[1].method("SetPosition").invoke(1, [x + hw, y - hh, z]);
-                        lines[2].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
-                        lines[2].method("SetPosition").invoke(1, [x - hw, y + hh, z]);
-                        lines[3].method("SetPosition").invoke(0, [x + hw, y - hh, z]);
-                        lines[3].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
+                        catch (_) { }
                     }
                 },
                 disableMethod: () => {
@@ -4831,10 +4881,12 @@ Il2Cpp.perform(() => {
                     catch (_) { }
                     // Park all
                     for (const lines of boneEspLines)
-                        for (const lr of lines) {
-                            lr.method("SetPosition").invoke(0, [0, -9999, 0]);
-                            lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
-                        }
+                        for (const lr of lines)
+                            try {
+                                lr.method("SetPosition").invoke(0, [0, -9999, 0]);
+                                lr.method("SetPosition").invoke(1, [0, -9999, 0.001]);
+                            }
+                            catch (_) { }
                     const count = Math.min(espRigCache.length, boneEspLines.length);
                     const hw = 0.35, hh = 0.75; // half-width and half-height of the box
                     for (let i = 0; i < count; i++) {
@@ -4844,14 +4896,17 @@ Il2Cpp.perform(() => {
                         const x = pos[0], y = pos[1], z = pos[2];
                         const lines = boneEspLines[i];
                         // top, bottom, left, right edges
-                        lines[0].method("SetPosition").invoke(0, [x - hw, y + hh, z]);
-                        lines[0].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
-                        lines[1].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
-                        lines[1].method("SetPosition").invoke(1, [x + hw, y - hh, z]);
-                        lines[2].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
-                        lines[2].method("SetPosition").invoke(1, [x - hw, y + hh, z]);
-                        lines[3].method("SetPosition").invoke(0, [x + hw, y - hh, z]);
-                        lines[3].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
+                        try {
+                            lines[0].method("SetPosition").invoke(0, [x - hw, y + hh, z]);
+                            lines[0].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
+                            lines[1].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
+                            lines[1].method("SetPosition").invoke(1, [x + hw, y - hh, z]);
+                            lines[2].method("SetPosition").invoke(0, [x - hw, y - hh, z]);
+                            lines[2].method("SetPosition").invoke(1, [x - hw, y + hh, z]);
+                            lines[3].method("SetPosition").invoke(0, [x + hw, y - hh, z]);
+                            lines[3].method("SetPosition").invoke(1, [x + hw, y + hh, z]);
+                        }
+                        catch (_) { }
                     }
                 },
                 disableMethod: () => {
@@ -5636,7 +5691,7 @@ Il2Cpp.perform(() => {
             clip.method("SetData", 2).invoke(made.arr, 0);
             console.log("[soundboard] clip made: " + name + " " + (frames / info.rate).toFixed(1) + "s, " +
                 frames + " samples, peak " + peak.toFixed(2) + ", level x" + gain.toFixed(2));
-            return { clip, seconds: frames / info.rate, gain, peak, frames };
+            return { clip, seconds: frames / info.rate, gain, peak, frames, total };
         }
         function soundboardHandlerRequest(url, type) {
             // the string overload, falling back to whichever one-argument Get
@@ -5683,7 +5738,7 @@ Il2Cpp.perform(() => {
                 // kept so the volume buttons can put a new level into the samples
                 // of a track that is already playing: the clip is filled again
                 // rather than replaced, so the voice route keeps reading it
-                soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak };
+                soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
                 console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s at x" + made.gain.toFixed(2));
                 const localOk = soundboardRoute(made.clip, made.seconds);
                 // the user has no way to know whether it played at all unless
@@ -6273,6 +6328,12 @@ Il2Cpp.perform(() => {
                 soundboard.track = null;
                 return false;
             }
+            // A long track is not re-decoded under a button press: that is a large
+            // engine array built on the frame thread, and pressing the button a few
+            // times would leave several of them in flight. The level it is set to
+            // is picked up the next time the track plays.
+            if (t.total > 2000000)
+                return false;
             try {
                 const made = wavClip(wavReadFile(t.path), t.name, soundboard.volume, t.clip);
                 t.gain = made.gain;
@@ -6570,7 +6631,7 @@ Il2Cpp.perform(() => {
                         const made = wavClip(read, soundboard.name);
                         // remembered like a normal play, so the volume buttons act
                         // on what is being heard here too
-                        soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak };
+                        soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
                         const ok = soundboardLocally(made.clip);
                         sendNotification(ok ? "Local sound: playing at " + Math.round(made.gain * 100) + "%" : "Local sound: failed (see log)", false, 6);
                     }
@@ -6910,12 +6971,28 @@ Il2Cpp.perform(() => {
                     globalThis.__step = "mod " + e.name;
                     try {
                         e.run();
+                        // a run that worked clears the streak: only a mod that fails
+                        // again and again is the one that gets switched off
+                        e.errs = 0;
                         globalThis.__step = "";
                     }
                     catch (error) {
                         globalThis.__step = "";
                         if (e.errs++ < 3)
                             console.log("[mods] " + e.name + " error: " + error);
+                        // A mod that fails every frame is the one most likely to be
+                        // doing something the game cannot survive, and it was left
+                        // running for as long as the menu was: after a dozen
+                        // failures it is switched off instead of hammering.
+                        if (e.errs === 12) {
+                            e.enabled = false;
+                            e.paused = false;
+                            console.log("[mods] " + e.name + " switched off after 12 errors");
+                            try {
+                                sendNotification(e.name + " turned off - it kept failing (see the log)", false, 8);
+                            }
+                            catch (_) { }
+                        }
                     }
                 }
             }
