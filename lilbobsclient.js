@@ -893,17 +893,69 @@ Il2Cpp.perform(() => {
             }
         })();
         // ---- helpers ------------------------------------------------------
+        // A method is looked up by name down the class hierarchy every time it is
+        // asked for, and a generic one also makes the runtime resolve a whole
+        // new instantiation on top of that. Fine once, ruinous in a frame loop:
+        // the ESP reads a transform and a position for every player on every
+        // frame, so with a full lobby and a couple of visual mods on that was
+        // thousands of lookups a second - the menu's own frame cost, and the
+        // reason the game stuttered with it installed.
+        //
+        // The same object is asked for the same method again and again, so the
+        // answer is kept on it. This is what the imgui half of the script
+        // already did; the mods half was doing the lookup every time.
+        function boundMethod(o, name, argc = 0) {
+            const cache = o.__bm ?? (o.__bm = Object.create(null));
+            const key = name + "#" + argc;
+            let m = cache[key];
+            if (m === undefined) {
+                try {
+                    m = o.method(name, argc);
+                }
+                catch (_) {
+                    m = null;
+                }
+                cache[key] = m;
+            }
+            if (!m)
+                throw new Error("no method " + name + " on this build");
+            return m;
+        }
+        function boundGeneric(o, name, argc, type) {
+            const cache = o.__bg ?? (o.__bg = Object.create(null));
+            const key = name + "#" + argc + "<" + type.handle;
+            let m = cache[key];
+            if (m === undefined) {
+                try {
+                    m = o.method(name, argc).inflate(type);
+                }
+                catch (_) {
+                    m = null;
+                }
+                cache[key] = m;
+            }
+            if (!m)
+                throw new Error("no " + name + " on this build");
+            return m;
+        }
         function Destroy(object) {
             Object.method("Destroy", 1).invoke(object);
         }
+        // The position of a component, through the transform that is kept and
+        // the method that is kept with it. The ESP, tracers and name tags read
+        // a position per player per frame, and each read was two lookups.
+        function posOf(o) {
+            const t = getTransform(o);
+            return t ? boundMethod(t, "get_position", 0).invoke() : null;
+        }
         function getComponent(obj, type) {
-            return obj.method("GetComponent", 1).inflate(type).invoke();
+            return boundGeneric(obj, "GetComponent", 1, type).invoke();
         }
         function getComponentInParent(obj, type) {
-            return obj.method("GetComponentInParent", 0).inflate(type).invoke();
+            return boundGeneric(obj, "GetComponentInParent", 0, type).invoke();
         }
         function addComponent(obj, type) {
-            return obj.method("AddComponent", 1).inflate(type).invoke();
+            return boundGeneric(obj, "AddComponent", 1, type).invoke();
         }
         function getOrAddComponent(obj, type) {
             let returnType = getComponent(obj, type);
@@ -957,16 +1009,37 @@ Il2Cpp.perform(() => {
         // tags - uses the menu's own colour, read live from the theme the menu
         // publishes, so changing the theme repaints the mods too.
         const MOD_COLOR = [0.96, 0.82, 0.1, 1];
+        // The tracers, boxes, infection views and name tags ask for a colour
+        // once per player per frame, and every one of those made a new array.
+        // That is garbage the collector has to stop the app to take back, which
+        // is the hitch every couple of seconds while a visual mod is on. The
+        // array for the current theme's colour is handed out instead, and it is
+        // made again whenever the theme changes the values behind it.
+        const colorMemo = new Map();
         function uiColor(key = "Accent", a = 1) {
             const all = globalThis.__uiColors, c = all ? all[key] : null;
             const v = Array.isArray(c) ? c : MOD_COLOR;
-            return [v[0], v[1], v[2], a];
+            let perAlpha = colorMemo.get(key);
+            if (!perAlpha) {
+                perAlpha = new Map();
+                colorMemo.set(key, perAlpha);
+            }
+            const hit = perAlpha.get(a);
+            if (hit && hit[0] === v[0] && hit[1] === v[1] && hit[2] === v[2])
+                return hit;
+            const out = [v[0], v[1], v[2], a];
+            perAlpha.set(a, out);
+            return out;
         }
         // One native scene scan per 100 ms instead of one per mod per frame:
         // every tag, mute and ESP mod asked FindObjectsOfType for the rig list
         // while it was switched on, and that scan is where the frame time went.
         // The list is only read, so sharing it between mods is safe.
         let rigListCache = null, rigListAt = 0;
+        // The scene scan itself is kept, not rebuilt: Object.method() and
+        // inflate() were resolved again on every scan, so the scan was the
+        // cheap half of the work. VRRig never moves inside a build.
+        let rigFind = null;
         function allRigList() {
             const now = Date.now();
             // a rig that leaves is freed by the game straight away, so the list
@@ -980,7 +1053,8 @@ Il2Cpp.perform(() => {
             // app down without a crash report - which is why enabling any mod
             // crashed. It never reached a frame with a cached list to stop it.
             try {
-                rigListCache = Object.method("FindObjectsOfType").inflate(VRRig).invoke();
+                rigFind = rigFind ?? Object.method("FindObjectsOfType").inflate(VRRig);
+                rigListCache = rigFind.invoke();
             }
             catch (e) {
                 errOnce("rig list", e);
@@ -1366,11 +1440,22 @@ Il2Cpp.perform(() => {
         function getTransform(obj) {
             if (obj == null || obj.handle.isNull() || !liveUnity(obj))
                 return null;
-            return obj.method("get_transform").invoke();
+            // A component's transform never changes, but every ask made a new
+            // wrapper for it - the ESP asks for one per player per frame. It is
+            // kept on the component, and checked before it is handed back, so
+            // one that went away with the room is fetched again rather than
+            // read from freed memory.
+            const cached = obj.__tr;
+            if (cached && liveUnity(cached))
+                return cached;
+            const tr = boundMethod(obj, "get_transform", 0).invoke();
+            if (tr && !tr.isNull())
+                obj.__tr = tr;
+            return tr;
         }
         function world2Player(position) {
-            position = Vector3.method("op_Subtraction", 2).invoke(position, getTransform(bodyCollider).method("get_position").invoke());
-            position = Vector3.method("op_Addition", 2).invoke(position, getTransform(GorillaTagger).method("get_position").invoke());
+            position = Vector3.method("op_Subtraction", 2).invoke(position, posOf(bodyCollider));
+            position = Vector3.method("op_Addition", 2).invoke(position, posOf(GorillaTagger));
             return position;
         }
         function teleportPlayer(position) {
@@ -1472,7 +1557,7 @@ Il2Cpp.perform(() => {
             catch (_) { }
             try {
                 LocalRig.method("set_enabled").invoke(false);
-                const targetPosition = getTransform(rig).method("get_position").invoke();
+                const targetPosition = posOf(rig);
                 getTransform(LocalRig).method("set_position").invoke(Vector3.method("op_Addition", 2).invoke(targetPosition, [0, -0.25, 0]));
                 try {
                     getTransform(LocalRig).method("set_rotation").invoke(getTransform(rig).method("get_rotation").invoke());
@@ -1630,7 +1715,7 @@ Il2Cpp.perform(() => {
             if (!liveUnity(mat))
                 return;
             try {
-                const r = LocalRig.method("GetComponentInChildren", 1).inflate(Renderer).invoke();
+                const r = boundGeneric(LocalRig, "GetComponentInChildren", 1, Renderer).invoke();
                 if (r && !r.isNull())
                     r.method("set_material").invoke(mat);
             }
@@ -2090,7 +2175,7 @@ Il2Cpp.perform(() => {
         let GunPointer = null;
         let GunLine = null;
         function renderGun(overrideLayerMask = null) {
-            const StartPosition = fingerPos(rightHandTransform) ?? rightHandTransform.method("get_position").invoke();
+            const StartPosition = fingerPos(rightHandTransform) ?? posOf(rightHandTransform);
             const Direction = rightHandTransform.method("get_forward").invoke();
             const DirectionDivided = Vector3.method("op_Division").invoke(Direction, 4);
             const rayStartPosition = Vector3.method("op_Addition").invoke(StartPosition, DirectionDivided);
@@ -2107,7 +2192,7 @@ Il2Cpp.perform(() => {
             }
             let EndPosition = null;
             if (gunLocked && lockTarget != null && !lockTarget.isNull()) {
-                EndPosition = getTransform(lockTarget).method("get_position").invoke();
+                EndPosition = posOf(lockTarget);
             }
             else if (finalRay != null) {
                 EndPosition = finalRay.method("get_point").invoke();
@@ -2178,7 +2263,7 @@ Il2Cpp.perform(() => {
             return { ray: finalRay, gunPointer: GunPointer };
         }
         function renderGunLeft(overrideLayerMask = null) {
-            const StartPosition = fingerPos(leftHandTransform) ?? leftHandTransform.method("get_position").invoke();
+            const StartPosition = fingerPos(leftHandTransform) ?? posOf(leftHandTransform);
             const Direction = leftHandTransform.method("get_forward").invoke();
             const DirectionDivided = Vector3.method("op_Division", 2).invoke(Direction, 4);
             const rayStartPosition = Vector3.method("op_Addition", 2).invoke(StartPosition, DirectionDivided);
@@ -2269,7 +2354,7 @@ Il2Cpp.perform(() => {
                         const gunPointer = gunData.gunPointer;
                         if (leftTrigger && time > teleportGunDelay) {
                             teleportGunDelay = time + 1.0;
-                            const hitPos = getTransform(gunPointer).method("get_position").invoke();
+                            const hitPos = posOf(gunPointer);
                             rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
                             getTransform(GorillaTagger).method("set_position").invoke([
                                 hitPos.field("x").value,
@@ -2350,12 +2435,12 @@ Il2Cpp.perform(() => {
                     // Left hand
                     if (leftGrab) {
                         if (leftPlatform == null) {
-                            leftPlatform = createObject(leftHandTransform.method("get_position").invoke(), leftHandTransform.method("get_rotation").invoke(), [0.025, 0.15, 0.2], 3, bgColor);
+                            leftPlatform = createObject(posOf(leftHandTransform), leftHandTransform.method("get_rotation").invoke(), [0.025, 0.15, 0.2], 3, bgColor);
                         }
                         else {
                             // Lock player body so left hand stays at platform position
-                            const playerPos = getTransform(GorillaTagger).method("get_position").invoke();
-                            const handPos = leftHandTransform.method("get_position").invoke();
+                            const playerPos = posOf(GorillaTagger);
+                            const handPos = posOf(leftHandTransform);
                             const platPos = getTransform(leftPlatform).method("get_position").invoke();
                             rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
                             getTransform(GorillaTagger).method("set_position").invoke([
@@ -2374,11 +2459,11 @@ Il2Cpp.perform(() => {
                     // Right hand
                     if (rightGrab) {
                         if (rightPlatform == null) {
-                            rightPlatform = createObject(rightHandTransform.method("get_position").invoke(), rightHandTransform.method("get_rotation").invoke(), [0.025, 0.15, 0.2], 3, bgColor);
+                            rightPlatform = createObject(posOf(rightHandTransform), rightHandTransform.method("get_rotation").invoke(), [0.025, 0.15, 0.2], 3, bgColor);
                         }
                         else {
-                            const playerPos = getTransform(GorillaTagger).method("get_position").invoke();
-                            const handPos = rightHandTransform.method("get_position").invoke();
+                            const playerPos = posOf(GorillaTagger);
+                            const handPos = posOf(rightHandTransform);
                             const platPos = getTransform(rightPlatform).method("get_position").invoke();
                             rigidbody.method("set_velocity").invoke(Vector3.field("zeroVector").value);
                             getTransform(GorillaTagger).method("set_position").invoke([
@@ -2695,10 +2780,10 @@ Il2Cpp.perform(() => {
                 },
                 method: () => {
                     let predCount = 0.02;
-                    getTransform(lvT).method("set_position").invoke(Vector3.method("op_Subtraction", 2).invoke(getTransform(headCollider).method("get_position").invoke(), leftHandTransform.method("get_position").invoke()));
-                    getTransform(rvT).method("set_position").invoke(Vector3.method("op_Subtraction", 2).invoke(getTransform(headCollider).method("get_position").invoke(), rightHandTransform.method("get_position").invoke()));
-                    let leftHandPosition = leftHandTransform.method("get_position").invoke();
-                    let rightHandPosition = rightHandTransform.method("get_position").invoke();
+                    getTransform(lvT).method("set_position").invoke(Vector3.method("op_Subtraction", 2).invoke(posOf(headCollider), posOf(leftHandTransform)));
+                    getTransform(rvT).method("set_position").invoke(Vector3.method("op_Subtraction", 2).invoke(posOf(headCollider), posOf(rightHandTransform)));
+                    let leftHandPosition = posOf(leftHandTransform);
+                    let rightHandPosition = posOf(rightHandTransform);
                     let leftHandVelocity = getComponent(lvT, GorillaVelocityTracker).method("GetAverageVelocity").invoke(true, 0.0, false);
                     let rightHandVelocity = getComponent(rvT, GorillaVelocityTracker).method("GetAverageVelocity").invoke(true, 0.0, false);
                     leftHandVelocity = Vector3.method("op_Multiply", 2).invoke(leftHandVelocity, predCount);
@@ -2730,7 +2815,7 @@ Il2Cpp.perform(() => {
                 buttonText: "Spawn Hoverboard",
                 method: () => {
                     GTPlayer.method("SetHoverAllowed").invoke(true, true);
-                    FreeHoverboardManager.method("SendDropBoardRPC").invoke(rightHandTransform.method("get_position").invoke(), identityQuaternion, zeroVector, zeroVector, bgColor);
+                    FreeHoverboardManager.method("SendDropBoardRPC").invoke(posOf(rightHandTransform), identityQuaternion, zeroVector, zeroVector, bgColor);
                 },
                 isTogglable: false,
                 toolTip: "Spawns you in a hoverboard."
@@ -2905,7 +2990,7 @@ Il2Cpp.perform(() => {
                         }
                         if (!gunPointer || gunPointer.isNull())
                             return;
-                        const hitPos = getTransform(gunPointer).method("get_position").invoke();
+                        const hitPos = posOf(gunPointer);
                         if (!hitPos || hitPos.isNull())
                             return;
                         LocalRig.method("set_enabled").invoke(false);
@@ -2931,7 +3016,7 @@ Il2Cpp.perform(() => {
                     try {
                         if (rightGrab && rightHandTransform && !rightHandTransform.isNull()) {
                             LocalRig.method("set_enabled").invoke(false);
-                            getTransform(LocalRig).method("set_position").invoke(rightHandTransform.method("get_position").invoke());
+                            getTransform(LocalRig).method("set_position").invoke(posOf(rightHandTransform));
                             getTransform(LocalRig).method("set_rotation").invoke(rightHandTransform.method("get_rotation").invoke());
                         }
                         else {
@@ -2939,7 +3024,7 @@ Il2Cpp.perform(() => {
                         }
                         if (leftGrab && leftHandTransform && !leftHandTransform.isNull()) {
                             LocalRig.method("set_enabled").invoke(false);
-                            getTransform(LocalRig).method("set_position").invoke(leftHandTransform.method("get_position").invoke());
+                            getTransform(LocalRig).method("set_position").invoke(posOf(leftHandTransform));
                             getTransform(LocalRig).method("set_rotation").invoke(leftHandTransform.method("get_rotation").invoke());
                         }
                     }
@@ -3096,7 +3181,7 @@ Il2Cpp.perform(() => {
                     for (let i = 0; i < count; i++) {
                         let pos;
                         try {
-                            pos = getTransform(dotRigCache[i]).method("get_position").invoke();
+                            pos = posOf(dotRigCache[i]);
                         }
                         catch (_) {
                             // a rig that left since the last rebuild: rebuild on the next frame
@@ -3549,12 +3634,12 @@ Il2Cpp.perform(() => {
                         return;
                     tagAuraAt = time + 0.5;
                     const allRigs = allRigList();
-                    const myPos = getTransform(LocalRig).method("get_position").invoke();
+                    const myPos = posOf(LocalRig);
                     for (let i = 0; i < allRigs.length; i++) {
                         const rig = allRigs.get(i);
                         if (playerIsLocal(rig))
                             continue;
-                        const p = getTransform(rig).method("get_position").invoke();
+                        const p = posOf(rig);
                         const dx = p.field("x").value - myPos.field("x").value;
                         const dy = p.field("y").value - myPos.field("y").value;
                         const dz = p.field("z").value - myPos.field("z").value;
@@ -4088,7 +4173,7 @@ Il2Cpp.perform(() => {
                             if (playerIsLocal(rig))
                                 continue;
                             const key = i.toString();
-                            const curPos = getTransform(rig).method("get_position").invoke();
+                            const curPos = posOf(rig);
                             const delayed = cache[key];
                             if (delayed)
                                 getTransform(rig).method("set_position").invoke(delayed);
@@ -4200,7 +4285,7 @@ Il2Cpp.perform(() => {
                                 const rig = allRigs.get(i);
                                 if (playerIsLocal(rig))
                                     continue;
-                                getTransform(GorillaTagger).method("set_position").invoke(getTransform(rig).method("get_position").invoke());
+                                getTransform(GorillaTagger).method("set_position").invoke(posOf(rig));
                                 break;
                             }
                         }
@@ -4222,7 +4307,7 @@ Il2Cpp.perform(() => {
                         try {
                             const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                getTransform(GorillaTagger).method("set_position").invoke(getTransform(target).method("get_position").invoke());
+                                getTransform(GorillaTagger).method("set_position").invoke(posOf(target));
                             }
                         }
                         catch (e) { }
@@ -4236,7 +4321,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     try {
                         const allRigs = allRigList();
-                        const myPos = getTransform(GorillaTagger).method("get_position").invoke();
+                        const myPos = posOf(GorillaTagger);
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
@@ -4268,7 +4353,7 @@ Il2Cpp.perform(() => {
                         try {
                             const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                const myPos = getTransform(GorillaTagger).method("get_position").invoke();
+                                const myPos = posOf(GorillaTagger);
                                 const head = target.field("headMesh").value ?? target.field("head").value;
                                 if (head)
                                     getTransform(head).method("LookAt").invoke(myPos);
@@ -4383,13 +4468,13 @@ Il2Cpp.perform(() => {
                 method: () => {
                     try {
                         const allRigs = allRigList();
-                        const myPos = getTransform(GorillaTagger).method("get_position").invoke();
+                        const myPos = posOf(GorillaTagger);
                         let closestRig = null, closestDist = Infinity;
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
                                 continue;
-                            const p = getTransform(rig).method("get_position").invoke();
+                            const p = posOf(rig);
                             const dx = p.field("x").value - myPos.field("x").value;
                             const dy = p.field("y").value - myPos.field("y").value;
                             const dz = p.field("z").value - myPos.field("z").value;
@@ -4402,7 +4487,7 @@ Il2Cpp.perform(() => {
                         if (closestRig) {
                             const head = LocalRig.field("head").value;
                             if (head)
-                                getTransform(head).method("LookAt").invoke(getTransform(closestRig).method("get_position").invoke());
+                                getTransform(head).method("LookAt").invoke(posOf(closestRig));
                         }
                     }
                     catch (_) { }
@@ -4450,7 +4535,7 @@ Il2Cpp.perform(() => {
                     if (time > tagAllDelay) {
                         tagAllDelay = time + 0.3;
                         try {
-                            FreeHoverboardManager.method("SendDropBoardRPC").invoke(getTransform(LocalRig).method("get_position").invoke(), identityQuaternion, zeroVector, zeroVector, bgColor);
+                            FreeHoverboardManager.method("SendDropBoardRPC").invoke(posOf(LocalRig), identityQuaternion, zeroVector, zeroVector, bgColor);
                         }
                         catch (e) {
                             console.log("[Lilbobs] Hoverboard Spam: " + e);
@@ -4519,7 +4604,10 @@ Il2Cpp.perform(() => {
             if (!liveUnity(obj))
                 return null;
             try {
-                const p = getTransform(obj).method("get_position").invoke();
+                const tr = getTransform(obj);
+                if (!tr)
+                    return null;
+                const p = boundMethod(tr, "get_position", 0).invoke();
                 const x = Number(p.field("x").value), y = Number(p.field("y").value), z = Number(p.field("z").value);
                 if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z))
                     return null;
@@ -4571,7 +4659,7 @@ Il2Cpp.perform(() => {
                     continue;
                 chamsRigs.push(rig);
                 try {
-                    const renderers = rig.method("GetComponentsInChildren", 1).inflate(MeshRenderer).invoke();
+                    const renderers = boundGeneric(rig, "GetComponentsInChildren", 1, MeshRenderer).invoke();
                     for (let r = 0; r < renderers.length; r++) {
                         const mat = renderers.get(r).method("get_material").invoke();
                         try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
@@ -4949,7 +5037,7 @@ Il2Cpp.perform(() => {
                             const rig = all.get(i);
                             if (playerIsLocal(rig))
                                 continue;
-                            const renderers = rig.method("GetComponentsInChildren", 1).inflate(MeshRenderer).invoke();
+                            const renderers = boundGeneric(rig, "GetComponentsInChildren", 1, MeshRenderer).invoke();
                             for (let r = 0; r < renderers.length; r++) {
                                 const rend = renderers.get(r);
                                 const mat = rend.method("get_material").invoke();
@@ -4998,7 +5086,7 @@ Il2Cpp.perform(() => {
                         try {
                             if (!entry.rig || entry.rig.handle.isNull())
                                 throw new Error("rig gone");
-                            const pos = getTransform(entry.rig).method("get_position").invoke();
+                            const pos = posOf(entry.rig);
                             getTransform(entry.host).method("set_position").invoke([pos.field("x").value, pos.field("y").value + 0.5, pos.field("z").value]);
                             return true;
                         }
@@ -6844,8 +6932,14 @@ Il2Cpp.perform(() => {
         // keep ButtonInfo.enabled in sync with the checkbox state (the frame loop reads ButtonInfo.enabled)
         function syncEnabled() {
             for (const tab of MOD_TABS)
-                for (const e of tab.mods)
-                    e.src.enabled = e.togglable && e.enabled;
+                for (const e of tab.mods) {
+                    // only on a change: this wrote a property on every mod in
+                    // the menu on every frame, for a value that changes when a
+                    // button is pressed
+                    const on = e.togglable && e.enabled;
+                    if (e.src.enabled !== on)
+                        e.src.enabled = on;
+                }
         }
         // ---- per-frame driver (same hook point the original client used) --------
         // Interceptor.attach, not method.implementation: a replacement body that
@@ -6854,6 +6948,11 @@ Il2Cpp.perform(() => {
         // game died on the first frame after the menu loaded. attach lets the
         // original run and does the tick behind it.
         const LateUpdate = GTPlayer != null ? GTPlayer.method("LateUpdate") : null;
+        // The clock is read on every frame, and each read was a name search
+        // down UnityEngine.Time's method list - twice a frame for methods that
+        // never move. Resolved once here, and the frame keeps its own time if
+        // this build names them differently.
+        const dtMethod = Time.tryMethod("get_deltaTime", 0), timeMethod = Time.tryMethod("get_time", 0);
         if (LateUpdate != null)
             try {
                 Interceptor.attach(LateUpdate.virtualAddress, {
@@ -6879,8 +6978,10 @@ Il2Cpp.perform(() => {
                     errOnce("input fields", e);
                 }
             try {
-                deltaTime = Time.method("get_deltaTime").invoke();
-                time = Time.method("get_time").invoke();
+                if (dtMethod)
+                    deltaTime = dtMethod.invoke();
+                if (timeMethod)
+                    time = timeMethod.invoke();
             }
             catch (_) { }
             frameCount++;
@@ -7013,7 +7114,7 @@ Il2Cpp.perform(() => {
                 if (rightSecondary && !previousGhostMonkeyToggle) {
                     previousGhostMonkeyToggle = true;
                     if (ghostMonkeyRigPos == null) {
-                        ghostMonkeyRigPos = getTransform(LocalRig).method("get_position").invoke();
+                        ghostMonkeyRigPos = posOf(LocalRig);
                         ghostMonkeyRigRot = getTransform(LocalRig).method("get_rotation").invoke();
                         try {
                             ghostMonkeyNetRig = GorillaTagger.method("get_myVRRig").invoke();
@@ -10331,18 +10432,25 @@ Il2Cpp.perform(() => {
     // InRoom answers false on this build, and gating the mods on it is what left
     // every one of them doing nothing, so the name decides instead.
     function lobbyFrame() {
+        lobbyTick++;
         // A paused mod that is not in the queue would never come back, so the
         // queue is filled from the mods that are paused and drains one per frame
         // whether or not there is a room: the menu's mods work in or out of a
         // lobby, and the Disconnect button cannot leave them switched off.
-        if (!lobbyMods || !lobbyMods.length) {
+        //
+        // The filling was the per-frame cost: it walked every mod in the menu on
+        // every frame - a few hundred entries, sixty times a second - to rebuild
+        // a list that only changes when a room does. Now that walk happens only
+        // when the queue has run out, and one time in twenty after that, so the
+        // drain below still brings one mod back per frame.
+        if ((!lobbyMods || !lobbyMods.length) && lobbyTick % 20 === 0) {
             lobbyMods = [];
             for (const tab of MOD_TABS)
                 for (const m of tab.mods)
                     if (m.togglable && m.enabled && m.paused)
                         lobbyMods.push(m);
         }
-        if (lobbyMods.length) {
+        if (lobbyMods && lobbyMods.length) {
             const m = lobbyMods.shift();
             m.paused = false;
             try {
@@ -10351,8 +10459,9 @@ Il2Cpp.perform(() => {
             catch (e) {
                 console.log("[mods] " + m.name + " restart: " + e);
             }
+            return;
         }
-        if (lobbyTick++ % 20 !== 0)
+        if (lobbyTick % 20 !== 0)
             return;
         let name = "";
         try {
