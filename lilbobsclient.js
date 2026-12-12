@@ -5011,7 +5011,7 @@ Il2Cpp.perform(() => {
             files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
             request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0, plainUrl: false,
             clip: null, audio: null, recorder: null, recorderOrig: null, transmitOrig: undefined, until: 0,
-            lastType: 13, recWarned: false,
+            lastType: 13, recWarned: false, track: null,
         };
         // ---- folder walking --------------------------------------------------
         // libc first: opendir/readdir need neither the Java bridge nor System.IO,
@@ -5501,7 +5501,63 @@ Il2Cpp.perform(() => {
                 throw new Error("no samples");
             return { format: fmt.format, channels: ch, bits, rate, bytesPer, dataStart, frames };
         }
-        function wavClip(read, name) {
+        // ---- loudness ---------------------------------------------------------
+        // An AudioSource is clamped to 1.0, so a soundboard that only ever set the
+        // source's volume could never be louder than the file already was, and a
+        // track recorded quietly stayed quiet. The level goes into the samples
+        // instead: a quiet track is brought up to full scale, and the user's
+        // volume is a real gain on top of it, which is also why the buttons do
+        // something above 100%.
+        const SOUND_PEAK = 0.98;
+        const SOUND_NORM_MAX = 8;
+        function soundboardTanh(x) {
+            if (Math.tanh)
+                return Math.tanh(x);
+            const e = Math.exp(2 * x);
+            return (e - 1) / (e + 1);
+        }
+        // Above 0.7 the curve bends instead of clipping, so a boosted track gets
+        // louder without the hard clipping a plain multiply would give it.
+        // What the samples are decoded at: enough to reach full scale for a track
+        // that was recorded quietly, times the volume the user set.
+        function soundboardGain(peak, volume) {
+            let norm = 1;
+            if (peak > 0.004 && peak < SOUND_PEAK)
+                norm = Math.min(SOUND_NORM_MAX, SOUND_PEAK / peak);
+            return norm * (volume === undefined ? soundboard.volume : volume);
+        }
+        // Rescales the samples already in the engine array, a million at a time.
+        // The bend is written out in the loop rather than called: this runs over
+        // every sample of the track, and a call per sample is what made the menu
+        // hitch when a track was loaded.
+        function soundboardApplyGain(made, total, gain) {
+            const CHUNK = 1 << 20;
+            const tanh = Math.tanh ? Math.tanh : soundboardTanh;
+            const bend = gain > 1;
+            let done = 0;
+            while (done < total) {
+                const n = Math.min(CHUNK, total - done);
+                const at = made.base.add(done * 4);
+                const raw = at.readByteArray(n * 4);
+                const view = new Float32Array(raw, 0, n);
+                for (let i = 0; i < n; i++) {
+                    let v = view[i] * gain;
+                    if (bend) {
+                        const a = v < 0 ? -v : v;
+                        if (a > 0.7) {
+                            const shaped = 0.7 + 0.3 * tanh((a - 0.7) / 0.3);
+                            v = v < 0 ? -shaped : shaped;
+                        }
+                    }
+                    view[i] = v;
+                }
+                at.writeByteArray(raw);
+                done += n;
+            }
+        }
+        // volume is the setting the samples are levelled at, into is an existing
+        // clip to fill again (used when the volume is changed while it plays).
+        function wavClip(read, name, volume, into) {
             const info = read.info;
             const bytes = read.bytes;
             const clipCls = soundboardFindClass("UnityEngine.AudioClip");
@@ -5514,7 +5570,7 @@ Il2Cpp.perform(() => {
             if (!frames)
                 throw new Error("no samples");
             const total = frames * info.channels;
-            const clip = clipCls.method("Create", 5)
+            const clip = into || clipCls.method("Create", 5)
                 .invoke(Il2Cpp.string(name), frames, info.channels, info.rate, false);
             if (!clip || clip.isNull())
                 throw new Error("AudioClip.Create returned null");
@@ -5528,7 +5584,7 @@ Il2Cpp.perform(() => {
                 ? new Uint8Array(bytes.buffer, bytes.byteOffset + info.dataStart, total) : null;
             const CHUNK = 1 << 20;
             const tmp = new Float32Array(Math.min(CHUNK, total));
-            let done = 0;
+            let done = 0, peak = 0;
             while (done < total) {
                 const n = Math.min(CHUNK, total - done);
                 for (let i = 0; i < n; i++) {
@@ -5556,16 +5612,26 @@ Il2Cpp.perform(() => {
                             throw new Error("unsupported " + info.bits + "-bit wav");
                     }
                     // float WAV files are allowed to hold NaN, Inf and out-of-range
-                // samples; a sample Unity cannot handle leaves the audio mixer
-                // running a bad frame, which shows up as silence or a crash
-                tmp[i] = Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+                    // samples; a sample Unity cannot handle leaves the audio mixer
+                    // running a bad frame, which shows up as silence or a crash
+                    const kept = Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+                    const mag = kept < 0 ? -kept : kept;
+                    if (mag > peak)
+                        peak = mag;
+                    tmp[i] = kept;
                 }
                 made.base.add(done * 4).writeByteArray(tmp.buffer.slice(0, n * 4));
                 done += n;
             }
+            // the level is put into the samples here, once, so nothing has to
+            // touch them again while the track plays
+            const gain = soundboardGain(peak, volume);
+            if (gain !== 1)
+                soundboardApplyGain(made, total, gain);
             clip.method("SetData", 2).invoke(made.arr, 0);
-            console.log("[soundboard] clip made: " + name + " " + (frames / info.rate).toFixed(1) + "s, " + frames + " samples");
-            return { clip, seconds: frames / info.rate };
+            console.log("[soundboard] clip made: " + name + " " + (frames / info.rate).toFixed(1) + "s, " +
+                frames + " samples, peak " + peak.toFixed(2) + ", level x" + gain.toFixed(2));
+            return { clip, seconds: frames / info.rate, gain, peak, frames };
         }
         function soundboardHandlerRequest(url, type) {
             // the string overload, falling back to whichever one-argument Get
@@ -5609,7 +5675,11 @@ Il2Cpp.perform(() => {
                 const read = wavReadFile(soundboard.path);
                 const made = wavClip(read, soundboard.name);
                 soundboard.clip = made.clip;
-                console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s");
+                // kept so the volume buttons can put a new level into the samples
+                // of a track that is already playing: the clip is filled again
+                // rather than replaced, so the voice route keeps reading it
+                soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak };
+                console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s at x" + made.gain.toFixed(2));
                 const localOk = soundboardRoute(made.clip, made.seconds);
                 // the user has no way to know whether it played at all unless
                 // this is said out loud in the menu
@@ -5981,12 +6051,10 @@ Il2Cpp.perform(() => {
                 out.set(src.subarray(start, start + head), 0);
                 if (head < total)
                     out.set(src.subarray(0, total - head), head);
-                // this route has no AudioSource, so the volume is applied to the
-                // samples on their way into the clip
-                const vol = soundboard.volume;
-                if (vol !== 1)
-                    for (let i = 0; i < total; i++)
-                        out[i] *= vol;
+                // the samples already carry the track's level (it was put in when
+                // the clip was decoded), so they are copied across untouched:
+                // scaling them by the volume here doubled it on this route and
+                // cost a pass over every sample four times a second
                 micRoute.bufBase.writeByteArray(out.buffer);
                 target.method("SetData", 2).invoke(micRoute.buf, 0);
                 micRoute.pos = (micRoute.pos + total) % len;
@@ -6167,12 +6235,15 @@ Il2Cpp.perform(() => {
         // microphone route is scaled as it is written, since that route never
         // goes through an AudioSource at all.
         function soundboardSetVolume(v) {
-            // up to 200%: a track that was recorded quietly can be pushed up, and
-            // the "+" button does something even when it starts at 100%
-            soundboard.volume = Math.max(0, Math.min(2, Math.round(v * 100) / 100));
+            // up to 400%: the level is written into the samples, so this is a real
+            // gain and not an AudioSource property that Unity clamps at 1.0
+            soundboard.volume = Math.max(0, Math.min(4, Math.round(v * 100) / 100));
+            // a track decoded here is re-levelled in its samples; the source stays
+            // at 1.0 so it has nothing left to clamp
+            const rebaked = soundboardRebake();
             try {
                 if (liveUnity(soundboard.audio))
-                    soundboard.audio.method("set_volume", 1).invoke(soundboard.volume);
+                    soundboard.audio.method("set_volume", 1).invoke(rebaked ? 1.0 : Math.min(1, soundboard.volume));
             }
             catch (e) {
                 console.log("[soundboard] volume: " + e);
@@ -6180,17 +6251,56 @@ Il2Cpp.perform(() => {
             console.log("[soundboard] volume " + Math.round(soundboard.volume * 100) + "%");
             return soundboard.volume;
         }
+        // A track decoded here carries its level in its samples, so the source sits
+        // at 1.0; a clip the engine decoded can only be turned up to 1.0.
+        function soundboardSrcVolume() {
+            return soundboard.track ? 1.0 : Math.min(1, soundboard.volume);
+        }
+        // Re-decodes the track that is playing at the new level and fills the same
+        // clip with it, so a volume press is heard at once, including above 100%.
+        function soundboardRebake() {
+            const t = soundboard.track;
+            if (!t)
+                return false;
+            if (!t.path || !liveUnity(t.clip)) {
+                soundboard.track = null;
+                return false;
+            }
+            try {
+                const made = wavClip(wavReadFile(t.path), t.name, soundboard.volume, t.clip);
+                t.gain = made.gain;
+                t.peak = made.peak;
+                console.log("[soundboard] re-levelled at x" + made.gain.toFixed(2));
+                return true;
+            }
+            catch (e) {
+                console.log("[soundboard] re-level: " + e);
+                return false;
+            }
+        }
         function soundboardLocally(clip, quiet) {
             const attempt = (a) => {
                 try {
                     a.method("set_clip").invoke(clip);
                     a.method("set_loop").invoke(false);
-                    a.method("set_volume").invoke(soundboard.volume);
-                    try {
-                        // 2D: heard wherever the listener is
-                        a.method("set_spatialBlend").invoke(0.0);
-                    }
-                    catch (_) { }
+                    a.method("set_volume").invoke(soundboardSrcVolume());
+                    const flag = (name, v) => {
+                        try {
+                            a.method(name, 1).invoke(v);
+                        }
+                        catch (_) { }
+                    };
+                    // 2D: heard wherever the listener is
+                    flag("set_spatialBlend", 0.0);
+                    // the game turns its own listener volume down and puts filters
+                    // on it; a sound the user asked for is not part of that mix, and
+                    // going through it is what left the board quiet and muffled
+                    flag("set_ignoreListenerVolume", true);
+                    flag("set_ignoreListenerPause", true);
+                    flag("set_bypassEffects", true);
+                    flag("set_bypassListenerEffects", true);
+                    flag("set_bypassReverbZones", true);
+                    flag("set_mute", false);
                     try {
                         a.method("set_priority").invoke(0);
                     }
@@ -6301,6 +6411,7 @@ Il2Cpp.perform(() => {
             soundboard.until = 0;
             soundboard.request = null;
             soundboard.clip = null;
+            soundboard.track = null;
             // hand the microphone back to your voice
             if (keepMic) {
                 // the route the user chose is kept for the next track: only the
@@ -6332,6 +6443,13 @@ Il2Cpp.perform(() => {
             console.log("[soundboard] track finished: microphone back");
             soundboardStop();
             sendNotification("Sound finished", false, 2);
+        }
+        // Ten percent a step in the range where hearing the difference matters,
+        // then fifty, up to the ceiling the samples take.
+        function soundboardVolumeStep(up) {
+            const v = soundboard.volume;
+            const d = up ? (v >= 2 ? 0.5 : 0.1) : (v > 2 ? 0.5 : 0.1);
+            return soundboardSetVolume(v + (up ? d : -d));
         }
         const SOUND = [
             new ButtonInfo({
@@ -6379,7 +6497,9 @@ Il2Cpp.perform(() => {
                         recState = "recorder source " + src + ", voice " + tx;
                     }
                     const msg = (soundboard.name || "(none)") + " " + (soundboard.size ? Math.round(soundboard.size / 1024) + "kb" : "0kb") +
-                        " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState + " - loader " + loaders.kind;
+                        " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState + " - loader " + loaders.kind +
+                        " - volume " + Math.round(soundboard.volume * 100) + "%" +
+                        (soundboard.track ? ", track x" + soundboard.track.gain.toFixed(2) + " peak " + soundboard.track.peak.toFixed(2) : ", nothing levelled");
                     console.log("[soundboard] " + msg + " - " + soundboard.path);
                     sendNotification(msg, false, 10);
                 },
@@ -6399,7 +6519,7 @@ Il2Cpp.perform(() => {
                         const made = soundboardFloatArray(n);
                         const tone = new Float32Array(n);
                         for (let i = 0; i < n; i++)
-                            tone[i] = Math.sin(2 * Math.PI * 440 * i / rate) * 0.25;
+                            tone[i] = Math.sin(2 * Math.PI * 440 * i / rate) * 0.6;
                         made.base.writeByteArray(tone.buffer);
                         // Create(name, lengthSamples, channels, frequency, stream)
                         const clip = clipCls.method("Create", 5)
@@ -6441,8 +6561,11 @@ Il2Cpp.perform(() => {
                     try {
                         const read = wavReadFile(soundboard.path);
                         const made = wavClip(read, soundboard.name);
+                        // remembered like a normal play, so the volume buttons act
+                        // on what is being heard here too
+                        soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak };
                         const ok = soundboardLocally(made.clip);
-                        sendNotification(ok ? "Local sound: playing" : "Local sound: failed (see log)", false, 6);
+                        sendNotification(ok ? "Local sound: playing at " + Math.round(made.gain * 100) + "%" : "Local sound: failed (see log)", false, 6);
                     }
                     catch (e) {
                         console.log("[soundboard] local test: " + e);
@@ -6535,16 +6658,18 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Volume +",
                 isTogglable: false,
+                toolTip: "Louder. 100% is the track at full scale; above that the samples themselves are driven harder, so it is heard. Ten percent at a time to 200%, then fifty.",
                 method: () => {
-                    const v = soundboardSetVolume(soundboard.volume + 0.1);
+                    const v = soundboardVolumeStep(true);
                     sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
                 },
             }),
             new ButtonInfo({
                 buttonText: "Volume -",
                 isTogglable: false,
+                toolTip: "Quieter, down to silent.",
                 method: () => {
-                    const v = soundboardSetVolume(soundboard.volume - 0.1);
+                    const v = soundboardVolumeStep(false);
                     sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
                 },
             }),
