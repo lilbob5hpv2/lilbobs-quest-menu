@@ -6095,7 +6095,12 @@ Il2Cpp.perform(() => {
         // Writes the track's samples into the microphone clip the game itself
         // records from, so the voice pipeline sends it as your voice. That is the
         // route that goes through your mic rather than around it.
-        const micRoute = { on: false, clip: null, samples: null, count: 0, channels: 1, rate: 0, pos: 0, buf: null, bufBase: null, bufLen: 0, out: null, frame: 0 };
+        // samples is the track as mono, at the microphone clip's own sample rate, with
+        // the level the voice pipeline is fed at. count, channels and rate are the
+        // microphone clip's own format, read off the clip itself: the route used to
+        // write this track's sample count and rate into that clip, which is what left
+        // it faint and half filled for everyone else.
+        const micRoute = { on: false, clip: null, samples: null, gain: 1, count: 0, channels: 1, rate: 0, pos: 0, buf: null, bufBase: null, bufLen: 0, out: null, mono: null, nextAt: 0, retryAt: 0, frame: 0 };
         // An Il2Cpp float[] with its data pointer, for AudioClip GetData/SetData.
         function soundboardFloatArray(count) {
             const arr = Il2Cpp.array(Il2Cpp.corlib.class("System.Single"), Math.max(1, count));
@@ -6141,29 +6146,102 @@ Il2Cpp.perform(() => {
                 console.log("[soundboard] no microphone clip found yet");
             return micRoute.clip;
         }
-        // Read the whole track once, then keep re-writing it into the mic clip.
+        // ---- what the microphone route is fed ---------------------------------
+        // A voice channel is judged by average level, not by peaks. A track that
+        // peaks near full scale but sits low on average comes out of the microphone
+        // route as a whisper, which is exactly the complaint, so it is lifted to
+        // roughly where speech sits and the peaks bend instead of clipping.
+        const MIC_RMS = 0.2;
+        const MIC_GAIN_MAX = 6;
+        function micRouteShape(v) {
+            const a = v < 0 ? -v : v;
+            if (a <= 0.7)
+                return v;
+            const shaped = 0.7 + 0.3 * soundboardTanh((a - 0.7) / 0.3);
+            return v < 0 ? -shaped : shaped;
+        }
+        // The track as mono at the microphone clip's own rate, built once when it
+        // starts, so the frame only ever copies it. Channels are averaged rather than
+        // taken as they come: interleaved stereo written into a mono microphone clip
+        // is heard at the wrong speed and half the energy, which is the other half of
+        // why it was faint.
+        function micRouteBuild(src, srcChannels, srcRate, dstRate) {
+            const ch = Math.max(1, srcChannels);
+            const frames = Math.floor(src.length / ch);
+            const want = Math.max(1, dstRate), from = Math.max(1, srcRate);
+            const outFrames = Math.max(1, Math.floor(frames * want / from));
+            const out = new Float32Array(outFrames);
+            const step = from / want;
+            let sum = 0;
+            for (let i = 0; i < outFrames; i++) {
+                const at = i * step;
+                const i0 = Math.min(frames - 1, at | 0);
+                const i1 = Math.min(frames - 1, i0 + 1);
+                const f = at - i0;
+                let a = 0, b = 0;
+                for (let c = 0; c < ch; c++) {
+                    a += src[i0 * ch + c];
+                    b += src[i1 * ch + c];
+                }
+                const v = (a + (b - a) * f) / ch;
+                out[i] = v;
+                sum += v * v;
+            }
+            const rms = Math.sqrt(sum / outFrames);
+            let gain = 1;
+            if (rms > 0.0001 && rms < MIC_RMS)
+                gain = Math.min(MIC_GAIN_MAX, MIC_RMS / rms);
+            if (gain > 1.001)
+                for (let i = 0; i < outFrames; i++)
+                    out[i] = micRouteShape(out[i] * gain);
+            return { out, gain, rms };
+        }
+        // Read the whole track once, at the microphone clip's own format, then keep
+        // re-writing it into that clip.
         function micRouteStart(clip) {
             micRoute.samples = null;
+            micRoute.mono = null;
             micRoute.pos = 0;
             micRoute.clip = null;
+            micRoute.nextAt = 0;
             try {
-                micRoute.count = Number(clip.method("get_samples").invoke());
-                micRoute.channels = Math.max(1, Number(clip.method("get_channels").invoke()));
-                micRoute.rate = Number(clip.method("get_frequency").invoke());
-                const total = micRoute.count * micRoute.channels;
+                const srcChannels = Math.max(1, Number(clip.method("get_channels").invoke()));
+                const srcRate = Number(clip.method("get_frequency").invoke());
+                const total = Number(clip.method("get_samples").invoke()) * srcChannels;
                 if (!total) {
                     soundboard.lastError = "track has no samples";
                     return false;
                 }
                 const { arr, base } = soundboardFloatArray(total);
                 clip.method("GetData", 2).invoke(arr, 0);
-                micRoute.samples = new Float32Array(base.readByteArray(total * 4));
-                // the route has to be switched on here, or nothing ever writes
-                // the samples into the microphone clip and the track is silent
+                const src = new Float32Array(base.readByteArray(total * 4));
+                const target = micRouteTarget();
+                if (!target) {
+                    soundboard.lastError = "no microphone clip yet";
+                    return false;
+                }
+                // the microphone clip's own format, which is what the game reads from
+                const count = Number(target.method("get_samples").invoke());
+                const channels = Math.max(1, Number(target.method("get_channels").invoke()));
+                const rate = Number(target.method("get_frequency").invoke());
+                if (!count || !rate) {
+                    soundboard.lastError = "microphone clip has no format";
+                    return false;
+                }
+                const built = micRouteBuild(src, srcChannels, srcRate, rate);
+                micRoute.count = count;
+                micRoute.channels = channels;
+                micRoute.rate = rate;
+                micRoute.samples = built.out;
+                micRoute.gain = built.gain;
+                // the route has to be switched on here, or nothing ever writes the
+                // samples into the microphone clip and the track is silent
                 micRoute.on = true;
                 micRoute.frame = 0;
-                console.log("[soundboard] mic route: " + total + " samples at " + micRoute.rate + " Hz");
-                sendNotification("Mic route: " + soundboard.name, false, 4);
+                console.log("[soundboard] mic route: clip " + count + " x" + channels + " at " + rate +
+                    " Hz, track " + built.out.length + " samples at " + srcRate + " Hz, level x" + built.gain.toFixed(2) +
+                    " (rms " + built.rms.toFixed(3) + ")");
+                sendNotification("Mic route: " + soundboard.name + " (level x" + built.gain.toFixed(2) + ")", false, 4);
                 return true;
             }
             catch (e) {
@@ -6172,42 +6250,77 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
-        // Every fourth frame the clip is filled again, so wherever the recorder is
-        // reading from it, it is reading the track. The buffers are made once:
-        // allocating and copying sample by sample is what made this lag.
+        // The clip is filled on its own clock: once every clip length, so a full clip
+        // of the track is laid down at the rate the game consumes it. Writing every
+        // fourth frame instead meant a short clip was refilled several times faster
+        // than it was played, which is heard as a rushed, thin, quiet version of the
+        // track. The samples are already at the clip's rate and channel count, so a
+        // write is one copy (plus one interleave for a stereo clip).
         function micRoutePoll() {
-            if (!micRoute.on || !micRoute.samples)
+            if (!micRoute.on)
                 return;
-            if (micRoute.frame++ % 4 !== 0)
+            micRoute.frame++;
+            const now = Date.now();
+            if (!micRoute.samples) {
+                // The clip the game records from may not have existed when the track
+                // started, and the route used to give up on it silently. It is picked
+                // up as soon as it appears, twice a second.
+                if (now >= micRoute.retryAt) {
+                    micRoute.retryAt = now + 500;
+                    if (soundboard.clip && liveUnity(soundboard.clip))
+                        micRouteStart(soundboard.clip);
+                }
                 return;
+            }
             const target = micRouteTarget();
             if (!target)
                 return;
+            if (now < micRoute.nextAt)
+                return;
             try {
-                const total = micRoute.count * micRoute.channels;
-                if (!micRoute.buf || micRoute.bufLen !== total) {
+                const count = micRoute.count, channels = micRoute.channels;
+                const total = count * channels;
+                if (!micRoute.buf || micRoute.bufLen !== total || !micRoute.mono || micRoute.mono.length !== count) {
                     const made = soundboardFloatArray(total);
                     micRoute.buf = made.arr;
                     micRoute.bufBase = made.base;
                     micRoute.bufLen = total;
+                    micRoute.mono = new Float32Array(count);
                     micRoute.out = null;
                 }
-                if (!micRoute.out || micRoute.out.length !== total)
-                    micRoute.out = new Float32Array(total);
-                const out = micRoute.out, src = micRoute.samples, len = src.length;
-                // two copies instead of a modulo per sample
-                const start = micRoute.pos % len;
-                const head = Math.min(len - start, total);
-                out.set(src.subarray(start, start + head), 0);
-                if (head < total)
-                    out.set(src.subarray(0, total - head), head);
-                // the samples already carry the track's level (it was put in when
-                // the clip was decoded), so they are copied across untouched:
-                // scaling them by the volume here doubled it on this route and
-                // cost a pass over every sample four times a second
-                micRoute.bufBase.writeByteArray(out.buffer);
+                // one clip length of the track, wrapped, then looped if the track is
+                // shorter than the clip so nothing stale is left in it
+                const mono = micRoute.mono;
+                const src = micRoute.samples, len = src.length;
+                let at = micRoute.pos % len;
+                const head = Math.min(len - at, count);
+                mono.set(src.subarray(at, at + head), 0);
+                if (head < count) {
+                    let done = head;
+                    while (done < count) {
+                        const n = Math.min(len, count - done);
+                        mono.set(src.subarray(0, n), done);
+                        done += n;
+                    }
+                }
+                if (channels === 1) {
+                    micRoute.bufBase.writeByteArray(mono.buffer);
+                }
+                else {
+                    const out = micRoute.out && micRoute.out.length === total ? micRoute.out : (micRoute.out = new Float32Array(total));
+                    for (let i = 0; i < count; i++) {
+                        const v = mono[i], baseIndex = i * channels;
+                        for (let c = 0; c < channels; c++)
+                            out[baseIndex + c] = v;
+                    }
+                    micRoute.bufBase.writeByteArray(out.buffer);
+                }
                 target.method("SetData", 2).invoke(micRoute.buf, 0);
-                micRoute.pos = (micRoute.pos + total) % len;
+                // the track moves on by one clip, and the next write is due one clip
+                // length from now: that is the rate this clip is read at, and it is
+                // why the clip's own length is what sets the pace
+                micRoute.pos = (micRoute.pos + count) % len;
+                micRoute.nextAt = now + Math.max(15, (count / micRoute.rate) * 1000);
             }
             catch (e) {
                 micRoute.on = false;
@@ -6575,11 +6688,15 @@ Il2Cpp.perform(() => {
                 // the Mic Route off on the way in, so it was never used at all
                 micRoute.samples = null;
                 micRoute.pos = 0;
+                micRoute.nextAt = 0;
+                micRoute.retryAt = 0;
             }
             else {
                 micRoute.on = false;
                 micRoute.samples = null;
                 micRoute.pos = 0;
+                micRoute.nextAt = 0;
+                micRoute.retryAt = 0;
                 // the Mic Route button is switched off with it, or it keeps
                 // claiming a route that is no longer running
                 const micEntry = MOD_TABS.find(t => t.title === "Sound").mods.find(e => e.name === "Mic Route");
@@ -6652,10 +6769,19 @@ Il2Cpp.perform(() => {
                         catch (_) { }
                         recState = "recorder source " + src + ", voice " + tx;
                     }
+                    // what the microphone route is actually feeding the voice channel:
+                    // its clip format and the level the track was lifted to
+                    let micState = "mic route off";
+                    if (micRoute.on)
+                        micState = micRoute.samples
+                            ? "mic " + micRoute.count + " x" + micRoute.channels + " at " + micRoute.rate +
+                                " Hz, level x" + micRoute.gain.toFixed(2) + ", writing"
+                            : "mic route waiting for the mike clip";
                     const msg = (soundboard.name || "(none)") + " " + (soundboard.size ? Math.round(soundboard.size / 1024) + "kb" : "0kb") +
                         " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState + " - loader " + loaders.kind +
                         " - volume " + Math.round(soundboard.volume * 100) + "%" +
-                        (soundboard.track ? ", track x" + soundboard.track.gain.toFixed(2) + " peak " + soundboard.track.peak.toFixed(2) : ", nothing levelled");
+                        (soundboard.track ? ", track x" + soundboard.track.gain.toFixed(2) + " peak " + soundboard.track.peak.toFixed(2) : ", nothing levelled") +
+                        " - " + micState;
                     console.log("[soundboard] " + msg + " - " + soundboard.path);
                     sendNotification(msg, false, 10);
                 },
@@ -6784,9 +6910,10 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Mic Route",
                 isTogglable: true,
-                toolTip: "On: the track is written into the microphone clip the game records from, so it leaves as your voice and vanilla players hear it too. Off: it goes out as a clip on the voice channel instead.",
+                toolTip: "On: the track is written into the microphone clip the game records from, at that clip's own rate and channel count and levelled to voice, so vanilla players hear it too. Off: it goes out as a clip on the voice channel instead.",
                 enableMethod: () => {
                     micRoute.on = true;
+                    micRoute.retryAt = 0;
                     const clip = micRouteTarget();
                     sendNotification(clip ? "Mic route on" : "Mic route: no mic clip yet", clip ? 4 : 8);
                 },
