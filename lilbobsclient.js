@@ -204,6 +204,10 @@ const CI = {
 function onUpdate() { }
 let MOD_ERROR = "";
 let MOD_NOTIFY = () => { };
+// What the last press on a switch in the mods page did. It is drawn at the top of
+// that page, so a toggle that does not take can be told apart from one that takes
+// and does nothing without reading a log off the headset.
+let LAST_TOGGLE = "nothing yet";
 function drawMods(ui, mods) {
     if (MOD_ERROR) {
         ui.textColored([1, 0.45, 0.5, 1], "Mods failed to load: " + MOD_ERROR);
@@ -213,6 +217,18 @@ function drawMods(ui, mods) {
         ui.textDisabled("Loading...");
         return;
     }
+    // A line the user can read off the headset: how many rows this page has, how
+    // many of them are switches, how many are on, and what the last press did.
+    // It is here because "the toggles do not work" can mean four different
+    // faults, and this says which one without a computer.
+    let togglable = 0, onCount = 0;
+    for (const m of mods) {
+        if (m.togglable)
+            togglable++;
+        if (m.togglable && m.enabled)
+            onCount++;
+    }
+    ui.textDisabled("rows " + mods.length + "  switches " + togglable + "  on " + onCount + "  last " + LAST_TOGGLE);
     for (const m of mods) {
         if (!m.togglable) {
             if (ui.button(m.name)) {
@@ -226,21 +242,37 @@ function drawMods(ui, mods) {
             }
             continue;
         }
-        if (ui.checkbox(m.name, m.on, m.tip)) {
-            m.enabled = m.on.v;
-            // a mod the user switches on runs now, even if a lobby leave had
-            // paused it and the queue had not reached it yet
+        const hit = ui.checkbox(m.name, m.on, m.tip);
+        // the checkbox flips its own holder; the row is only switched when the
+        // press came back, and the two are kept in step one way or the other
+        if (hit) {
+            m.enabled = !!m.on.v;
             m.paused = false;
             try {
                 if (m.enabled)
                     m.enable && m.enable();
                 else
                     m.disable && m.disable();
+                LAST_TOGGLE = m.name + (m.enabled ? " on" : " off");
             }
             catch (e) {
+                LAST_TOGGLE = m.name + (m.enabled ? " on: " : " off: ") + e;
                 console.log("[mods] " + m.name + (m.enabled ? " enable: " : " disable: ") + e);
             }
             ui.notify(m.name + (m.enabled ? " on" : " off"));
+        }
+        else if (m.on.v !== m.enabled) {
+            // a press that never came back (a lost release, a drag started over
+            // the row): the row follows the box, and the mod is switched to match
+            m.enabled = !!m.on.v;
+            LAST_TOGGLE = m.name + (m.enabled ? " on (caught up)" : " off (caught up)");
+            try {
+                if (m.enabled)
+                    m.enable && m.enable();
+                else
+                    m.disable && m.disable();
+            }
+            catch (_) { }
         }
     }
 }
@@ -7201,7 +7233,12 @@ Il2Cpp.perform(() => {
             buttonMap.set(b.buttonText, b);
             allMods.push(b);
             const entry = {
-                name: b.buttonText, tip: b.toolTip ?? "", togglable: b.isTogglable, enabled: false, on: { v: false }, errs: 0,
+                name: b.buttonText, tip: b.toolTip ?? "", enabled: false, on: { v: false }, errs: 0,
+                // Anything with an enable or a disable is a switch, whatever it
+                // was flagged as: a row that cannot be switched on is worse than a
+                // row that is a switch when it did not need to be.
+                togglable: b.isTogglable === true || (b.isTogglable === undefined &&
+                    (typeof b.enableMethod === "function" || typeof b.disableMethod === "function")),
                 run: b.method, enable: b.enableMethod, disable: b.disableMethod,
             };
             entry.src = b;
@@ -7389,9 +7426,21 @@ Il2Cpp.perform(() => {
             }
             catch { }
             // a paused mod is one the last lobby leave stopped; nothing else
-            // keeps a mod from running
+            // keeps a mod from running. A paused one is resumed rather than
+            // skipped for good: the queue in lobbyFrame can lose it (a menu
+            // reload, a lost room name), and a switch that stays pressed in with
+            // nothing running is the worst of the failure modes here.
             for (const tab of MOD_TABS) {
                 for (const e of tab.mods) {
+                    if (e.paused) {
+                        if (e.enabled) {
+                            e.paused = false;
+                            try {
+                                e.enable && e.enable();
+                            }
+                            catch (_) { }
+                        }
+                    }
                     if (e.paused || !e.togglable || !e.enabled || !e.run)
                         continue;
                     // the crash report names the mod it was in, so a native fault
