@@ -1635,6 +1635,17 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return o;
         }
+        // The other half of holdObj: a handle that was pinned is let go again, or a
+        // played track stays in memory for the rest of the session and a few of them
+        // are enough to run the headset out of it.
+        function unhold(o) {
+            if (!o)
+                return;
+            try {
+                o.unref();
+            }
+            catch (_) { }
+        }
         // liveObj only knows the handle is not null. This also asks Unity whether
         // the object behind it still exists, which is what a scene change breaks;
         // without it a destroyed Recorder or AudioSource is still "alive" here
@@ -1671,6 +1682,9 @@ Il2Cpp.perform(() => {
             if (tagLookMat && tagLookRig && liveUnity(tagLookRig) && liveUnity(tagLookMat) && now - tagLookAt < 250)
                 return tagLookMat;
             tagLookAt = now;
+            // the pin on the last borrowed material is let go, or the tagged look held
+            // one material per refresh for as long as it ran
+            unhold(tagLookMat);
             tagLookMat = null;
             tagLookRig = null;
             try {
@@ -5154,8 +5168,10 @@ Il2Cpp.perform(() => {
             files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
             request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0, plainUrl: false,
             clip: null, audio: null, recorder: null, recorderOrig: null, transmitOrig: undefined, until: 0,
-            lastType: 13, recWarned: false, track: null,
+            lastType: 13, recWarned: false, track: null, trackClip: null,
+            voiceClip: null, voiceClipKey: "", voiceDetectOrig: undefined, voiceThresholdOrig: undefined,
         };
+        let soundboardTrackSerial = 0;
         // ---- folder walking --------------------------------------------------
         // libc first: opendir/readdir need neither the Java bridge nor System.IO,
         // so the walk works whatever this build strips.
@@ -5826,7 +5842,8 @@ Il2Cpp.perform(() => {
                 // kept so the volume buttons can put a new level into the samples
                 // of a track that is already playing: the clip is filled again
                 // rather than replaced, so the voice route keeps reading it
-                soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
+                soundboard.track = { id: ++soundboardTrackSerial, clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
+                soundboard.trackClip = soundboard.track.clip;
                 console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s at x" + made.gain.toFixed(2));
                 const localOk = soundboardRoute(made.clip, made.seconds);
                 // the user has no way to know whether it played at all unless
@@ -6406,6 +6423,79 @@ Il2Cpp.perform(() => {
             soundboard.recorder = holdObj(found);
             return soundboard.recorder;
         }
+        // ---- the format the game's own voice runs at ---------------------------
+        // The clip the game records your microphone into is, by definition, in the
+        // format its voice pipeline wants. Handing Photon's recorder a clip in that
+        // format is what stops it resampling or dropping samples on the way out,
+        // which is heard as a thin, quiet version of the track on the other end.
+        function voiceFormat() {
+            try {
+                const target = micRouteTarget();
+                if (!target)
+                    return null;
+                const channels = Math.max(1, Number(target.method("get_channels").invoke()));
+                const rate = Number(target.method("get_frequency").invoke());
+                if (!rate || !channels)
+                    return null;
+                return { rate, channels };
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        // The current track rebuilt as a clip in that format, made once and kept, so
+        // the recorder is fed something it can encode without touching the samples.
+        function soundboardVoiceClip(fmt, clip) {
+            const t = soundboard.track;
+            // only the track that is being sent: the test tone and the engine-decoded
+            // routes hand over a clip of their own, and building this from a track left
+            // over from an earlier file would send the wrong sound
+            if (!t || !liveUnity(t.clip) || !clip || !clip.handle || !t.clip.handle.equals(clip.handle))
+                return null;
+            const key = t.id + ":" + fmt.rate + "x" + fmt.channels;
+            if (soundboard.voiceClip && soundboard.voiceClipKey === key && liveUnity(soundboard.voiceClip))
+                return soundboard.voiceClip;
+            try {
+                const clipCls = soundboardFindClass("UnityEngine.AudioClip");
+                if (!clipCls)
+                    return null;
+                const srcChannels = Math.max(1, Number(t.clip.method("get_channels").invoke()));
+                const srcRate = Number(t.clip.method("get_frequency").invoke());
+                const total = Number(t.clip.method("get_samples").invoke()) * srcChannels;
+                if (!total || !srcRate)
+                    return null;
+                const { arr, base } = soundboardFloatArray(total);
+                t.clip.method("GetData", 2).invoke(arr, 0);
+                const src = new Float32Array(base.readByteArray(total * 4));
+                const built = micRouteBuild(src, srcChannels, srcRate, fmt.rate);
+                const frames = built.out.length;
+                const voice = clipCls.method("Create", 5)
+                    .invoke(Il2Cpp.string("lilbobs_voice"), frames, fmt.channels, fmt.rate, false);
+                if (!voice || voice.isNull())
+                    return null;
+                const packed = soundboardFloatArray(frames * fmt.channels);
+                const out = new Float32Array(frames * fmt.channels);
+                for (let i = 0; i < frames; i++) {
+                    const v = built.out[i], at = i * fmt.channels;
+                    for (let c = 0; c < fmt.channels; c++)
+                        out[at + c] = v;
+                }
+                packed.base.writeByteArray(out.buffer);
+                voice.method("SetData", 2).invoke(packed.arr, 0);
+                // the earlier one is let go first, or every track played leaves a clip
+                // pinned for the rest of the session
+                unhold(soundboard.voiceClip);
+                soundboard.voiceClip = holdObj(voice);
+                soundboard.voiceClipKey = key;
+                console.log("[soundboard] voice clip: " + frames + " frames x" + fmt.channels + " at " + fmt.rate +
+                    " Hz, level x" + built.gain.toFixed(2));
+                return soundboard.voiceClip;
+            }
+            catch (e) {
+                console.log("[soundboard] voice clip: " + e);
+                return null;
+            }
+        }
         // Server sided: the clip goes into the Photon Voice recorder, so the
         // server relays it to everyone. The enum member is read off the runtime
         // enum rather than guessed, so a build that numbers it differently works.
@@ -6456,7 +6546,50 @@ Il2Cpp.perform(() => {
                     }
                 }
                 rec.method("set_SourceType").invoke(member);
-                rec.method("set_AudioClip").invoke(clip);
+                // the clip it is handed is rebuilt in the game's own voice format when
+                // that differs from the file's, which is every real track: a 44.1 kHz
+                // stereo file going into a 48 kHz mono voice pipeline loses half its
+                // energy to the mix and is resampled by the encoder, and that is heard
+                // as the track sitting far below your voice
+                let send = clip;
+                const fmt = voiceFormat();
+                if (fmt) {
+                    const voice = soundboardVoiceClip(fmt, clip);
+                    if (voice)
+                        send = voice;
+                }
+                rec.method("set_AudioClip").invoke(send);
+                // Photon Voice drops the frames it does not judge to be speech, and a
+                // music track is mostly not speech: that is heard as a track that fades
+                // in and out and never gets loud. Detection is switched off for the
+                // length of the track and put back exactly as it was afterwards.
+                if (soundboard.voiceDetectOrig === undefined) {
+                    try {
+                        soundboard.voiceDetectOrig = !!rec.method("get_VoiceDetection").invoke();
+                    }
+                    catch (_) {
+                        soundboard.voiceDetectOrig = null;
+                    }
+                }
+                if (soundboard.voiceThresholdOrig === undefined) {
+                    try {
+                        soundboard.voiceThresholdOrig = Number(rec.method("get_VoiceDetectionThreshold").invoke());
+                    }
+                    catch (_) {
+                        soundboard.voiceThresholdOrig = null;
+                    }
+                }
+                try {
+                    rec.method("set_VoiceDetection", 1).invoke(false);
+                }
+                catch (_) { }
+                if (soundboard.voiceDetectOrig === null)
+                    try {
+                        // no detection switch on this build: the threshold is opened up
+                        // instead, which is the same thing by another name
+                        rec.method("set_VoiceDetectionThreshold").invoke(0.0);
+                    }
+                    catch (_) { }
                 if (soundboard.transmitOrig === false)
                     try {
                         rec.method("set_TransmitEnabled").invoke(true);
@@ -6668,6 +6801,18 @@ Il2Cpp.perform(() => {
                         rec.method("set_TransmitEnabled").invoke(false);
                 }
                 catch (_) { }
+                // and so is the speech detector the track had to switch off, or your
+                // own voice would stay ungated afterwards
+                try {
+                    if (soundboard.voiceDetectOrig === true)
+                        rec.method("set_VoiceDetection", 1).invoke(true);
+                }
+                catch (_) { }
+                try {
+                    if (soundboard.voiceThresholdOrig !== null && soundboard.voiceThresholdOrig !== undefined)
+                        rec.method("set_VoiceDetectionThreshold").invoke(soundboard.voiceThresholdOrig);
+                }
+                catch (_) { }
                 // the recording is restarted, so the microphone is picked up
                 // again instead of the recorder staying on the old clip
                 try {
@@ -6677,10 +6822,19 @@ Il2Cpp.perform(() => {
             }
             soundboard.recorderOrig = null;
             soundboard.transmitOrig = undefined;
+            soundboard.voiceDetectOrig = undefined;
+            soundboard.voiceThresholdOrig = undefined;
             soundboard.until = 0;
             soundboard.request = null;
             soundboard.clip = null;
             soundboard.track = null;
+            // the pinned handles of the track that just finished are let go, or every
+            // track played stays in memory for the rest of the session
+            unhold(soundboard.trackClip);
+            unhold(soundboard.voiceClip);
+            soundboard.trackClip = null;
+            soundboard.voiceClip = null;
+            soundboard.voiceClipKey = "";
             // hand the microphone back to your voice
             if (keepMic) {
                 // the route the user chose is kept for the next track: only the
@@ -6777,11 +6931,17 @@ Il2Cpp.perform(() => {
                             ? "mic " + micRoute.count + " x" + micRoute.channels + " at " + micRoute.rate +
                                 " Hz, level x" + micRoute.gain.toFixed(2) + ", writing"
                             : "mic route waiting for the mike clip";
+                    // and what the voice channel itself was handed: a clip in the game's
+                    // own format, with the speech detector off for the length of it
+                    let voiceState = "voice clip: none";
+                    if (soundboard.voiceClip && liveUnity(soundboard.voiceClip))
+                        voiceState = "voice clip " + soundboard.voiceClipKey +
+                            (soundboard.voiceDetectOrig === false ? ", detection was already off" : ", detection off for the track");
                     const msg = (soundboard.name || "(none)") + " " + (soundboard.size ? Math.round(soundboard.size / 1024) + "kb" : "0kb") +
                         " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState + " - loader " + loaders.kind +
                         " - volume " + Math.round(soundboard.volume * 100) + "%" +
                         (soundboard.track ? ", track x" + soundboard.track.gain.toFixed(2) + " peak " + soundboard.track.peak.toFixed(2) : ", nothing levelled") +
-                        " - " + micState;
+                        " - " + micState + " - " + voiceState;
                     console.log("[soundboard] " + msg + " - " + soundboard.path);
                     sendNotification(msg, false, 10);
                 },
@@ -6845,7 +7005,8 @@ Il2Cpp.perform(() => {
                         const made = wavClip(read, soundboard.name);
                         // remembered like a normal play, so the volume buttons act
                         // on what is being heard here too
-                        soundboard.track = { clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
+                        soundboard.track = { id: ++soundboardTrackSerial, clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
+                        soundboard.trackClip = soundboard.track.clip;
                         const ok = soundboardLocally(made.clip);
                         sendNotification(ok ? "Local sound: playing at " + Math.round(made.gain * 100) + "%" : "Local sound: failed (see log)", false, 6);
                     }
