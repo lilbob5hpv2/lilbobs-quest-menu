@@ -6424,11 +6424,11 @@ Il2Cpp.perform(() => {
             return soundboard.recorder;
         }
         // ---- the format the game's own voice runs at ---------------------------
-        // The clip the game records your microphone into is, by definition, in the
-        // format its voice pipeline wants. Handing Photon's recorder a clip in that
-        // format is what stops it resampling or dropping samples on the way out,
-        // which is heard as a thin, quiet version of the track on the other end.
-        function voiceFormat() {
+        // The format the voice pipeline wants, read off the recorder itself first and
+        // off the microphone clip it records from as the fallback. Handing Photon a
+        // clip in that format is what stops it resampling or folding the track down on
+        // the way out, which is heard as a thin, quiet version of it on the other end.
+        function micClipFormat() {
             try {
                 const target = micRouteTarget();
                 if (!target)
@@ -6442,6 +6442,36 @@ Il2Cpp.perform(() => {
             catch (_) {
                 return null;
             }
+        }
+        function voiceFormat(rec) {
+            let rate = 0, channels = 0;
+            if (rec)
+                try {
+                    // Recorder.SamplingRate holds the rate itself and Recorder.Channels
+                    // holds 1 or 2, so the numbers are the format and no enum name is
+                    // needed for either
+                    const r = Number(rec.method("get_SamplingRate").invoke());
+                    if (r >= 8000 && r <= 96000)
+                        rate = r;
+                }
+                catch (_) { }
+            if (rec)
+                try {
+                    const c = Number(rec.method("get_Channels").invoke());
+                    if (c >= 1 && c <= 2)
+                        channels = c;
+                }
+                catch (_) { }
+            if (!rate || !channels) {
+                const mic = micClipFormat();
+                if (mic) {
+                    rate = rate || mic.rate;
+                    channels = channels || mic.channels;
+                }
+            }
+            if (!rate || !channels)
+                return null;
+            return { rate, channels };
         }
         // The current track rebuilt as a clip in that format, made once and kept, so
         // the recorder is fed something it can encode without touching the samples.
@@ -6552,7 +6582,7 @@ Il2Cpp.perform(() => {
                 // energy to the mix and is resampled by the encoder, and that is heard
                 // as the track sitting far below your voice
                 let send = clip;
-                const fmt = voiceFormat();
+                const fmt = voiceFormat(rec);
                 if (fmt) {
                     const voice = soundboardVoiceClip(fmt, clip);
                     if (voice)
