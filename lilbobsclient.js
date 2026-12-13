@@ -204,10 +204,6 @@ const CI = {
 function onUpdate() { }
 let MOD_ERROR = "";
 let MOD_NOTIFY = () => { };
-// What the last press on a switch in the mods page did. It is drawn at the top of
-// that page, so a toggle that does not take can be told apart from one that takes
-// and does nothing without reading a log off the headset.
-let LAST_TOGGLE = "nothing yet";
 function drawMods(ui, mods) {
     if (MOD_ERROR) {
         ui.textColored([1, 0.45, 0.5, 1], "Mods failed to load: " + MOD_ERROR);
@@ -217,18 +213,6 @@ function drawMods(ui, mods) {
         ui.textDisabled("Loading...");
         return;
     }
-    // A line the user can read off the headset: how many rows this page has, how
-    // many of them are switches, how many are on, and what the last press did.
-    // It is here because "the toggles do not work" can mean four different
-    // faults, and this says which one without a computer.
-    let togglable = 0, onCount = 0;
-    for (const m of mods) {
-        if (m.togglable)
-            togglable++;
-        if (m.togglable && m.enabled)
-            onCount++;
-    }
-    ui.textDisabled("rows " + mods.length + "  switches " + togglable + "  on " + onCount + "  last " + LAST_TOGGLE);
     for (const m of mods) {
         if (!m.togglable) {
             if (ui.button(m.name)) {
@@ -242,37 +226,21 @@ function drawMods(ui, mods) {
             }
             continue;
         }
-        const hit = ui.checkbox(m.name, m.on, m.tip);
-        // the checkbox flips its own holder; the row is only switched when the
-        // press came back, and the two are kept in step one way or the other
-        if (hit) {
-            m.enabled = !!m.on.v;
+        if (ui.checkbox(m.name, m.on, m.tip)) {
+            m.enabled = m.on.v;
+            // a mod the user switches on runs now, even if a lobby leave had
+            // paused it and the queue had not reached it yet
             m.paused = false;
             try {
                 if (m.enabled)
                     m.enable && m.enable();
                 else
                     m.disable && m.disable();
-                LAST_TOGGLE = m.name + (m.enabled ? " on" : " off");
             }
             catch (e) {
-                LAST_TOGGLE = m.name + (m.enabled ? " on: " : " off: ") + e;
                 console.log("[mods] " + m.name + (m.enabled ? " enable: " : " disable: ") + e);
             }
             ui.notify(m.name + (m.enabled ? " on" : " off"));
-        }
-        else if (m.on.v !== m.enabled) {
-            // a press that never came back (a lost release, a drag started over
-            // the row): the row follows the box, and the mod is switched to match
-            m.enabled = !!m.on.v;
-            LAST_TOGGLE = m.name + (m.enabled ? " on (caught up)" : " off (caught up)");
-            try {
-                if (m.enabled)
-                    m.enable && m.enable();
-                else
-                    m.disable && m.disable();
-            }
-            catch (_) { }
         }
     }
 }
@@ -925,62 +893,17 @@ Il2Cpp.perform(() => {
             }
         })();
         // ---- helpers ------------------------------------------------------
-        // A method is looked up by name down the class hierarchy every time it is
-        // asked for, and a generic one also makes the runtime resolve a whole
-        // new instantiation on top of that. Fine once, ruinous in a frame loop:
-        // the ESP reads a transform and a position for every player on every
-        // frame, so with a full lobby and a couple of visual mods on that was
-        // thousands of lookups a second - the menu's own frame cost, and the
-        // reason the game stuttered with it installed.
-        //
-        // The same object is asked for the same method again and again, so the
-        // answer is kept for it. This is what the imgui half of the script already
-        // did; the mods half was doing the lookup every time.
-        //
-        // The cache lives in a side table and is never written onto the Frida
-        // object: putting a property on an Il2Cpp wrapper is not something this
-        // bridge promises, and when it refuses, the throw came out of every mod's
-        // first call - the toggles stayed pressed in and nothing ran.
-        const methodCache = new WeakMap();
-        const genericCache = new WeakMap();
-        function cacheOf(o, table) {
-            let c = table.get(o);
-            if (!c) {
-                c = Object.create(null);
-                table.set(o, c);
-            }
-            return c;
-        }
+        // These are plain lookups again. The cached version that came before was
+        // the first thing that went wrong here, and a lookup per call is what this
+        // menu shipped with for every build the mods worked on.
         function boundMethod(o, name, argc = 0) {
-            const cache = cacheOf(o, methodCache);
-            const key = name + "#" + argc;
-            let m = cache[key];
-            if (m === undefined) {
-                try {
-                    m = o.method(name, argc);
-                }
-                catch (_) {
-                    m = null;
-                }
-                cache[key] = m;
-            }
+            const m = o.method(name, argc);
             if (!m)
                 throw new Error("no method " + name + " on this build");
             return m;
         }
         function boundGeneric(o, name, argc, type) {
-            const cache = cacheOf(o, genericCache);
-            const key = name + "#" + argc + "<" + type.handle;
-            let m = cache[key];
-            if (m === undefined) {
-                try {
-                    m = o.method(name, argc).inflate(type);
-                }
-                catch (_) {
-                    m = null;
-                }
-                cache[key] = m;
-            }
+            const m = o.method(name, argc).inflate(type);
             if (!m)
                 throw new Error("no " + name + " on this build");
             return m;
@@ -988,12 +911,11 @@ Il2Cpp.perform(() => {
         function Destroy(object) {
             Object.method("Destroy", 1).invoke(object);
         }
-        // The position of a component, through the transform that is kept and
-        // the method that is kept with it. The ESP, tracers and name tags read
-        // a position per player per frame, and each read was two lookups.
+        // The position of a component: the transform, then the position off it,
+        // exactly as the older mods wrote it out by hand.
         function posOf(o) {
             const t = getTransform(o);
-            return t ? boundMethod(t, "get_position", 0).invoke() : null;
+            return t ? t.method("get_position").invoke() : null;
         }
         function getComponent(obj, type) {
             return boundGeneric(obj, "GetComponent", 1, type).invoke();
@@ -1479,26 +1401,11 @@ Il2Cpp.perform(() => {
             saveColor(color);
             sendColor(color);
         }
-        // A transform is fetched through here everywhere, so this is also where a
-        // component the game has already destroyed is turned away: a lobby change
-        // leaves handles that are not null but whose player object is gone, and
-        // asking Unity for the transform of one of those is the shape of a random
-        // crash. Null comes back instead, and the caller's own guard handles it.
-        //
-        // The wrapper is kept in a side table (never written onto the Frida object)
-        // and checked before it is handed back, so one that went away with the room
-        // is fetched again rather than read from freed memory.
-        const transformCache = new WeakMap();
+        // The plain form this menu shipped with: whatever object it is given is
+        // asked for its transform. The guard and the cache that were here for two
+        // builds are gone with the rest of that change.
         function getTransform(obj) {
-            if (obj == null || obj.handle.isNull() || !liveUnity(obj))
-                return null;
-            const cached = transformCache.get(obj);
-            if (cached && liveUnity(cached))
-                return cached;
-            const tr = boundMethod(obj, "get_transform", 0).invoke();
-            if (tr && !tr.isNull())
-                transformCache.set(obj, tr);
-            return tr;
+            return obj.method("get_transform").invoke();
         }
         function world2Player(position) {
             position = Vector3.method("op_Subtraction", 2).invoke(position, posOf(bodyCollider));
@@ -7233,12 +7140,7 @@ Il2Cpp.perform(() => {
             buttonMap.set(b.buttonText, b);
             allMods.push(b);
             const entry = {
-                name: b.buttonText, tip: b.toolTip ?? "", enabled: false, on: { v: false }, errs: 0,
-                // Anything with an enable or a disable is a switch, whatever it
-                // was flagged as: a row that cannot be switched on is worse than a
-                // row that is a switch when it did not need to be.
-                togglable: b.isTogglable === true || (b.isTogglable === undefined &&
-                    (typeof b.enableMethod === "function" || typeof b.disableMethod === "function")),
+                name: b.buttonText, tip: b.toolTip ?? "", togglable: b.isTogglable, enabled: false, on: { v: false }, errs: 0,
                 run: b.method, enable: b.enableMethod, disable: b.disableMethod,
             };
             entry.src = b;
@@ -7426,21 +7328,9 @@ Il2Cpp.perform(() => {
             }
             catch { }
             // a paused mod is one the last lobby leave stopped; nothing else
-            // keeps a mod from running. A paused one is resumed rather than
-            // skipped for good: the queue in lobbyFrame can lose it (a menu
-            // reload, a lost room name), and a switch that stays pressed in with
-            // nothing running is the worst of the failure modes here.
+            // keeps a mod from running
             for (const tab of MOD_TABS) {
                 for (const e of tab.mods) {
-                    if (e.paused) {
-                        if (e.enabled) {
-                            e.paused = false;
-                            try {
-                                e.enable && e.enable();
-                            }
-                            catch (_) { }
-                        }
-                    }
                     if (e.paused || !e.togglable || !e.enabled || !e.run)
                         continue;
                     // the crash report names the mod it was in, so a native fault
