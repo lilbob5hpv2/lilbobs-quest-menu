@@ -5632,12 +5632,16 @@ Il2Cpp.perform(() => {
         // Above 0.7 the curve bends instead of clipping, so a boosted track gets
         // louder without the hard clipping a plain multiply would give it.
         // What the samples are decoded at: enough to reach full scale for a track
-        // that was recorded quietly, times the volume the user set.
-        function soundboardGain(peak, volume) {
-            let norm = 1;
+        // that was recorded quietly, times the volume the user set. The two halves
+        // are kept apart, because the volume part is what the +/- buttons change on
+        // a track that is already playing.
+        function soundboardNorm(peak) {
             if (peak > 0.004 && peak < SOUND_PEAK)
-                norm = Math.min(SOUND_NORM_MAX, SOUND_PEAK / peak);
-            return norm * (volume === undefined ? soundboard.volume : volume);
+                return Math.min(SOUND_NORM_MAX, SOUND_PEAK / peak);
+            return 1;
+        }
+        function soundboardGain(peak, volume) {
+            return soundboardNorm(peak) * (volume === undefined ? soundboard.volume : volume);
         }
         // Rescales the samples already in the engine array, a million at a time.
         // The bend is written out in the loop rather than called: this runs over
@@ -6118,12 +6122,17 @@ Il2Cpp.perform(() => {
             return micRoute.clip;
         }
         // ---- what the microphone route is fed ---------------------------------
-        // A voice channel is judged by average level, not by peaks. A track that
-        // peaks near full scale but sits low on average comes out of the microphone
-        // route as a whisper, which is exactly the complaint, so it is lifted to
-        // roughly where speech sits and the peaks bend instead of clipping.
-        const MIC_RMS = 0.2;
-        const MIC_GAIN_MAX = 6;
+        // A voice channel is judged by average level, not by peaks, and it sits well
+        // below a music track. A track that peaks near full scale but averages low
+        // comes out of the microphone route as a whisper, which is the complaint, so
+        // it is lifted to a level above speech and then driven a little hotter again,
+        // with the peaks bending instead of clipping.
+        const MIC_RMS = 0.32;
+        const MIC_GAIN_MAX = 8;
+        // On top of levelling: everything that leaves through the microphone is
+        // pushed this much harder, so a track is not merely level with your voice but
+        // clearly above it.
+        const MIC_VOICE_GAIN = 1.8;
         function micRouteShape(v) {
             const a = v < 0 ? -v : v;
             if (a <= 0.7)
@@ -6159,9 +6168,10 @@ Il2Cpp.perform(() => {
                 sum += v * v;
             }
             const rms = Math.sqrt(sum / outFrames);
-            let gain = 1;
+            // the levelling, then the voice gain on top of it
+            let gain = MIC_VOICE_GAIN;
             if (rms > 0.0001 && rms < MIC_RMS)
-                gain = Math.min(MIC_GAIN_MAX, MIC_RMS / rms);
+                gain = Math.min(MIC_GAIN_MAX, MIC_RMS / rms) * MIC_VOICE_GAIN;
             if (gain > 1.001)
                 for (let i = 0; i < outFrames; i++)
                     out[i] = micRouteShape(out[i] * gain);
@@ -6205,6 +6215,12 @@ Il2Cpp.perform(() => {
                 micRoute.rate = rate;
                 micRoute.samples = built.out;
                 micRoute.gain = built.gain;
+                // the game's own speech gate is off while this runs, so the track is
+                // not judged to be noise and thrown away before it is sent
+                try {
+                    voiceGateOff(soundboardRecorder());
+                }
+                catch (_) { }
                 // the route has to be switched on here, or nothing ever writes the
                 // samples into the microphone clip and the track is silent
                 micRoute.on = true;
@@ -6480,6 +6496,46 @@ Il2Cpp.perform(() => {
                 return null;
             }
         }
+        // The speech gate, off for the length of a track and put back afterwards.
+        // Both ways out need it: the recorder route feeds the encoder a clip, and the
+        // microphone route feeds the clip the game records from, and Photon gates the
+        // encoder's input either way. A music track is mostly not speech, so a gate
+        // left on is heard as a track that fades in and out and never gets loud.
+        function voiceGateOff(rec) {
+            if (!liveUnity(rec))
+                return false;
+            if (soundboard.voiceDetectOrig === undefined) {
+                try {
+                    soundboard.voiceDetectOrig = !!rec.method("get_VoiceDetection").invoke();
+                }
+                catch (_) {
+                    soundboard.voiceDetectOrig = null;
+                }
+            }
+            if (soundboard.voiceThresholdOrig === undefined) {
+                try {
+                    soundboard.voiceThresholdOrig = Number(rec.method("get_VoiceDetectionThreshold").invoke());
+                }
+                catch (_) {
+                    soundboard.voiceThresholdOrig = null;
+                }
+            }
+            let off = false;
+            try {
+                rec.method("set_VoiceDetection", 1).invoke(false);
+                off = true;
+            }
+            catch (_) { }
+            if (!off)
+                try {
+                    // no detection switch on this build: the threshold is opened up
+                    // instead, which is the same thing by another name
+                    rec.method("set_VoiceDetectionThreshold").invoke(0.0);
+                    off = true;
+                }
+                catch (_) { }
+            return off;
+        }
         // Server sided: the clip goes into the Photon Voice recorder, so the
         // server relays it to everyone. The enum member is read off the runtime
         // enum rather than guessed, so a build that numbers it differently works.
@@ -6547,33 +6603,7 @@ Il2Cpp.perform(() => {
                 // music track is mostly not speech: that is heard as a track that fades
                 // in and out and never gets loud. Detection is switched off for the
                 // length of the track and put back exactly as it was afterwards.
-                if (soundboard.voiceDetectOrig === undefined) {
-                    try {
-                        soundboard.voiceDetectOrig = !!rec.method("get_VoiceDetection").invoke();
-                    }
-                    catch (_) {
-                        soundboard.voiceDetectOrig = null;
-                    }
-                }
-                if (soundboard.voiceThresholdOrig === undefined) {
-                    try {
-                        soundboard.voiceThresholdOrig = Number(rec.method("get_VoiceDetectionThreshold").invoke());
-                    }
-                    catch (_) {
-                        soundboard.voiceThresholdOrig = null;
-                    }
-                }
-                try {
-                    rec.method("set_VoiceDetection", 1).invoke(false);
-                }
-                catch (_) { }
-                if (soundboard.voiceDetectOrig === null)
-                    try {
-                        // no detection switch on this build: the threshold is opened up
-                        // instead, which is the same thing by another name
-                        rec.method("set_VoiceDetectionThreshold").invoke(0.0);
-                    }
-                    catch (_) { }
+                voiceGateOff(rec);
                 if (soundboard.transmitOrig === false)
                     try {
                         rec.method("set_TransmitEnabled").invoke(true);
@@ -6618,12 +6648,12 @@ Il2Cpp.perform(() => {
             // up to 400%: the level is written into the samples, so this is a real
             // gain and not an AudioSource property that Unity clamps at 1.0
             soundboard.volume = Math.max(0, Math.min(4, Math.round(v * 100) / 100));
-            // a track decoded here is re-levelled in its samples; the source stays
-            // at 1.0 so it has nothing left to clamp
-            const rebaked = soundboardRebake();
+            // a track decoded here is re-levelled in its samples, in place; a clip the
+            // engine decoded has no samples to touch, so the source is turned instead
+            const levelled = soundboardRescale();
             try {
                 if (liveUnity(soundboard.audio))
-                    soundboard.audio.method("set_volume", 1).invoke(rebaked ? 1.0 : Math.min(1, soundboard.volume));
+                    soundboard.audio.method("set_volume", 1).invoke(levelled ? 1.0 : Math.min(1, soundboard.volume));
             }
             catch (e) {
                 console.log("[soundboard] volume: " + e);
@@ -6636,31 +6666,43 @@ Il2Cpp.perform(() => {
         function soundboardSrcVolume() {
             return soundboard.track ? 1.0 : Math.min(1, soundboard.volume);
         }
-        // Re-decodes the track that is playing at the new level and fills the same
-        // clip with it, so a volume press is heard at once, including above 100%.
-        function soundboardRebake() {
+        // Level the track that is playing, in place. The clip is read back, scaled by
+        // the ratio between the level it is at and the level wanted, and written
+        // again: no file is re-read and no clip is rebuilt, so it works on a track of
+        // any length and is heard the moment the button is pressed.
+        function soundboardRescale() {
             const t = soundboard.track;
-            if (!t)
+            if (!t || !liveUnity(t.clip))
                 return false;
-            if (!t.path || !liveUnity(t.clip)) {
-                soundboard.track = null;
+            const want = soundboardNorm(t.peak) * soundboard.volume;
+            if (!(want >= 0) || !isFinite(want))
                 return false;
+            const ratio = t.gain > 0 ? want / t.gain : 1;
+            if (!isFinite(ratio) || Math.abs(ratio - 1) < 0.005) {
+                t.gain = want;
+                return true;
             }
-            // A long track is not re-decoded under a button press: that is a large
-            // engine array built on the frame thread, and pressing the button a few
-            // times would leave several of them in flight. The level it is set to
-            // is picked up the next time the track plays.
-            if (t.total > 2000000)
-                return false;
             try {
-                const made = wavClip(wavReadFile(t.path), t.name, soundboard.volume, t.clip);
-                t.gain = made.gain;
-                t.peak = made.peak;
-                console.log("[soundboard] re-levelled at x" + made.gain.toFixed(2));
+                const total = Math.floor(Number(t.clip.method("get_samples").invoke())) *
+                    Math.max(1, Number(t.clip.method("get_channels").invoke()));
+                if (!total)
+                    return false;
+                const { arr, base } = soundboardFloatArray(total);
+                t.clip.method("GetData", 2).invoke(arr, 0);
+                const raw = base.readByteArray(total * 4);
+                const view = new Float32Array(raw, 0, total);
+                // turning it up bends the peaks instead of clipping them; turning it
+                // down is a plain multiply, so it can be undone exactly
+                for (let i = 0; i < total; i++)
+                    view[i] = ratio > 1 ? micRouteShape(view[i] * ratio) : view[i] * ratio;
+                base.writeByteArray(raw);
+                t.clip.method("SetData", 2).invoke(arr, 0);
+                console.log("[soundboard] level x" + want.toFixed(2) + " (was x" + t.gain.toFixed(2) + ")");
+                t.gain = want;
                 return true;
             }
             catch (e) {
-                console.log("[soundboard] re-level: " + e);
+                console.log("[soundboard] level: " + e);
                 return false;
             }
         }
@@ -6785,8 +6827,17 @@ Il2Cpp.perform(() => {
                         rec.method("set_TransmitEnabled").invoke(false);
                 }
                 catch (_) { }
-                // and so is the speech detector the track had to switch off, or your
-                // own voice would stay ungated afterwards
+                // the recording is restarted, so the microphone is picked up
+                // again instead of the recorder staying on the old clip
+                try {
+                    rec.method("RestartRecording", 1).invoke(true);
+                }
+                catch (_) { }
+            }
+            // the speech gate is put back whether or not the recorder route was the
+            // one that switched it off: the microphone route switches it off too, and
+            // leaving your own voice ungated afterwards is not ours to decide
+            if (liveUnity(rec)) {
                 try {
                     if (soundboard.voiceDetectOrig === true)
                         rec.method("set_VoiceDetection", 1).invoke(true);
@@ -6795,12 +6846,6 @@ Il2Cpp.perform(() => {
                 try {
                     if (soundboard.voiceThresholdOrig !== null && soundboard.voiceThresholdOrig !== undefined)
                         rec.method("set_VoiceDetectionThreshold").invoke(soundboard.voiceThresholdOrig);
-                }
-                catch (_) { }
-                // the recording is restarted, so the microphone is picked up
-                // again instead of the recorder staying on the old clip
-                try {
-                    rec.method("RestartRecording", 1).invoke(true);
                 }
                 catch (_) { }
             }
@@ -7086,7 +7131,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Volume +",
                 isTogglable: false,
-                toolTip: "Louder. 100% is the track at full scale; above that the samples themselves are driven harder, so it is heard. Ten percent at a time to 200%, then fifty.",
+                toolTip: "Louder, immediately, on the track that is playing: 10% a step to 200%, then 50%. Above 100% the samples themselves are driven harder and the peaks bend instead of clipping.",
                 method: () => {
                     const v = soundboardVolumeStep(true);
                     sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
@@ -7095,7 +7140,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Volume -",
                 isTogglable: false,
-                toolTip: "Quieter, down to silent.",
+                toolTip: "Quieter, immediately, on the track that is playing. Down to silent.",
                 method: () => {
                     const v = soundboardVolumeStep(false);
                     sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
