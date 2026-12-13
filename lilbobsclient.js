@@ -902,10 +902,25 @@ Il2Cpp.perform(() => {
         // reason the game stuttered with it installed.
         //
         // The same object is asked for the same method again and again, so the
-        // answer is kept on it. This is what the imgui half of the script
-        // already did; the mods half was doing the lookup every time.
+        // answer is kept for it. This is what the imgui half of the script already
+        // did; the mods half was doing the lookup every time.
+        //
+        // The cache lives in a side table and is never written onto the Frida
+        // object: putting a property on an Il2Cpp wrapper is not something this
+        // bridge promises, and when it refuses, the throw came out of every mod's
+        // first call - the toggles stayed pressed in and nothing ran.
+        const methodCache = new WeakMap();
+        const genericCache = new WeakMap();
+        function cacheOf(o, table) {
+            let c = table.get(o);
+            if (!c) {
+                c = Object.create(null);
+                table.set(o, c);
+            }
+            return c;
+        }
         function boundMethod(o, name, argc = 0) {
-            const cache = o.__bm ?? (o.__bm = Object.create(null));
+            const cache = cacheOf(o, methodCache);
             const key = name + "#" + argc;
             let m = cache[key];
             if (m === undefined) {
@@ -922,7 +937,7 @@ Il2Cpp.perform(() => {
             return m;
         }
         function boundGeneric(o, name, argc, type) {
-            const cache = o.__bg ?? (o.__bg = Object.create(null));
+            const cache = cacheOf(o, genericCache);
             const key = name + "#" + argc + "<" + type.handle;
             let m = cache[key];
             if (m === undefined) {
@@ -1437,20 +1452,20 @@ Il2Cpp.perform(() => {
         // leaves handles that are not null but whose player object is gone, and
         // asking Unity for the transform of one of those is the shape of a random
         // crash. Null comes back instead, and the caller's own guard handles it.
+        //
+        // The wrapper is kept in a side table (never written onto the Frida object)
+        // and checked before it is handed back, so one that went away with the room
+        // is fetched again rather than read from freed memory.
+        const transformCache = new WeakMap();
         function getTransform(obj) {
             if (obj == null || obj.handle.isNull() || !liveUnity(obj))
                 return null;
-            // A component's transform never changes, but every ask made a new
-            // wrapper for it - the ESP asks for one per player per frame. It is
-            // kept on the component, and checked before it is handed back, so
-            // one that went away with the room is fetched again rather than
-            // read from freed memory.
-            const cached = obj.__tr;
+            const cached = transformCache.get(obj);
             if (cached && liveUnity(cached))
                 return cached;
             const tr = boundMethod(obj, "get_transform", 0).invoke();
             if (tr && !tr.isNull())
-                obj.__tr = tr;
+                transformCache.set(obj, tr);
             return tr;
         }
         function world2Player(position) {
@@ -7250,14 +7265,8 @@ Il2Cpp.perform(() => {
         // keep ButtonInfo.enabled in sync with the checkbox state (the frame loop reads ButtonInfo.enabled)
         function syncEnabled() {
             for (const tab of MOD_TABS)
-                for (const e of tab.mods) {
-                    // only on a change: this wrote a property on every mod in
-                    // the menu on every frame, for a value that changes when a
-                    // button is pressed
-                    const on = e.togglable && e.enabled;
-                    if (e.src.enabled !== on)
-                        e.src.enabled = on;
-                }
+                for (const e of tab.mods)
+                    e.src.enabled = e.togglable && e.enabled;
         }
         // ---- per-frame driver (same hook point the original client used) --------
         // Interceptor.attach, not method.implementation: a replacement body that
@@ -7390,8 +7399,7 @@ Il2Cpp.perform(() => {
                     globalThis.__step = "mod " + e.name;
                     try {
                         e.run();
-                        // a run that worked clears the streak: only a mod that fails
-                        // again and again is the one that gets switched off
+                        // a run that worked clears the streak
                         e.errs = 0;
                         globalThis.__step = "";
                     }
@@ -7399,19 +7407,6 @@ Il2Cpp.perform(() => {
                         globalThis.__step = "";
                         if (e.errs++ < 3)
                             console.log("[mods] " + e.name + " error: " + error);
-                        // A mod that fails every frame is the one most likely to be
-                        // doing something the game cannot survive, and it was left
-                        // running for as long as the menu was: after a dozen
-                        // failures it is switched off instead of hammering.
-                        if (e.errs === 12) {
-                            e.enabled = false;
-                            e.paused = false;
-                            console.log("[mods] " + e.name + " switched off after 12 errors");
-                            try {
-                                sendNotification(e.name + " turned off - it kept failing (see the log)", false, 8);
-                            }
-                            catch (_) { }
-                        }
                     }
                 }
             }
@@ -10756,19 +10751,17 @@ Il2Cpp.perform(() => {
         // whether or not there is a room: the menu's mods work in or out of a
         // lobby, and the Disconnect button cannot leave them switched off.
         //
-        // The filling was the per-frame cost: it walked every mod in the menu on
-        // every frame - a few hundred entries, sixty times a second - to rebuild
-        // a list that only changes when a room does. Now that walk happens only
-        // when the queue has run out, and one time in twenty after that, so the
-        // drain below still brings one mod back per frame.
-        if ((!lobbyMods || !lobbyMods.length) && lobbyTick % 20 === 0) {
+        // The fill is not rationed. Rationing it left the queue empty on the
+        // frames the drain looked at it, so a pause could outlast the menu: the
+        // toggles stayed pressed in and nothing ran.
+        if (!lobbyMods || !lobbyMods.length) {
             lobbyMods = [];
             for (const tab of MOD_TABS)
                 for (const m of tab.mods)
                     if (m.togglable && m.enabled && m.paused)
                         lobbyMods.push(m);
         }
-        if (lobbyMods && lobbyMods.length) {
+        if (lobbyMods.length) {
             const m = lobbyMods.shift();
             m.paused = false;
             try {
@@ -10777,7 +10770,6 @@ Il2Cpp.perform(() => {
             catch (e) {
                 console.log("[mods] " + m.name + " restart: " + e);
             }
-            return;
         }
         if (lobbyTick % 20 !== 0)
             return;
