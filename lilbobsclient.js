@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.9";
+const CLIENT_VERSION = "1.7.0";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1260,20 +1260,8 @@ Il2Cpp.perform(() => {
                 const player = kickPlayerPhoton(rig);
                 if (!player)
                     return false;
-                let master = false;
-                try {
-                    master = !!PhotonNetwork.method("get_IsMasterClient").invoke();
-                }
-                catch (_) { }
-                if (master)
-                    try {
-                        PhotonNetwork.method("CloseConnection", 1).invoke(player);
-                        sendAllOutgoing();
-                        return true;
-                    }
-                    catch (e) {
-                        console.log("[Lilbobs Client] CloseConnection: " + e);
-                    }
+                if (hostKick(player))
+                    return true;
                 for (const name of gameModeRPCNames(/kick|disconnect/i)) {
                     if (sendGameModeRPC(name, [player]))
                         return true;
@@ -1312,35 +1300,16 @@ Il2Cpp.perform(() => {
                 kickGun.player = null;
                 return;
             }
-            let master = false;
-            try {
-                master = !!PhotonNetwork.method("get_IsMasterClient").invoke();
-            }
-            catch (_) { }
-            if (!master) {
+            if (!hostIsMaster()) {
                 // SetMasterClient is answered while this client is not the
                 // master, so it is asked for here, and the kick waits for it
                 if (now >= kickGun.nextTry) {
                     kickGun.nextTry = now + 400;
-                    try {
-                        PhotonNetwork.method("SetMasterClient", 1).invoke(PhotonNetwork.method("get_LocalPlayer").invoke());
-                        sendAllOutgoing();
-                        console.log("[Lilbobs Client] Kick Gun: asked for the host");
-                    }
-                    catch (e) {
-                        console.log("[Lilbobs Client] SetMasterClient: " + e);
-                    }
+                    hostAsk();
                 }
                 return;
             }
-            let closed = false;
-            try {
-                closed = !!PhotonNetwork.method("CloseConnection", 1).invoke(kickGun.player);
-                sendAllOutgoing();
-            }
-            catch (e) {
-                console.log("[Lilbobs Client] CloseConnection: " + e);
-            }
+            let closed = hostKick(kickGun.player);
             if (!closed)
                 for (const name of gameModeRPCNames(/kick|disconnect/i))
                     if (sendGameModeRPC(name, [kickGun.player])) {
@@ -2310,7 +2279,7 @@ Il2Cpp.perform(() => {
                     head = null;
                 }
             const t = getTransform(rig);
-            return { t: t && !t.isNull() ? t : null, hands, head };
+            return { rig, t: t && !t.isNull() ? t : null, hands, head };
         }
         function antiReportRefresh() {
             const rigs = [];
@@ -2354,9 +2323,9 @@ Il2Cpp.perform(() => {
             if (!left)
                 sendNotification("Anti report: not in a room", false, 8);
         }
-        function antiReportTick() {
-            if (!antiReport.on)
-                return;
+        // The board and the players, kept up to date for both reactions: the
+        // leave and the host kick read the same board and the same players.
+        function antiReportWatch() {
             if (frameCount >= antiReport.nextScan) {
                 // while no board is found, it is looked for again every half
                 // second: a room is joined before it is fully built, and a
@@ -2364,48 +2333,203 @@ Il2Cpp.perform(() => {
                 antiReport.nextScan = frameCount + (antiReport.points.length ? 120 : 30);
                 console.log("[mods] anti report: " + antiReportScan() + " report button(s)");
             }
-            const pts = antiReport.points;
-            if (!pts.length)
-                return;
+            if (!antiReport.points.length)
+                return false;
             if (frameCount >= antiReport.nextRigs) {
                 antiReport.nextRigs = frameCount + 20;
                 antiReportRefresh();
             }
-            const near = 2.5 + antiReport.reachBody;
+            return true;
+        }
+        // The nearest player at a report button, and what it was read from: the
+        // closest of the hands, the head and the chest. Nothing about another
+        // player's press is on the wire, so proximity to the button is the
+        // trigger both reactions use.
+        function antiReportNearestPlayer() {
+            const pts = antiReport.points;
+            if (!pts.length)
+                return null;
+            const far = 2.5 + antiReport.reachBody;
+            let best = null;
             for (const rig of antiReport.rigs) {
                 const chest = antiReportChest(rig);
-                const d = chest ? antiReportNearest(chest, pts) : 0;
-                // far from every board, with the chest known: nothing to read
-                if (chest && d > near)
+                const d = chest ? antiReportNearest(chest, pts) : 1e9;
+                if (chest && d > far)
                     continue;
-                // a hand on the button
+                let why = "";
                 for (const t of rig.hands) {
                     const p = antiReportPos(t);
                     if (p && antiReportNearest(p, pts) <= antiReport.reachHand) {
-                        antiReportFire("A hand is at a report button - left");
-                        return;
+                        why = "A hand is at a report button";
+                        break;
                     }
                 }
-                // a head over the board
-                if (rig.head) {
+                if (!why && rig.head) {
                     const p = antiReportPos(rig.head);
-                    if (p && antiReportNearest(p, pts) <= antiReport.reachHead) {
-                        antiReportFire("A player is over a report button - left");
-                        return;
-                    }
+                    if (p && antiReportNearest(p, pts) <= antiReport.reachHead)
+                        why = "A player is over a report button";
                 }
-                // and anyone standing at the board
-                if (chest && d <= antiReport.reachBody) {
-                    antiReportFire("A player is " + d.toFixed(2) + "m from a report button - left");
-                    return;
+                if (!why && chest && d <= antiReport.reachBody)
+                    why = "A player is " + d.toFixed(2) + "m from a report button";
+                if (!why)
+                    continue;
+                if (!best || d < best.d)
+                    best = { rig, d, why };
+            }
+            return best;
+        }
+        function antiReportTick() {
+            if (!antiReport.on && !lockdown.on)
+                return;
+            if (!antiReportWatch())
+                return;
+            const hit = antiReportNearestPlayer();
+            if (!hit)
+                return;
+            const now = Date.now();
+            // The host reaction first: the reporter is kicked, and the lobby
+            // stays. It is only sent when this client already holds the host,
+            // since taking the host is a round trip of its own.
+            if (lockdown.on && now >= lockdown.nextKick && hostIsMaster()) {
+                lockdown.nextKick = now + 1500;
+                const player = kickPlayerPhoton(hit.rig);
+                const name = kickPlayerName(player);
+                if (player && hostKick(player)) {
+                    console.log("[mods] anti ban: kicked " + (name || "player") + " at the board");
+                    sendNotification("Kicked " + (name || "a player") + " at the board", false, 4);
                 }
+            }
+            if (!antiReport.on)
+                return;
+            // and the leave, which is the reaction that always happens. The
+            // player at the board is kicked on the way out as well, when this
+            // client already holds the host.
+            try {
+                const player = kickPlayerPhoton(hit.rig);
+                if (player && hostKick(player))
+                    console.log("[mods] anti report: kicked the player at the board");
+            }
+            catch (_) { }
+            antiReportFire(hit.why + " - left");
+        }
+        // ---- host lockdown (anti ban) ----------------------------------------
+        // A report is a post from the reporting client, tied to the room it was
+        // made in. A PC menu's anti-ban is a host reaction: take the host,
+        // keep the room closed to joins, and kick whoever walks up to the
+        // board, so there is nobody left in it to make the report. Both use
+        // the watch above - proximity to a report button is the only thing
+        // another player's press shows on this client.
+        const lockdown = { on: false, closedAt: 0, nextAsk: 0, nextKick: 0 };
+        function hostIsMaster() {
+            try {
+                return !!PhotonNetwork.method("get_IsMasterClient").invoke();
+            }
+            catch (_) {
+                return false;
+            }
+        }
+        function hostAsk() {
+            try {
+                PhotonNetwork.method("SetMasterClient", 1).invoke(PhotonNetwork.method("get_LocalPlayer").invoke());
+                sendAllOutgoing();
+                console.log("[Lilbobs] asked for the host");
+                return true;
+            }
+            catch (e) {
+                console.log("[Lilbobs] SetMasterClient: " + e);
+                return false;
+            }
+        }
+        // The room is closed to joins: a player who is not in it cannot report
+        // what happens in it. It is closed again every two seconds, since a
+        // build can reset the flags.
+        function hostCloseRoom() {
+            let room = null;
+            try {
+                room = PhotonNetwork.method("get_CurrentRoom").invoke();
+            }
+            catch (_) { }
+            if (!room || room.isNull())
+                return false;
+            let ok = false;
+            for (const name of ["set_IsOpen", "set_IsVisible"]) {
+                try {
+                    room.method(name, 1).invoke(false);
+                    ok = true;
+                }
+                catch (_) { }
+            }
+            if (ok)
+                try {
+                    sendAllOutgoing();
+                }
+                catch (_) { }
+            return ok;
+        }
+        // The room is opened again when the lockdown is switched off: it was
+        // this button that closed it, so it is this button that opens it.
+        function hostOpenRoom() {
+            let room = null;
+            try {
+                room = PhotonNetwork.method("get_CurrentRoom").invoke();
+            }
+            catch (_) { }
+            if (!room || room.isNull())
+                return false;
+            let ok = false;
+            for (const name of ["set_IsOpen", "set_IsVisible"]) {
+                try {
+                    room.method(name, 1).invoke(true);
+                    ok = true;
+                }
+                catch (_) { }
+            }
+            if (ok)
+                try {
+                    sendAllOutgoing();
+                }
+                catch (_) { }
+            return ok;
+        }
+        // The kick only a host can make: one player, now. Taking the host is a
+        // round trip, so it is never mixed into the same call.
+        function hostKick(player) {
+            if (!player || player.isNull() || !hostIsMaster())
+                return false;
+            try {
+                const closed = !!PhotonNetwork.method("CloseConnection", 1).invoke(player);
+                sendAllOutgoing();
+                return closed;
+            }
+            catch (e) {
+                console.log("[Lilbobs] CloseConnection: " + e);
+                return false;
+            }
+        }
+        // The host is kept and the room is kept closed: if the host is lost it
+        // is asked for again, and if the room is opened it is closed again.
+        function lockdownTick() {
+            if (!lockdown.on)
+                return;
+            const now = Date.now();
+            if (!hostIsMaster()) {
+                if (now >= lockdown.nextAsk) {
+                    lockdown.nextAsk = now + 400;
+                    hostAsk();
+                }
+                return;
+            }
+            if (now >= lockdown.closedAt) {
+                lockdown.closedAt = now + 2000;
+                if (!hostCloseRoom())
+                    console.log("[mods] anti ban: could not close the room");
             }
         }
         // What the watch is reading right now. This is what tells "the board
         // was never found" apart from "the board was found and nobody came
         // within reach", which are the two ways it used to look idle.
         function antiReportInfo() {
-            if (!antiReport.on)
+            if (!antiReport.on && !lockdown.on)
                 return "off";
             if (!antiReport.points.length)
                 antiReportScan();
@@ -2419,8 +2543,10 @@ Il2Cpp.perform(() => {
                 if (d < best)
                     best = d;
             }
-            const msg = antiReport.points.length + " button(s), " + antiReport.rigs.length + " player(s)" +
-                (best < 1e9 ? ", nearest " + best.toFixed(2) + "m" : ", nobody near");
+            const mode = antiReport.on && lockdown.on ? "leave + host kick" : antiReport.on ? "leave" : "host kick";
+            const msg = mode + ", " + antiReport.points.length + " button(s), " + antiReport.rigs.length + " player(s)" +
+                (best < 1e9 ? ", nearest " + best.toFixed(2) + "m" : ", nobody near") +
+                (lockdown.on ? (hostIsMaster() ? ", host" : ", not host") : "");
             console.log("[mods] anti report: " + msg);
             return msg;
         }
@@ -2468,8 +2594,12 @@ Il2Cpp.perform(() => {
         function antiReportDisarm() {
             antiReport.on = false;
             antiReport.stay = false;
-            antiReport.points = [];
-            antiReport.rigs = [];
+            // the board and the players are shared with Anti Ban, so they are
+            // only cleared when nothing else is watching them
+            if (!lockdown.on) {
+                antiReport.points = [];
+                antiReport.rigs = [];
+            }
             try {
                 safetyAntiReport(false);
             }
@@ -4671,7 +4801,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Anti Report",
                 isTogglable: true,
-                toolTip: "Watches every other player's hands, head and chest against every report button in the room and leaves the moment one of them is at it. Stays armed through every lobby.",
+                toolTip: "Watches every other player's hands, head and chest against every report button in the room and leaves the moment one of them is at it, kicking that player on the way out when you already hold the host. Stays armed through every lobby.",
                 enableMethod: () => {
                     antiReportArm(true);
                 },
@@ -4687,6 +4817,28 @@ Il2Cpp.perform(() => {
                 method: () => {
                     sendNotification(antiReportInfo(), false, 10);
                 },
+            }),
+            new ButtonInfo({
+                buttonText: "Anti Ban (Host)",
+                isTogglable: true,
+                toolTip: "Takes the host, keeps the room closed to joins, and kicks anyone who walks up to a report button before they press it. The lobby stays - the reporter does not. This is what a PC menu's anti-ban does, on the same watch as Anti Report.",
+                enableMethod: () => {
+                    lockdown.on = true;
+                    lockdown.closedAt = 0;
+                    lockdown.nextAsk = 0;
+                    lockdown.nextKick = 0;
+                    if (!hostIsMaster())
+                        hostAsk();
+                    const closed = hostCloseRoom();
+                    console.log("[mods] anti ban on, host " + hostIsMaster() + ", room closed " + closed);
+                    sendNotification(closed ? "Anti Ban: host, room closed" : "Anti Ban on - host not held yet", closed ? 4 : 8);
+                },
+                disableMethod: () => {
+                    lockdown.on = false;
+                    hostOpenRoom();
+                    sendNotification("Anti Ban off - room open again", false, 3);
+                },
+                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Semi Anti Ban",
@@ -8391,6 +8543,14 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("kick gun", e);
+            }
+            // the host kept, and the room kept closed (Anti Ban)
+            globalThis.__step = "lockdown";
+            try {
+                lockdownTick();
+            }
+            catch (e) {
+                errOnce("lockdown", e);
             }
             // anyone on or near a report button
             globalThis.__step = "anti report";
