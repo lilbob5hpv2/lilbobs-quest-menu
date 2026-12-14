@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.38";
+const CLIENT_VERSION = "1.11.39";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3805,7 +3805,7 @@ Il2Cpp.perform(() => {
             eventCode: undefined, raiseOptions: undefined, sendOptions: undefined, netThrows: 0,
             // the two the user sets: seconds between two throws, and metres a
             // second a thrown snowball leaves the hand with
-            spamEvery: 0.15, power: 18, pressed: false,
+            spamEvery: 0.15, power: 18, pressed: false, gripNext: 0,
             // the game's own snowball, found by its object name
             template: undefined, templateAt: 0,
             on: false, next: 0, said: "",
@@ -4321,11 +4321,19 @@ Il2Cpp.perform(() => {
         // game keeps its own snowball in the hand and a pickup still works
         // after a minute of throwing.
         function snowballThrow(pos, vel) {
-            if (snowballTemplateThrow(pos, vel))
-                return true;
-            if (snowballClone(pos, vel))
-                return true;
-            return snowballOwn(pos, vel);
+            let threw = snowballTemplateThrow(pos, vel);
+            if (!threw)
+                threw = snowballClone(pos, vel);
+            if (!threw)
+                threw = snowballOwn(pos, vel);
+            // and the game's own throw goes out beside the clone: that is the
+            // one the whole room renders, and it is tried on the snowball in
+            // the hand - the clone is what you see when this build answers
+            // none of that, and neither one stops the other
+            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            if (t && snowballGameOwnThrow(t, vel))
+                snowball.gameThrows++;
+            return threw;
         }
         // The renderers the game switched off on the original are switched off
         // on the clone as well, and a clone whose renderers are off is a
@@ -4935,6 +4943,25 @@ Il2Cpp.perform(() => {
                     snowball.said = "in hand";
                     console.log("[Lilbobs] snowballs everywhere: in hand");
                     sendNotification("Snowballs Everywhere: in hand", false, 2);
+                }
+                // and it is launched forwards, at the rate and the power the
+                // menu shows: the hand itself is the throw, so a snowball goes
+                // out of the palm along it every interval while the grip holds
+                if (time < snowball.gripNext)
+                    continue;
+                snowball.gripNext = time + snowball.spamEvery;
+                try {
+                    const h = left ? leftHandTransform : rightHandTransform;
+                    const p = posOf(h);
+                    if (!p)
+                        continue;
+                    const from = [p.field("x").value, p.field("y").value, p.field("z").value];
+                    const f = h.method("get_forward").invoke();
+                    snowballThrow(from, [f.field("x").value * snowball.power,
+                        f.field("y").value * snowball.power + 2.0, f.field("z").value * snowball.power]);
+                }
+                catch (e) {
+                    errOnce("snowballs everywhere throw", e);
                 }
             }
         }

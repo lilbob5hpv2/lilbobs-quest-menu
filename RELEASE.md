@@ -613,3 +613,16 @@ everything still off. It passes `true` now, with the plain walk as fallback.
 **The anti-report noise in the log is gone too.** The board was walked every
 3.5 s, and its line printed on every walk even when the count had not changed:
 the walk is every 10 s, and the line only prints when the count changes.
+
+
+**Hold grip and it launches snowballs forwards.** Snowballs Everywhere picks
+the snowball up with the game's own call while that hand grabs, and now throws
+it forwards too: one out of the palm along the hand every `Snowball Rate`, at
+`Snowball Power`, for as long as the grip is held. Both hands do it.
+
+**The game's own throw goes out with every throw.** When a snowball is in the
+hand, the game's own throw is called on it as well as the clone - that is the
+one the whole room renders - so a throw is server-sided when this build answers
+that call, and the clone is what you see when it does not. Neither stops the
+other, which is why nothing went out before: the game's call used to decide
+whether a ball was thrown at all.
