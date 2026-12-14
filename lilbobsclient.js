@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.44";
+const CLIENT_VERSION = "1.11.45";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4249,17 +4249,17 @@ Il2Cpp.perform(() => {
         // one of them is server-sided when it answers - the game sends the
         // throw, the whole room rebuilds it, and nothing of the client's goes
         // out. In order:
-        //   1. the snowball's own throw method, on the snowball in the hand,
-        //      made live first the way picking one up makes it live - a
-        //      switched-off snowball's method can answer nothing;
-        //   2. the hand's maker's own throw;
-        //   3. the game's own pooled projectile through its own tracker - the
-        //      tracker is the game's own networking for a projectile.
+        //   1. the game's own flow, verbatim from its decompiled code: pool,
+        //      tracker, Launch, and the RoomSystem send the room rebuilds the
+        //      throw from - at the velocity this throw was given, so the
+        //      Power setting is what the room sees;
+        //   2. the snowball's own methods, found by name - one of them is the
+        //      game's PerformSnowballThrowAuthority, whose velocity is its
+        //      own estimator's, not the one this throw was given, which is
+        //      why it is not first: a throw there ignores the Power setting;
+        //   3. the hand's maker's own throw.
         // When all three answer nothing, nothing is thrown: a clone or a
         // white ball is this client's alone, and that is not server-sided.
-        // The Info line says which route went out - `server N` climbing is a
-        // game route working, `throw NONE` plus `missed N` climbing means
-        // this build answered none of them.
         // Which route a throw went out on, said once into the log: the first
         // time each answers is the interesting one, and after that the counters
         // carry it.
@@ -4270,13 +4270,18 @@ Il2Cpp.perform(() => {
             console.log("[Lilbobs] snowball throw: route " + n + " answered");
         }
         function snowballThrow(pos, vel) {
+            if (snowballGameThrow(pos, vel)) {
+                snowball.server++;
+                snowballRoute(1);
+                return true;
+            }
             const t = snowballOnHand(false) ?? snowballOnHand(true);
             if (t) {
                 snowballShow(t, true);
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.gameThrows++;
                     snowball.server++;
-                    snowballRoute(1);
+                    snowballRoute(2);
                     // thrown once, the snowball sits in its thrown state: it
                     // is made live again here, so the next throw of a spam
                     // finds an armed snowball instead of one that answers
@@ -4287,11 +4292,6 @@ Il2Cpp.perform(() => {
                 }
             }
             if (snowballMakerThrow(vel)) {
-                snowball.server++;
-                snowballRoute(2);
-                return true;
-            }
-            if (snowballGameThrow(pos, vel)) {
                 snowball.server++;
                 snowballRoute(3);
                 return true;
@@ -4375,9 +4375,6 @@ Il2Cpp.perform(() => {
             }
             return null;
         }
-        // The game's own pool makes its projectile and the projectile launches
-        // itself - position, velocity, owner, two switches, index, scale,
-        // override the colour, white.
         // The game's own tracker, resolved once: it is what numbers a throw.
         function snowballTrackerMethod() {
             if (snowball.tracker !== undefined)
@@ -4506,6 +4503,10 @@ Il2Cpp.perform(() => {
             }
             if (!pools || !projCls)
                 return false;
+            // the rig's own held-ball index is broadcast by the game's own
+            // switch-on: the room is told what this rig is holding before the
+            // throw goes out, the way a real throw has it held first
+            snowballShow(t, true);
             try {
                 // the prefab is the throwable's own field: the game instantiates
                 // the prefab itself, not a hash of it
@@ -4895,8 +4896,11 @@ Il2Cpp.perform(() => {
                         continue;
                     const from = [p.field("x").value, p.field("y").value, p.field("z").value];
                     const f = h.method("get_forward").invoke();
-                    snowballThrow(from, [f.field("x").value * snowball.power,
-                        f.field("y").value * snowball.power + 2.0, f.field("z").value * snowball.power]);
+                    if (!snowballThrow(from, [f.field("x").value * snowball.power,
+                        f.field("y").value * snowball.power + 2.0, f.field("z").value * snowball.power]))
+                        // a throw that answered nothing does not eat its
+                        // interval: the next frame throws again
+                        snowball.gripNext = time;
                 }
                 catch (e) {
                     errOnce("snowballs everywhere throw", e);
@@ -7826,9 +7830,13 @@ Il2Cpp.perform(() => {
                             return;
                         const from = [p.field("x").value, p.field("y").value, p.field("z").value];
                         const f = h.method("get_forward").invoke();
-                        snowballThrow(from, [f.field("x").value * snowball.power,
+                        if (!snowballThrow(from, [f.field("x").value * snowball.power,
                             f.field("y").value * snowball.power + 2.0,
-                            f.field("z").value * snowball.power]);
+                            f.field("z").value * snowball.power]))
+                            // a throw that answered nothing does not eat its
+                            // interval: the next frame throws again, so the
+                            // rate set is the rate the room is offered
+                            snowball.spamNext = time;
                     }
                     catch (e) {
                         errOnce("snowball spam throw", e);

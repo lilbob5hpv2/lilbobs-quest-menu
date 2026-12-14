@@ -1,3 +1,26 @@
+**v1.11.45 - the route order, and why the Power setting did nothing.** The
+room can see the spam throws now, but two things still fought it, both from
+the order the throw tried its routes:
+
+1. **Velocity.** The throw tried the snowball's own name-matched methods
+   first, and one of them is the game's own `PerformSnowballThrowAuthority` -
+   which takes its velocity from the **estimator on the held snowball**, not
+   from the throw. So every throw it answered went out at the estimator's
+   speed and the Power setting was ignored completely. The game's own flow
+   (pool -> tracker -> Launch -> `RoomSystem.SendLaunchProjectile`) goes
+   **first** now, at the velocity the throw is given - the Power setting is
+   what the room sees. The estimator throw is the fallback, not the route.
+   (Note the game's own clamp on a hand throw is `maxLinSpeed = 12` - the
+   event carries the velocity straight, so higher Power should still fly
+   faster remotely.)
+2. **Rate.** A throw that answered nothing still ate its interval - a failed
+   throw waited a whole Snowball Rate before the next try, which is part of
+   why the visible rate sagged under the setting. A throw that answers
+   nothing is retried on the next frame now, in both Snowball Spam and
+   Snowballs Everywhere, so the rate set is the rate the room is offered.
+   The rig's held-ball index is also broadcast before every throw (the
+   game's own switch-on), the way a real throw has the ball held first.
+
 **v1.11.44 - the throw is the game's real flow, read from its decompiled
 source.** I found a public decompile of Assembly-CSharp
 (`git.hamburbur.org/ZlothY/Assembly-CSharp`, `SnowballThrowable.cs`) and read
