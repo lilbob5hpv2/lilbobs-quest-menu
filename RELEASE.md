@@ -33,3 +33,7 @@ the faster adaptive load, the mic-level Volume, the Kick Gun's host-first kick
 and the disconnect quiet.
 
 Load it in Frida, then press the menu button as usual.
+
+v1.7.3 is v1.7.2 with one line put right: the new aim helper called itself
+before it fell back to the beam, so a gun that used it would have recursed.
+Nothing else changed.

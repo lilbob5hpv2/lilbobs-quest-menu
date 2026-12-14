@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.2";
+const CLIENT_VERSION = "1.7.3";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1024,7 +1024,7 @@ Il2Cpp.perform(() => {
         function gunAimRig(ray, hand) {
             try {
                 if (ray) {
-                    const hitRig = gunAimRig(ray);
+                    const hitRig = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
                     if (hitRig && !hitRig.handle.isNull() && !playerIsLocal(hitRig))
                         return hitRig;
                 }
