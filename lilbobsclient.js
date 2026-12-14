@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.8";
+const CLIENT_VERSION = "1.8.9";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2356,6 +2356,8 @@ Il2Cpp.perform(() => {
             armedAt: 0,      // when the watch was armed, so a restart keeps it
             classes: null,   // every board / report class, resolved once
             misses: {},      // per class: how many scans it answered nothing in
+            anchors: new Map(), // per object: where it was on the last scan
+            moving: {},      // per object: it moved, so it is not a board
         };
         function antiReportPos(t) {
             if (!t)
@@ -2451,6 +2453,28 @@ Il2Cpp.perform(() => {
         // sits within a metre of your own head or hands is a panel on you,
         // not a board in the room, and it is dropped: that is why an anchor
         // on your wrist was being watched instead of the board.
+        // A board does not move. An object of these classes that moves between
+        // scans is a panel on a player - the Meta report panel, or a scoreboard
+        // set to follow the hand - and a watch that took it fired at whoever
+        // stood near it at all times, with nobody at the board. The first scan
+        // only remembers where each one is; from the second on, an object that
+        // stayed put is a board and one that moved is not.
+        function antiReportStatic(o) {
+            const p = antiReportPos(getTransform(o));
+            if (!p)
+                return null;
+            const key = o.handle.toString();
+            const was = antiReport.anchors.get(key);
+            antiReport.anchors.set(key, p);
+            if (!was)
+                return null;
+            const moved = Math.hypot(p[0] - was[0], p[1] - was[1], p[2] - was[2]) > 0.35;
+            if (moved) {
+                antiReport.moving[key] = true;
+                console.log("[mods] anti report: an object moved, it is not a board");
+            }
+            return antiReport.moving[key] ? null : p;
+        }
         function antiReportScan() {
             const pts = [];
             // only the hands are used to recognise a panel on you: a board you
@@ -2491,7 +2515,7 @@ Il2Cpp.perform(() => {
                         console.log("[mods] anti report: " + name + " -> " + all.length + " object(s)");
                     }
                     for (let i = 0; i < all.length; i++)
-                        push(antiReportPos(getTransform(all.get(i))));
+                        push(antiReportStatic(all.get(i)));
                 }
                 catch (_) {
                     antiReport.misses[name] = 2;
@@ -9861,6 +9885,10 @@ Il2Cpp.perform(() => {
             // each class is asked again in the next room: the board there may
             // be the one this room did not carry
             antiReport.misses = {};
+            // the objects of the room just left go with it: their handles are
+            // not used in the next one
+            antiReport.anchors = new Map();
+            antiReport.moving = {};
             // anything borrowed from the room that was just left goes with it,
             // so nothing from it is used in the next one
             tagLookUntil = 0;

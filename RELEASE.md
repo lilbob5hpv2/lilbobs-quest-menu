@@ -55,10 +55,16 @@ cosmetics: toggle on`, `hooked NAME (N arg)` for every unlock call it finds,
 `unlockedCosmetics -> the whole catalogue (N)` with `on the class` or `on the
 instance`, and the count on screen.
 
-**Fixed: everyone camping the board kept kicking you.** The report watch was
-reaching far enough that a player standing at the board tripped it without
-pressing anything. The trigger is now the **hand on the button**, and closer:
-a hand within **0.35 m**, a head over the button **0.45 m**, and a chest
-**0.5 m** - a press is inside that, someone standing back is not.
+**Fixed: the board watch firing with nobody at the board.** One of the
+objects it was watching is not the board - a panel on a player, or a
+scoreboard set to follow the hand - so a player standing anywhere near you
+kept it tripped. **A board does not move**: each object's position is
+remembered, and from the second scan on, one that moved more than 0.35 m is
+dropped as "not a board". The first scan only remembers, so nothing fires
+until the watch has seen the room twice (about six seconds).
+
+**And the reach is tighter**, on the hand that presses: a hand within
+**0.35 m**, a head over the button **0.45 m**, a chest **0.5 m**. A press is
+inside that; someone standing at the board is not.
 
 Load it in Frida, then press the menu button as usual.
