@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.7";
+const CLIENT_VERSION = "1.8.8";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2342,9 +2342,12 @@ Il2Cpp.perform(() => {
             on: false,
             stay: false,     // armed again after a leave, or switched off (Board Watch)
             chest: 1.25,     // how far up the rig's own up axis the chest is
-            reachBody: 1.6,  // chest to button: standing at the board
-            reachHand: 1.0,  // hand to button: pressing it
-            reachHead: 1.2,  // head to button: leaning over it
+            // A press is a hand ON the button, so the hand is what counts and
+            // it counts close: a lobby where everyone stands at the board was
+            // tripping a wide reach on people who were only standing there.
+            reachBody: 0.5,   // chest to button: standing right at it
+            reachHand: 0.35,  // hand to button: pressing it, and no further
+            reachHead: 0.45,  // head to button: leaning over it
             points: [],      // [x, y, z] of every report button this room has
             nextScan: 0,     // frameCount the buttons are found again on
             rigs: [],        // { t, hands, head } for every other player

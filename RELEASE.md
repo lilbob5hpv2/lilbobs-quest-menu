@@ -55,4 +55,10 @@ cosmetics: toggle on`, `hooked NAME (N arg)` for every unlock call it finds,
 `unlockedCosmetics -> the whole catalogue (N)` with `on the class` or `on the
 instance`, and the count on screen.
 
+**Fixed: everyone camping the board kept kicking you.** The report watch was
+reaching far enough that a player standing at the board tripped it without
+pressing anything. The trigger is now the **hand on the button**, and closer:
+a hand within **0.35 m**, a head over the button **0.45 m**, and a chest
+**0.5 m** - a press is inside that, someone standing back is not.
+
 Load it in Frida, then press the menu button as usual.
