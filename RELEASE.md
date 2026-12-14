@@ -1,35 +1,34 @@
-Board Watch and Anti Report no longer hitch the game: the watch stops walking
-the scene. Download `lilbobsclient.js` below and load it with Frida.
+The Tag Gun stops storming the network, the Kick Gun and Crash All go
+through a real host-first kick queue, and a rig that hid its net player is
+found again. Download `lilbobsclient.js` below and load it with Frida.
 
-**Why it lagged that hard.** Every scan did **three whole-scene walks** - every
-class in every assembly looking for one named "report", every MeshCollider in
-the room, then the whole scene again for the board object - and on a build
-where the report button has no instances (yours: `GorillaReportButton` is in
-the build, no objects) the first walk always found nothing and the scan ran
-again **half a second later**. Two of those walks a second is the hitch you
-felt with the watch armed.
+**Fixed: the Tag Gun lag.** Every tag moved your networked rig under the
+target and then flushed **every networked view three times** (`RunViewUpdate`)
+with `SendAllOutgoingCommands` two or three more times around it - and the gun
+repeats twice a second while the trigger is held. That is the lag. Now a tag
+flushes **once** for the move and once for the restore, with no extra sends.
+**Tag All** tags **one player a frame** instead of all of them in one frame,
+which was a run of those flushes back to back.
 
-Now:
+**Fixed: the Tag Gun finding nobody.** Two guns bailed out when the beam hit
+nothing (`if (!ray) return`) before the aim was ever read, so a beam that hit
+a wall instead of a player did nothing. Both now read the beam's own line, and
+the net player behind a rig is found a third way: its view's actor number,
+then `NetworkSystem.GetPlayer`, for a build that renamed the creator field.
 
-- the button class is **resolved once** and kept,
-- the board object is **kept while it lives** and only looked for again when
-  its handle is dead - the board does not move,
-- a class that answered nothing three times is **not asked again** (the report
-  button has no instances on this build), so nothing walks the scene for it,
-- the collider walk is gone entirely,
-- the board is scanned **every three seconds**, not every half second,
-- the rig list is refreshed every **45** frames, not 20,
-- each player's up axis is read with the rig list, not on every frame: the
-  frame now reads one position per player and nothing else, and the hands and
-  head only for a player within 2.5 m of a button.
+**Fixed: the Kick Gun and Crash All.** Both now go through **one kick queue**:
 
-The log says what it resolved once: `[mods] anti report class: … (resolved
-once)`, then `[mods] anti report: N report button(s)` every three seconds.
+- the host is asked for every frame until it lands (`SetMasterClient`, which
+  PUN only answers while you are *not* the master),
+- then one player is closed every 250 ms, ten seconds of grace,
+- the log names each one: `Kick: NAME closed, N left`, or `Kick: NAME refused`.
 
-**Everything else from the last builds is in:** the beam aim for all fourteen
-guns, the forced kick-out at a report button, the anti-ban host lockdown, the
-no-clip fly variants, the one-shot Spoof ID, the quiet report hooks, the
-third-play soundboard crash fix, the faster adaptive load and the mic-level
-Volume.
+Crash All used to try every player in one frame without asking for the host at
+all - which is why it reported `closed 0` every time. The Kick Gun used to
+give up after 5 s with one message; it now says what happened per player.
+
+**Still in:** the beam aim for all fourteen guns, the report watch that no
+longer walks the scene, the forced kick-out at the board, the anti-ban host
+lockdown, the no-clip fly, the one-shot Spoof ID and the soundboard fixes.
 
 Load it in Frida, then press the menu button as usual.

@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.4";
+const CLIENT_VERSION = "1.7.5";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1280,6 +1280,29 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
             }
+            // the actor number off the rig's view, then the player the network
+            // system keeps for it: a build that renamed the creator field
+            // still answers this, and tagging needs a net player
+            try {
+                const view = rigPhotonView(rig);
+                if (view) {
+                    let actor = 0;
+                    for (const name of ["get_OwnerActorNr", "get_CreatorActorNr"]) {
+                        try {
+                            actor = Number(view.method(name).invoke());
+                        }
+                        catch (_) { }
+                        if (actor)
+                            break;
+                    }
+                    if (actor && NetworkSystem) {
+                        const np = NetworkSystem.method("GetPlayer", 1).invoke(actor);
+                        if (np && !np.isNull())
+                            return np;
+                    }
+                }
+            }
+            catch (_) { }
             return null;
         }
         // Kicking is master authority: PUN only closes a connection when the
@@ -1397,72 +1420,61 @@ Il2Cpp.perform(() => {
                 return "";
             }
         }
-        // One kick, now: a close when this client is the master, and the game
-        // mode's own kick RPC on a build that carries one.
-        function kickPlayer(rig) {
-            try {
-                const player = kickPlayerPhoton(rig);
-                if (!player)
-                    return false;
-                if (hostKick(player))
-                    return true;
-                for (const name of gameModeRPCNames(/kick|disconnect/i)) {
-                    if (sendGameModeRPC(name, [player]))
-                        return true;
-                }
-                return false;
-            }
-            catch (e) {
-                console.log("[Lilbobs Client] Kick failed: " + e);
-                return false;
-            }
-        }
-        // The gun's one target, and when it gives up on it: taking the host is
-        // a round trip, so the kick is not made in the frame it was asked for.
-        const kickGun = { player: null, name: "", until: 0, nextTry: 0 };
-        function kickGunAim(rig) {
+        // ---- kicking ---------------------------------------------------------
+        // One queue for every kick this script asks for - the gun's target and
+        // Crash All both go through it. A kick is only made by the host, and
+        // taking the host is a round trip, so a kick asked for in one frame can
+        // never be made in that frame. The old gun asked for both at once and
+        // gave up 5 s later, and Crash All did not ask for the host at all, so
+        // both reported nothing. This asks, reads it back, and closes one
+        // player at a time, 250 ms apart, for ten seconds.
+        const kickQueue = { list: [], until: 0, nextAt: 0 };
+        function kickQueueAdd(rig) {
+            if (!rig || rig.handle.isNull())
+                return "";
             const player = kickPlayerPhoton(rig);
-            if (!player) {
-                sendNotification("Kick Gun: no connection for that player", false, 6);
-                return false;
-            }
-            kickGun.player = player;
-            kickGun.name = kickPlayerName(player);
-            kickGun.until = Date.now() + 5000;
-            kickGun.nextTry = 0;
-            console.log("[Lilbobs Client] Kick Gun: " + (kickGun.name || "player") + " queued");
-            sendNotification("Kick: " + (kickGun.name || "player"), false, 3);
-            return true;
+            const name = kickPlayerName(player);
+            kickQueue.list.push({ rig, player, name });
+            kickQueue.until = Date.now() + 10000;
+            return name;
         }
-        function kickGunTick() {
-            if (!kickGun.player)
+        function kickTick() {
+            if (!kickQueue.list.length)
                 return;
             const now = Date.now();
-            if (now > kickGun.until) {
-                console.log("[Lilbobs Client] Kick Gun: no mastership, gave up");
-                sendNotification("Kick failed - this lobby's host would have to", false, 8);
-                kickGun.player = null;
+            if (now > kickQueue.until) {
+                const left = kickQueue.list.length;
+                kickQueue.list = [];
+                console.log("[Lilbobs Client] Kick: gave up with " + left + " left - no host");
+                sendNotification("Kick failed - no host (" + left + " left)", false, 8);
                 return;
             }
+            if (now < kickQueue.nextAt)
+                return;
+            kickQueue.nextAt = now + 250;
             if (!hostIsMaster()) {
-                // SetMasterClient is answered while this client is not the
-                // master, so it is asked for here, and the kick waits for it
-                if (now >= kickGun.nextTry) {
-                    kickGun.nextTry = now + 400;
-                    hostAsk();
-                }
+                hostAsk();
                 return;
             }
-            let closed = hostKick(kickGun.player);
-            if (!closed)
+            const job = kickQueue.list.shift();
+            let player = job.player;
+            if (!player || player.isNull())
+                player = kickPlayerPhoton(job.rig);
+            let closed = false;
+            if (player && !player.isNull())
+                closed = hostKick(player);
+            if (!closed && player && !player.isNull())
                 for (const name of gameModeRPCNames(/kick|disconnect/i))
-                    if (sendGameModeRPC(name, [kickGun.player])) {
+                    if (sendGameModeRPC(name, [player])) {
                         closed = true;
                         break;
                     }
-            console.log("[Lilbobs Client] Kick Gun: " + (closed ? "kicked " : "could not close ") + (kickGun.name || "player"));
-            sendNotification(closed ? "Kicked " + (kickGun.name || "player") : "Kick refused by the server", false, closed ? 3 : 8);
-            kickGun.player = null;
+            console.log("[Lilbobs Client] Kick: " + (job.name || "player") + (closed ? " closed" : " refused") +
+                ", " + kickQueue.list.length + " left");
+            if (closed)
+                sendNotification("Kicked " + (job.name || "a player"), false, 3);
+            else if (!kickQueue.list.length)
+                sendNotification("Kick refused by the server", false, 8);
         }
         let rgbMonkeHue = 0.0;
         // Frame-count throttle, not Unity Time.time: Time.time resets when the
@@ -1814,59 +1826,79 @@ Il2Cpp.perform(() => {
             if (!rig || rig.handle.isNull())
                 return false;
             const netPlayer = rigNetPlayer(rig);
+            if (!netPlayer) {
+                // a rig with no net player cannot be tagged, and the gun said
+                // nothing at all before this: one line names it
+                console.log("[mods] tag: no net player for that rig");
+                return false;
+            }
+            // Only the move is flushed, and once each way. This used to run
+            // RunViewUpdate three times and SendAllOutgoing two or three times
+            // per tag - a full flush of every networked view - and the Tag Gun
+            // holds its trigger, so the game was doing all of that twice a
+            // second while you played. That is the lag.
             let wasEnabled = true;
             try {
                 wasEnabled = LocalRig.method("get_enabled").invoke();
             }
             catch (_) { }
+            let reported = false;
             try {
                 LocalRig.method("set_enabled").invoke(false);
                 const targetPosition = posOf(rig);
-                getTransform(LocalRig).method("set_position").invoke(Vector3.method("op_Addition", 2).invoke(targetPosition, [0, -0.25, 0]));
+                getTransform(LocalRig).method("set_position").invoke([
+                    targetPosition.field("x").value,
+                    targetPosition.field("y").value - 0.25,
+                    targetPosition.field("z").value,
+                ]);
                 try {
                     getTransform(LocalRig).method("set_rotation").invoke(getTransform(rig).method("get_rotation").invoke());
                 }
                 catch (_) { }
                 serialize();
-                sendAllOutgoing();
-                let reported = false;
-                if (netPlayer) {
-                    try {
-                        GameMode.method("ReportTag", 1).invoke(netPlayer);
-                        reported = true;
-                    }
-                    catch (_) { }
-                    if (!reported) {
-                        for (const name of gameModeRPCNames(/report ?tag/i)) {
-                            if (sendGameModeRPC(name, [netPlayer]))
-                                reported = true;
+                try {
+                    GameMode.method("ReportTag", 1).invoke(netPlayer);
+                    reported = true;
+                }
+                catch (_) { }
+                if (!reported)
+                    for (const name of gameModeRPCNames(/report ?tag/i)) {
+                        if (sendGameModeRPC(name, [netPlayer])) {
+                            reported = true;
+                            break;
                         }
                     }
-                }
-                sendAllOutgoing();
-                serialize();
-                // the tag lands, and the game puts your own rig back to your
-                // own colour straight away: the tagged look is held on this
-                // screen for a moment afterwards
-                if (reported)
-                    tagLookUntil = time + TAG_LOOK_SECS;
-                return reported;
             }
             catch (e) {
                 console.log("[mods] tag failed: " + e);
-                return false;
             }
             finally {
                 try {
                     LocalRig.method("set_enabled").invoke(wasEnabled);
-                }
-                catch (_) { }
-                try {
                     serialize();
-                    sendAllOutgoing();
                 }
                 catch (_) { }
+                if (reported)
+                    tagLookUntil = time + TAG_LOOK_SECS;
             }
+            return reported;
+        }
+        // Tag All, one player a frame. Tagging every rig in one frame was a
+        // run of full view flushes back to back, and the game froze for it.
+        const tagAllQueue = { list: [], until: 0 };
+        function tagAllTick() {
+            if (!tagAllQueue.list.length)
+                return;
+            if (Date.now() > tagAllQueue.until) {
+                tagAllQueue.list = [];
+                return;
+            }
+            const rig = tagAllQueue.list.shift();
+            try {
+                if (rig && liveObj(rig) && !playerIsLocal(rig))
+                    reportTagRig(rig);
+            }
+            catch (_) { }
         }
         // ---- tagged look, this screen only ------------------------------------
         // A tag feature tags the other player, and the game repaints your own rig
@@ -3942,10 +3974,9 @@ Il2Cpp.perform(() => {
                     if (rightGrab) {
                         const gunData = renderGun();
                         const ray = gunData.ray;
-                        // no hand yet, or nothing under the beam: every gun below
-                        // reads the ray, and a missing one used to throw
-                        if (!ray)
-                            return;
+                        // no surface under the beam is fine: gunAimRig reads
+                        // the beam's own line, so a miss on a wall no longer
+                        // means a miss on the player
                         if (rightTrigger) {
                             const gunTarget = gunAimRig(ray);
                             if (gunTarget && !gunTarget.handle.isNull() && time > idGunDelay) {
@@ -4028,10 +4059,9 @@ Il2Cpp.perform(() => {
                     if (rightGrab) {
                         const gunData = renderGun();
                         const ray = gunData.ray;
-                        // no hand yet, or nothing under the beam: every gun below
-                        // reads the ray, and a missing one used to throw
-                        if (!ray)
-                            return;
+                        // the beam is read even when the ray hit nothing, so
+                        // "nothing under the beam" is not "nothing under the
+                        // player"
                         if (rightTrigger) {
                             const gunTarget = gunAimRig(ray);
                             if (gunTarget && !gunTarget.handle.isNull() && time > tagGunDelay) {
@@ -4049,19 +4079,24 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Tag All",
                 method: () => {
-                    if (time > tagAllDelay) {
-                        tagAllDelay = time + 2.0;
-                        const allRigs = allRigList();
-                        for (let i = 0; i < allRigs.length; i++) {
-                            const rig = allRigs.get(i);
-                            if (playerIsLocal(rig))
-                                continue;
-                            reportTagRig(rig);
-                        }
+                    if (time <= tagAllDelay)
+                        return;
+                    tagAllDelay = time + 2.0;
+                    // one player a frame: tagging all of them in one frame was
+                    // a run of full view flushes back to back, which froze the
+                    // game for the length of it
+                    tagAllQueue.list = [];
+                    const allRigs = allRigList();
+                    for (let i = 0; i < allRigs.length; i++) {
+                        const rig = allRigs.get(i);
+                        if (!rig || rig.isNull() || playerIsLocal(rig))
+                            continue;
+                        tagAllQueue.list.push(rig);
                     }
+                    tagAllQueue.until = Date.now() + 5000;
                 },
                 isTogglable: true,
-                toolTip: "Tags every player in the lobby every 2 seconds, whatever your role in the room is."
+                toolTip: "Tags every player in the lobby every 2 seconds, one at a time, whatever your role in the room is."
             }),
         ];
         const RIG = [
@@ -4381,7 +4416,9 @@ Il2Cpp.perform(() => {
                         try {
                             const gunTarget = gunAimRig(ray);
                             if (gunTarget) {
-                                kickGunAim(gunTarget);
+                                const name = kickQueueAdd(gunTarget);
+                                console.log("[Lilbobs Client] Kick Gun: " + (name || "player") + " queued");
+                                sendNotification("Kick: " + (name || "player"), false, 3);
                             }
                             else {
                                 console.log("[Lilbobs Client] Kick Gun: no player on the beam (" + (ray ? "the hit is not a rig" : "nothing hit") + ")");
@@ -4401,15 +4438,16 @@ Il2Cpp.perform(() => {
                 method: () => {
                     try {
                         const allRigs = allRigList();
-                        let hit = 0;
+                        let queued = 0;
                         for (let i = 0; i < allRigs.length; i++) {
                             const rig = allRigs.get(i);
-                            if (playerIsLocal(rig))
+                            if (!rig || rig.isNull() || playerIsLocal(rig))
                                 continue;
-                            if (kickPlayer(rig))
-                                hit++;
+                            if (kickQueueAdd(rig) !== null)
+                                queued++;
                         }
-                        console.log("[Lilbobs Client] Crash All: closed " + hit + " connection(s).");
+                        console.log("[Lilbobs Client] Crash All: queued " + queued + " kick(s), host first");
+                        sendNotification(queued ? "Kicking " + queued + " player(s) - host first" : "Nobody to kick", false, queued ? 4 : 8);
                     }
                     catch (e) {
                         console.log("[Lilbobs Client] Crash All failed: " + e);
@@ -8890,13 +8928,22 @@ Il2Cpp.perform(() => {
             catch (e) {
                 errOnce("mic route", e);
             }
-            // a kick the gun asked for, made on the frame the host lands
-            globalThis.__step = "kick gun";
+            // the kicks the gun and Crash All asked for: host first, one player
+            // at a time, on the frame the host lands
+            globalThis.__step = "kick queue";
             try {
-                kickGunTick();
+                kickTick();
             }
             catch (e) {
-                errOnce("kick gun", e);
+                errOnce("kick queue", e);
+            }
+            // Tag All: one player a frame, not all of them in one frame
+            globalThis.__step = "tag all";
+            try {
+                tagAllTick();
+            }
+            catch (e) {
+                errOnce("tag all", e);
             }
             // the host kept, and the room kept closed (Anti Ban)
             globalThis.__step = "lockdown";
