@@ -452,3 +452,20 @@ let go after twelve seconds, and never more than forty are in the air.
 its object name in everything the game has loaded. `yes` means the real
 snowball is there to clone, `NONE` means this build loads none under that
 name - and then the line's `own N` is what you are seeing instead.
+
+
+**When the game's snowball is found, the throw is server-sided.** A snowball
+found on the hand, or on the object the game loaded under that name, carries
+the throwable the event lives on - so the event is raised first now, and that
+is the throw the whole room rebuilds. The local throws are only reached when
+the build answers none of that.
+
+The event's index is the game's own too: `ProjectileTracker.
+AddAndIncrementLocalProjectile` registers the throw and hands back the number
+the event carries, so every client rebuilds the same snowball from it. A
+number made up here is a snowball the room cannot rebuild.
+
+`Snowballs Info` carries it all in one line: `template yes/NONE` says whether
+the game's snowball was found by name, `server N` says how many throws went
+out as that event, `event <code>` says the channel, and `own N` says how many
+of the client's were used because nothing of the game's answered.

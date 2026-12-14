@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.26";
+const CLIENT_VERSION = "1.11.27";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4212,7 +4212,7 @@ Il2Cpp.perform(() => {
                     snowballBoxInt(id),
                     snowballBoxVector(pos),
                     snowballBoxVector(vel),
-                    snowballBoxInt(snowball.made),
+                    snowballBoxInt(snowballNextIndex(pos, vel, snowballFun.big ? 4 : 1)),
                 ]);
                 PhotonNetwork.method("RaiseEvent", 4).invoke(code, payload, opts, send);
                 snowball.netThrows++;
@@ -4261,32 +4261,29 @@ Il2Cpp.perform(() => {
             sendNotification("Snowball power: " + snowball.power, false, 4);
             console.log("[Lilbobs] snowballs: power " + snowball.power);
         }
-        // One snowball, thrown: the game's own event first, so it is a real
-        // server-sided snowball that the whole room renders. The game's own
-        // throw method next, when this build has one, then the game's own
-        // projectile out of its pool - a snowball with the game's own mesh and
-        // the game's own flight - then the game's snowball cloned, and a ball
-        // of the client's only when there is nothing of the game's left.
+        // One snowball, thrown. When a snowball of the game's is found - on
+        // the hand, or on the object the game loaded under that name - the
+        // game's own throw event is raised, and that is the server-sided
+        // throw: the room rebuilds the same snowball from it. A build that
+        // answers none of that keeps the local throw, so a gun is never dead.
         function snowballThrow(pos, vel) {
-            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            const t = snowballOnHand(false) ?? snowballOnHand(true) ?? snowballTemplateThrowable();
             if (t) {
                 // the snowball has to be the one in the hand for the game's
                 // own throw: it is switched on first, then thrown
                 snowballShow(t, true);
+                if (snowballNetworkThrow(t, pos, vel)) {
+                    snowball.made++;
+                    return true;
+                }
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.made++;
                     snowball.gameThrows++;
                     return true;
                 }
             }
-            // the game's own projectile out of its pool, always: a real
-            // snowball of the game's, with the game's own mesh and the game's
-            // own flight, which is what you see. The event goes out beside it
-            // so the room renders that same throw.
-            let threw = snowballGameThrow(pos, vel);
-            if (t && snowballNetworkThrow(t, pos, vel))
-                threw = true;
-            if (threw)
+            // nothing of the game's to relay with: the local throw
+            if (snowballGameThrow(pos, vel))
                 return true;
             if (snowballTemplateThrow(pos, vel))
                 return true;
@@ -4456,6 +4453,66 @@ Il2Cpp.perform(() => {
                 errOnce("snowball template throw", e);
                 return false;
             }
+        }
+        // The game's own number for a throw: its tracker registers the
+        // projectile and hands back the increment, and that number is what the
+        // event carries. Every client that receives the event rebuilds the
+        // throw from that same number, so a number made up here is a snowball
+        // the room cannot rebuild.
+        function snowballNextIndex(pos, vel, scale) {
+            try {
+                const projCls = snowballProjectileClass();
+                const tracker = clsAny(AssemblyCSharp, "ProjectileTracker")
+                    ?? findClassEndingWith("ProjectileTracker");
+                if (!projCls || !tracker)
+                    return snowball.made;
+                const m = tracker.tryMethod("AddAndIncrementLocalProjectile", 4);
+                if (!m)
+                    return snowball.made;
+                const holder = GameObject.new();
+                if (!holder || holder.isNull())
+                    return snowball.made;
+                let n = snowball.made;
+                try {
+                    const proj = addComponent(holder, projCls);
+                    if (proj && !proj.isNull()) {
+                        const got = Number(m.invoke(proj, vel, pos, scale));
+                        if (Number.isFinite(got))
+                            n = got;
+                    }
+                }
+                catch (e) {
+                    errOnce("snowball index", e);
+                }
+                if (liveUnity(holder))
+                    try {
+                        Destroy(holder);
+                    }
+                    catch (_) { }
+                return n;
+            }
+            catch (e) {
+                errOnce("snowball index", e);
+            }
+            return snowball.made;
+        }
+        // The throwable on the game's own snowball, found by name: the event
+        // a throw is relayed on lives there, so a build whose dock and maker
+        // are unknown still has the server-sided route.
+        function snowballTemplateThrowable() {
+            try {
+                const tpl = snowballTemplate(false);
+                const c = snowballThrowableClass();
+                if (!tpl || !c)
+                    return null;
+                const t = getComponent(tpl, c);
+                if (t && !t.isNull())
+                    return t;
+            }
+            catch (e) {
+                errOnce("snowball template throwable", e);
+            }
+            return null;
         }
         // The game's own pool makes its projectile and the projectile launches
         // itself - position, velocity, owner, two switches, index, scale,
