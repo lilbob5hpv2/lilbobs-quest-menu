@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.9.1";
+const CLIENT_VERSION = "1.9.2";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2617,9 +2617,24 @@ Il2Cpp.perform(() => {
                                 const data = args[param];
                                 if (!data)
                                     return;
-                                if (Number(data.method("get_Code", 0).invoke()) !== 200)
+                                // EventData carries Code, CustomData and Sender
+                                // as fields, not as properties
+                                let code = -1;
+                                try {
+                                    code = Number(data.field("Code").value);
+                                }
+                                catch (_) {
+                                    code = Number(data.method("get_Code", 0).invoke());
+                                }
+                                if (code !== 200)
                                     return;
-                                const ht = data.method("get_CustomData", 0).invoke();
+                                let ht = null;
+                                try {
+                                    ht = data.field("CustomData").value;
+                                }
+                                catch (_) {
+                                    ht = data.method("get_CustomData", 0).invoke();
+                                }
                                 if (!ht || ht.isNull())
                                     return;
                                 const index = Number(ht.method("get_Item", 1).invoke(5));
@@ -2630,7 +2645,13 @@ Il2Cpp.perform(() => {
                                 const rpcArgs = ht.method("get_Item", 1).invoke(4);
                                 if (Number(rpcArgs.method("Get", 1).invoke(0)) !== 67)
                                     return;
-                                const actor = Number(data.method("get_Sender", 0).invoke());
+                                let actor = 0;
+                                try {
+                                    actor = Number(data.field("Sender").value);
+                                }
+                                catch (_) {
+                                    actor = Number(data.method("get_Sender", 0).invoke());
+                                }
                                 reportPress.rig = antiReportRigByActor(actor);
                                 reportPress.at = Date.now();
                             }
