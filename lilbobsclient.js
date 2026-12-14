@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.10.2";
+const CLIENT_VERSION = "1.11.0";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -476,6 +476,32 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return null;
         }
+        // The class with this name at the end of its full name. A build puts a
+        // class in a namespace (GorillaNetworking.CosmeticsController), and
+        // tryClass("CosmeticsController") answers nothing for it - which is why
+        // the game's own cosmetics controller was never found at all.
+        function findClassEndingWith(name) {
+            const want = String(name).toLowerCase();
+            try {
+                for (const a of Il2Cpp.domain.assemblies) {
+                    let classes = null;
+                    try {
+                        classes = a.image.classes;
+                    }
+                    catch (_) { }
+                    if (!classes)
+                        continue;
+                    for (const k of classes) {
+                        const n = String(k.name);
+                        const tail = n.includes(".") ? n.slice(n.lastIndexOf(".") + 1) : n;
+                        if (tail.toLowerCase() === want)
+                            return k;
+                    }
+                }
+            }
+            catch (_) { }
+            return null;
+        }
         // ---- state ----------------------------------------------------
         let boardMaterial = null;
         let buttonClickDelay = 0.0;
@@ -633,9 +659,13 @@ Il2Cpp.perform(() => {
             if (k)
                 return k;
             const short = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name;
-            const found = findClassAnywhere(name) || findClassAnywhere(short) || null;
+            // by the end of the name as well: a build that puts the class in a
+            // namespace answers nothing for the plain name, and that is what
+            // kept the cosmetics controller unseen
+            const found = findClassAnywhere(name) || findClassAnywhere(short) ||
+                findClassEndingWith(short) || null;
             if (found)
-                console.log("[mods] class found elsewhere: " + name);
+                console.log("[mods] class found elsewhere: " + name + " -> " + found.name);
             return found;
         }
         // GTPlayer has been Player on some builds
@@ -10223,6 +10253,37 @@ Il2Cpp.perform(() => {
         // player class to hook: injecting before the game builds GTPlayer used
         // to mean no driver at all, and every mod stayed dead for the session.
         attachModDriver();
+        // ---- anti crash: on from the first frame ------------------------------
+        // A crash sent to this client arrives as an RPC, and its name is all
+        // this client sees of it: kick, ban, disconnect or crash. PhotonView.RPC
+        // is the way one arrives, so it is hooked here, at load, before any
+        // button can be pressed - a drop that has already landed cannot be
+        // undone, so this is the one protection that must not wait for a toggle.
+        try {
+            const antiCrashPv = clsAny(PhotonUnityNetworking, "Photon.Pun.PhotonView");
+            const antiCrashM = antiCrashPv ? antiCrashPv.tryMethod("RPC", 3) : null;
+            if (antiCrashM) {
+                const antiCrashOrig = antiCrashM.implementation;
+                antiCrashM.implementation = function (...args) {
+                    try {
+                        const name = String(args[0] ?? "");
+                        if (/kick|ban|disconnect|crash/i.test(name)) {
+                            console.log("[mods] anti crash: dropped " + name);
+                            return undefined;
+                        }
+                    }
+                    catch (_) { }
+                    return antiCrashOrig.apply(this, args);
+                };
+                console.log("[mods] anti crash: on (PhotonView.RPC, always)");
+            }
+            else {
+                console.log("[mods] anti crash: no PhotonView.RPC in this build");
+            }
+        }
+        catch (e) {
+            console.log("[mods] anti crash: " + e);
+        }
         console.log("[mods] loaded " + allMods.length + " mods");
         // Custom boards and the motd text: this whole section is optional, so an
         // object path that differs on this build only loses the boards.

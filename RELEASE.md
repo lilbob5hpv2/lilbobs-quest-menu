@@ -126,4 +126,18 @@ prints every field the game's controller has, with how many items each one
 holds - `unlockedCosmetics(312) allCosmetics(312) …`. Paste that line: it
 names the field the unlocked list is really in, and I stop guessing at it.
 
+**New: anti crash, on from the first frame.** A crash sent to this client
+arrives as an RPC and its name is all this client sees - kick, ban, disconnect
+or crash. `PhotonView.RPC` is hooked **at load**, before any button can be
+pressed, because a drop that has landed cannot be undone. The log says
+`[mods] anti crash: on (PhotonView.RPC, always)`; there is no toggle to
+forget.
+
+**Fixed: the cosmetics controller was never found.** `tryClass` matches the
+**exact** name, and a build puts a class in a namespace
+(`GorillaNetworking.CosmeticsController`) - so the plain name found nothing
+and the whole unlock did nothing at all. Every class lookup now also matches
+by the **end of the name**, and says which one it found:
+`[mods] class found elsewhere: CosmeticsController -> GorillaNetworking.CosmeticsController`.
+
 Load it in Frida, then press the menu button as usual.
