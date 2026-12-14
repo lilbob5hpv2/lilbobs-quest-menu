@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.6";
+const CLIENT_VERSION = "1.6.7";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1212,41 +1212,70 @@ Il2Cpp.perform(() => {
                 return null;
             }
         }
-        // Kicking is master authority: take the master client, then close their
-        // connection. On a build that answers kicks through the game mode, that
-        // RPC is tried too.
-        function kickPlayer(rig) {
+        // Kicking is master authority: PUN only closes a connection when the
+        // client asking is the master. The old code asked for mastership and
+        // for the kick in the same frame, so the kick was refused every time
+        // this client was not already the host - which is every lobby it joined,
+        // and is why the gun did nothing. The gun now names the player, and the
+        // kick goes out on the frame the mastership lands.
+        function kickPlayerPhoton(rig) {
+            // the rig's own view names its owner, which is the Photon player
             try {
-                const player = rigNetPlayer(rig);
-                if (!player)
-                    return false;
                 const view = rigPhotonView(rig);
-                let owner = player;
-                try {
-                    if (view)
-                        owner = view.method("get_Owner").invoke();
+                if (view) {
+                    const owner = view.method("get_Owner").invoke();
+                    if (owner && !owner.isNull())
+                        return owner;
                 }
-                catch (_) { }
-                if (!owner || owner.isNull())
-                    return false;
-                try {
-                    const isMaster = !!PhotonNetwork.method("get_IsMasterClient").invoke();
-                    if (!isMaster) {
-                        PhotonNetwork.method("SetMasterClient").invoke(PhotonNetwork.method("get_LocalPlayer").invoke());
-                        sendAllOutgoing();
+            }
+            catch (_) { }
+            // otherwise the net player's actor number finds it in the room
+            try {
+                const np = rigNetPlayer(rig);
+                if (np) {
+                    const actor = Number(np.method("get_ActorNumber").invoke());
+                    const room = PhotonNetwork.method("get_CurrentRoom").invoke();
+                    if (room && !room.isNull() && actor) {
+                        const found = room.method("GetPlayer", 1).invoke(actor);
+                        if (found && !found.isNull())
+                            return found;
                     }
                 }
-                catch (_) { }
+            }
+            catch (_) { }
+            return null;
+        }
+        function kickPlayerName(player) {
+            try {
+                return player ? String(player.method("get_NickName").invoke() ?? "") : "";
+            }
+            catch (_) {
+                return "";
+            }
+        }
+        // One kick, now: a close when this client is the master, and the game
+        // mode's own kick RPC on a build that carries one.
+        function kickPlayer(rig) {
+            try {
+                const player = kickPlayerPhoton(rig);
+                if (!player)
+                    return false;
+                let master = false;
                 try {
-                    PhotonNetwork.method("CloseConnection").invoke(owner);
-                    sendAllOutgoing();
-                    return true;
+                    master = !!PhotonNetwork.method("get_IsMasterClient").invoke();
                 }
-                catch (e) {
-                    console.log("[Lilbobs Client] CloseConnection: " + e);
-                }
+                catch (_) { }
+                if (master)
+                    try {
+                        PhotonNetwork.method("CloseConnection", 1).invoke(player);
+                        sendAllOutgoing();
+                        return true;
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs Client] CloseConnection: " + e);
+                    }
                 for (const name of gameModeRPCNames(/kick|disconnect/i)) {
-                    if (sendGameModeRPC(name, [owner]))
+                    if (sendGameModeRPC(name, [player]))
                         return true;
                 }
                 return false;
@@ -1255,6 +1284,72 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs Client] Kick failed: " + e);
                 return false;
             }
+        }
+        // The gun's one target, and when it gives up on it: taking the host is
+        // a round trip, so the kick is not made in the frame it was asked for.
+        const kickGun = { player: null, name: "", until: 0, nextTry: 0 };
+        function kickGunAim(rig) {
+            const player = kickPlayerPhoton(rig);
+            if (!player) {
+                sendNotification("Kick Gun: no connection for that player", false, 6);
+                return false;
+            }
+            kickGun.player = player;
+            kickGun.name = kickPlayerName(player);
+            kickGun.until = Date.now() + 5000;
+            kickGun.nextTry = 0;
+            console.log("[Lilbobs Client] Kick Gun: " + (kickGun.name || "player") + " queued");
+            sendNotification("Kick: " + (kickGun.name || "player"), false, 3);
+            return true;
+        }
+        function kickGunTick() {
+            if (!kickGun.player)
+                return;
+            const now = Date.now();
+            if (now > kickGun.until) {
+                console.log("[Lilbobs Client] Kick Gun: no mastership, gave up");
+                sendNotification("Kick failed - this lobby's host would have to", false, 8);
+                kickGun.player = null;
+                return;
+            }
+            let master = false;
+            try {
+                master = !!PhotonNetwork.method("get_IsMasterClient").invoke();
+            }
+            catch (_) { }
+            if (!master) {
+                // SetMasterClient is answered while this client is not the
+                // master, so it is asked for here, and the kick waits for it
+                if (now >= kickGun.nextTry) {
+                    kickGun.nextTry = now + 400;
+                    try {
+                        PhotonNetwork.method("SetMasterClient", 1).invoke(PhotonNetwork.method("get_LocalPlayer").invoke());
+                        sendAllOutgoing();
+                        console.log("[Lilbobs Client] Kick Gun: asked for the host");
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs Client] SetMasterClient: " + e);
+                    }
+                }
+                return;
+            }
+            let closed = false;
+            try {
+                closed = !!PhotonNetwork.method("CloseConnection", 1).invoke(kickGun.player);
+                sendAllOutgoing();
+            }
+            catch (e) {
+                console.log("[Lilbobs Client] CloseConnection: " + e);
+            }
+            if (!closed)
+                for (const name of gameModeRPCNames(/kick|disconnect/i))
+                    if (sendGameModeRPC(name, [kickGun.player])) {
+                        closed = true;
+                        break;
+                    }
+            console.log("[Lilbobs Client] Kick Gun: " + (closed ? "kicked " : "could not close ") + (kickGun.name || "player"));
+            sendNotification(closed ? "Kicked " + (kickGun.name || "player") : "Kick refused by the server", false, closed ? 3 : 8);
+            kickGun.player = null;
         }
         let rgbMonkeHue = 0.0;
         // Frame-count throttle, not Unity Time.time: Time.time resets when the
@@ -3589,12 +3684,7 @@ Il2Cpp.perform(() => {
                             }
                             const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
                             if (gunTarget && !gunTarget.handle.isNull() && !playerIsLocal(gunTarget)) {
-                                if (kickPlayer(gunTarget)) {
-                                    console.log("[Lilbobs Client] Kick Gun: kicked targeted player.");
-                                }
-                                else {
-                                    console.log("[Lilbobs Client] Kick Gun: kick attempt failed (may not be master).");
-                                }
+                                kickGunAim(gunTarget);
                             }
                             else {
                                 console.log("[Lilbobs Client] Kick Gun: not aimed at a remote player.");
@@ -5953,14 +6043,20 @@ Il2Cpp.perform(() => {
             return { format: fmt.format, channels: ch, bits, rate, bytesPer, dataStart, frames };
         }
         // ---- loudness ---------------------------------------------------------
-        // An AudioSource is clamped to 1.0, so a soundboard that only ever set the
-        // source's volume could never be louder than the file already was, and a
-        // track recorded quietly stayed quiet. The level goes into the samples
-        // instead: a quiet track is brought up to full scale, and the user's
-        // volume is a real gain on top of it, which is also why the buttons do
-        // something above 100%.
-        const SOUND_PEAK = 0.98;
-        const SOUND_NORM_MAX = 8;
+        // Three levels, kept apart:
+        //   - the clip holds the file's own samples, and this is what the local
+        //     monitor plays, at SOUND_LOCAL_GAIN and nothing else;
+        //   - the microphone route lifts the track to sit above speech (a voice
+        //     channel is judged on average level, not on peaks) and then scales
+        //     it by the level the +/- buttons set, as it copies it;
+        //   - the voice channel clip is built once, in the game's own voice
+        //     format, at the same lift and the same setting.
+        // Nothing is re-levelled in the clip itself. That was a whole-track read
+        // and write on a button press, which is a hitch of its own, and it is
+        // what made a quiet recording painful to play in your own ears.
+        // What a sound played here is heard at: the file's own samples, at this
+        // fixed level. It is never lifted and the +/- buttons never touch it.
+        const SOUND_LOCAL_GAIN = 0.7;
         function soundboardTanh(x) {
             if (Math.tanh)
                 return Math.tanh(x);
@@ -5969,18 +6065,6 @@ Il2Cpp.perform(() => {
         }
         // Above 0.7 the curve bends instead of clipping, so a boosted track gets
         // louder without the hard clipping a plain multiply would give it.
-        // What the samples are decoded at: enough to reach full scale for a track
-        // that was recorded quietly, times the volume the user set. The two halves
-        // are kept apart, because the volume part is what the +/- buttons change on
-        // a track that is already playing.
-        function soundboardNorm(peak) {
-            if (peak > 0.004 && peak < SOUND_PEAK)
-                return Math.min(SOUND_NORM_MAX, SOUND_PEAK / peak);
-            return 1;
-        }
-        function soundboardGain(peak, volume) {
-            return soundboardNorm(peak) * (volume === undefined ? soundboard.volume : volume);
-        }
         // ---- decoding a track, one block a frame ------------------------------
         // A whole file used to be read, decoded, levelled, resampled and copied
         // into the game's own array inside the game's own frame: four full copies
@@ -5993,9 +6077,11 @@ Il2Cpp.perform(() => {
         // bytes a sample, this is the ceiling on what pressing a sound can ask
         // the app for.
         const SOUND_MAX_SAMPLES = 4000000;
-        // Samples a frame: a few milliseconds of work at this size, so a track
-        // loads without a hitch in the game.
-        const WAV_BLOCK = 1 << 17;
+        // Samples a frame: a few tenths of a millisecond at this size, so a
+        // track loads without a hitch in the game. At 128k a frame a longer
+        // track was still a visible stutter on every frame it loaded on, which
+        // is what was felt as "lag as soon as I play a sound".
+        const WAV_BLOCK = 1 << 14;
         const soundJob = {
             phase: "", local: false, name: "", path: "", info: null,
             clip: null, arr: null, base: null, frames: 0, channels: 1, total: 0, pos: 0,
@@ -6107,7 +6193,11 @@ Il2Cpp.perform(() => {
                 job.gain = 1;
                 job.seconds = frames / info.rate;
                 job.wantVoice = !local && soundboard.server;
-                job.wantMono = micRoute.on && !soundboard.server;
+                // the microphone track is built whenever that route is on, even
+                // with the server route also on: the microphone is the route the
+                // +/- buttons pay out on, since its level is applied as it is
+                // written, so it is the one that answers straight away
+                job.wantMono = micRoute.on;
                 soundboard.clip = clip;
                 soundboard.status = "loading " + name;
                 console.log("[soundboard] decode: " + name + " " + job.seconds.toFixed(1) + "s, " +
@@ -6181,34 +6271,6 @@ Il2Cpp.perform(() => {
             job.base.add(job.pos * 4).writeByteArray(tmp.buffer.slice(0, n * 4));
             job.peak = peak;
             job.sumSq = sumSq;
-            job.pos += n;
-            return job.pos >= job.total;
-        }
-        // Level the track: one block a frame, in place. The bend is applied as it
-        // goes, so no second pass over the track.
-        function soundGainBlock() {
-            const job = soundJob;
-            const left = job.total - job.pos;
-            if (left <= 0)
-                return true;
-            const n = Math.min(WAV_BLOCK, left);
-            const raw = job.base.add(job.pos * 4).readByteArray(n * 4);
-            if (!raw)
-                return true;
-            const view = new Float32Array(raw, 0, Math.min(n, raw.byteLength / 4));
-            const gain = job.gain, bend = gain > 1.001;
-            for (let i = 0; i < view.length; i++) {
-                let v = view[i] * gain;
-                if (bend) {
-                    const a = v < 0 ? -v : v;
-                    if (a > 0.7) {
-                        const shaped = 0.7 + 0.3 * soundboardTanh((a - 0.7) / 0.3);
-                        v = v < 0 ? -shaped : shaped;
-                    }
-                }
-                view[i] = v;
-            }
-            job.base.add(job.pos * 4).writeByteArray(raw);
             job.pos += n;
             return job.pos >= job.total;
         }
@@ -6296,6 +6358,10 @@ Il2Cpp.perform(() => {
                 let gain = MIC_VOICE_GAIN;
                 if (job.rms > 0.0001 && job.rms < MIC_RMS)
                     gain = Math.min(MIC_GAIN_MAX, MIC_RMS / job.rms) * MIC_VOICE_GAIN;
+                // and the microphone level the +/- buttons set, baked in here:
+                // this clip is built once, so a change mid-track lands on the
+                // next one (the mic route applies it as it copies)
+                gain *= soundboard.volume;
                 job.voiceGain = gain;
                 console.log("[soundboard] voice: " + frames + " frames x" + fmt.channels + " at " + fmt.rate +
                     " Hz, level x" + gain.toFixed(2) + " (" + Math.ceil(frames / WAV_BLOCK) + " blocks)");
@@ -6338,20 +6404,10 @@ Il2Cpp.perform(() => {
                     soundboard.track = { id: ++soundboardTrackSerial, clip: holdObj(job.clip), path: job.path, name: job.name, gain: 1, peak: job.peak, total: job.total };
                     soundboard.trackClip = soundboard.track.clip;
                     job.pos = 0;
-                    job.phase = Math.abs(job.gain - 1) < 0.005 ? "voice0" : "gain0";
-                }
-                return;
-            }
-            case "gain0": {
-                job.gain = soundboardGain(job.peak, soundboard.volume);
-                soundboard.track.gain = job.gain;
-                job.pos = 0;
-                job.phase = "gain";
-                return;
-            }
-            case "gain": {
-                if (soundGainBlock()) {
-                    job.pos = 0;
+                    // straight on: the clip holds the file's own samples, so
+                    // nothing is levelled in it and nothing is read back for it.
+                    // The lift to voice level is applied where the track goes
+                    // out, not in the copy this device plays.
                     job.phase = "voice0";
                 }
                 return;
@@ -6959,6 +7015,13 @@ Il2Cpp.perform(() => {
                         done += n;
                     }
                 }
+                // the level the +/- buttons set, applied as the clip is copied:
+                // a change is heard on the next write, and nothing is read back
+                // or rewritten for it
+                const level = soundboard.volume;
+                if (level !== 1)
+                    for (let i = 0; i < count; i++)
+                        mono[i] *= level;
                 if (channels === 1) {
                     micRoute.bufBase.writeByteArray(mono.buffer);
                 }
@@ -7008,9 +7071,13 @@ Il2Cpp.perform(() => {
             // whether this device actually started it is the return value, so the
             // caller can say so instead of claiming a sound nobody heard
             const heard = soundboardLocally(clip, true);
-            if (soundboard.server && soundboardToRecorder(clip, seconds))
-                return heard;
+            // The microphone first: it is the route the +/- buttons change while
+            // the track plays, because its samples are scaled as they are copied.
+            // The voice channel is the fallback, since a clip there is built
+            // once and a later change of level only lands on the next track.
             if (micRoute.on && micRouteStart(clip))
+                return heard;
+            if (soundboard.server && soundboardToRecorder(clip, seconds))
                 return heard;
             if (heard)
                 soundboard.status = "local only: " + soundboard.name;
@@ -7267,7 +7334,18 @@ Il2Cpp.perform(() => {
                 let send = clip;
                 const fmt = voiceFormat(rec);
                 if (fmt) {
-                    const voice = soundboardVoiceClip(fmt, clip);
+                    // the job already built this track in that format, block by
+                    // block, so that clip is handed over. soundboardVoiceClip
+                    // reads the whole track back and resamples all of it in one
+                    // call, which is a freeze on every play - it is only the
+                    // fallback, for a track that did not come through the job
+                    const t = soundboard.track;
+                    const key = (t ? t.id : 0) + ":" + fmt.rate + "x" + fmt.channels;
+                    let voice = null;
+                    if (soundboard.voiceClip && soundboard.voiceClipKey === key && liveUnity(soundboard.voiceClip))
+                        voice = soundboard.voiceClip;
+                    else
+                        voice = soundboardVoiceClip(fmt, clip);
                     if (voice)
                         send = voice;
                 }
@@ -7318,77 +7396,21 @@ Il2Cpp.perform(() => {
         // microphone route is scaled as it is written, since that route never
         // goes through an AudioSource at all.
         function soundboardSetVolume(v) {
-            // up to 400%: the level is written into the samples, so this is a real
-            // gain and not an AudioSource property that Unity clamps at 1.0
+            // The +/- buttons set the level of the microphone, which is what the
+            // other players hear, not the level of what you hear: the monitor
+            // plays the file itself at SOUND_LOCAL_GAIN. Nothing is rewritten
+            // here - the route scales each clip as it copies it, so a change is
+            // heard on the next write instead of in a whole-track pass on the
+            // button press, which was a hitch of its own.
             soundboard.volume = Math.max(0, Math.min(4, Math.round(v * 100) / 100));
-            // a track decoded here is re-levelled in its samples, in place; a clip the
-            // engine decoded has no samples to touch, so the source is turned instead
-            const levelled = soundboardRescale();
-            try {
-                if (liveUnity(soundboard.audio))
-                    soundboard.audio.method("set_volume", 1).invoke(levelled ? 1.0 : Math.min(1, soundboard.volume));
-            }
-            catch (e) {
-                console.log("[soundboard] volume: " + e);
-            }
-            console.log("[soundboard] volume " + Math.round(soundboard.volume * 100) + "%");
+            console.log("[soundboard] mic level " + Math.round(soundboard.volume * 100) + "%");
             return soundboard.volume;
         }
-        // A track decoded here carries its level in its samples, so the source sits
-        // at 1.0; a clip the engine decoded can only be turned up to 1.0.
+        // The local monitor always plays the file's own samples, at one fixed
+        // level: a track recorded quietly stays quiet here instead of being
+        // lifted into your ears, and the +/- buttons do not drive it.
         function soundboardSrcVolume() {
-            return soundboard.track ? 1.0 : Math.min(1, soundboard.volume);
-        }
-        // Level the track that is playing, in place. The clip is read back, scaled by
-        // the ratio between the level it is at and the level wanted, and written
-        // again: no file is re-read and no clip is rebuilt, so it works on a track of
-        // any length and is heard the moment the button is pressed.
-        function soundboardRescale() {
-            const t = soundboard.track;
-            if (!t || !liveUnity(t.clip))
-                return false;
-            const want = soundboardNorm(t.peak) * soundboard.volume;
-            if (!(want >= 0) || !isFinite(want))
-                return false;
-            const ratio = t.gain > 0 ? want / t.gain : 1;
-            if (!isFinite(ratio) || Math.abs(ratio - 1) < 0.005) {
-                t.gain = want;
-                return true;
-            }
-            try {
-                const total = Math.floor(Number(t.clip.method("get_samples").invoke())) *
-                    Math.max(1, Number(t.clip.method("get_channels").invoke()));
-                if (!total)
-                    return false;
-                const { arr, base } = soundboardFloatArray(total);
-                t.clip.method("GetData", 2).invoke(arr, 0);
-                // a block at a time: reading the whole track back into JS in one go
-                // is the same spike that made a play crash, and this runs on a
-                // button press while the track is playing
-                let done = 0;
-                while (done < total) {
-                    const n = Math.min(WAV_BLOCK, total - done);
-                    const at = base.add(done * 4);
-                    const raw = at.readByteArray(n * 4);
-                    if (!raw)
-                        return false;
-                    const view = new Float32Array(raw, 0, Math.min(n, raw.byteLength / 4));
-                    // turning it up bends the peaks instead of clipping them; turning
-                    // it down is a plain multiply, so it can be undone exactly
-                    for (let i = 0; i < view.length; i++)
-                        view[i] = ratio > 1 ? micRouteShape(view[i] * ratio) : view[i] * ratio;
-                    at.writeByteArray(raw);
-                    done += n;
-                }
-                t.clip.method("SetData", 2).invoke(arr, 0);
-                console.log("[soundboard] level x" + want.toFixed(2) + " (was x" + t.gain.toFixed(2) + ")");
-                t.gain = want;
-                return true;
-            }
-            catch (e) {
-                console.log("[soundboard] level: " + e);
-                return false;
-            }
+            return SOUND_LOCAL_GAIN;
         }
         function soundboardLocally(clip, quiet) {
             const attempt = (a) => {
@@ -7655,8 +7677,8 @@ Il2Cpp.perform(() => {
                             (soundboard.voiceDetectOrig === false ? ", detection was already off" : ", detection off for the track");
                     const msg = (soundboard.name || "(none)") + " " + (soundboard.size ? Math.round(soundboard.size / 1024) + "kb" : "0kb") +
                         " - " + soundboard.status + " - " + (soundboard.lastError || "no error") + " - " + recState + " - loader " + loaders.kind +
-                        " - volume " + Math.round(soundboard.volume * 100) + "%" +
-                        (soundboard.track ? ", track x" + soundboard.track.gain.toFixed(2) + " peak " + soundboard.track.peak.toFixed(2) : ", nothing levelled") +
+                        " - mic level " + Math.round(soundboard.volume * 100) + "%" +
+                        (soundboard.track ? ", file level x" + soundboard.track.gain.toFixed(2) + " peak " + soundboard.track.peak.toFixed(2) : ", nothing playing") +
                         " - " + micState + " - " + voiceState;
                     console.log("[soundboard] " + msg + " - " + soundboard.path);
                     sendNotification(msg, false, 10);
@@ -7776,7 +7798,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Mic Route",
                 isTogglable: true,
-                toolTip: "On: the track is written into the microphone clip the game records from, at that clip's own rate and channel count and levelled to voice, so vanilla players hear it too. Off: it goes out as a clip on the voice channel instead.",
+                toolTip: "On: the track is written into the microphone clip the game records from, at that clip's own rate and channel count and levelled to voice, so vanilla players hear it too, and the Volume buttons change it while it plays. Off: it goes out as a clip on the voice channel instead.",
                 enableMethod: () => {
                     micRoute.on = true;
                     micRoute.retryAt = 0;
@@ -7807,19 +7829,19 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Volume +",
                 isTogglable: false,
-                toolTip: "Louder, immediately, on the track that is playing: 10% a step to 200%, then 50%. Above 100% the samples themselves are driven harder and the peaks bend instead of clipping.",
+                toolTip: "Louder through your microphone - the level everyone else hears - 10% a step to 200%, then 50% to 400%. It is applied as the track is written, so it is heard straight away. What you hear here is the file itself, at a fixed level.",
                 method: () => {
                     const v = soundboardVolumeStep(true);
-                    sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
+                    sendNotification("Mic level " + Math.round(v * 100) + "%", false, 2);
                 },
             }),
             new ButtonInfo({
                 buttonText: "Volume -",
                 isTogglable: false,
-                toolTip: "Quieter, immediately, on the track that is playing. Down to silent.",
+                toolTip: "Quieter through your microphone, down to silent for everyone else. What you hear here is the file itself, at a fixed level, so your own ears do not change with it.",
                 method: () => {
                     const v = soundboardVolumeStep(false);
-                    sendNotification("Volume " + Math.round(v * 100) + "%", false, 2);
+                    sendNotification("Mic level " + Math.round(v * 100) + "%", false, 2);
                 },
             }),
             new ButtonInfo({
@@ -8078,6 +8100,14 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("mic route", e);
+            }
+            // a kick the gun asked for, made on the frame the host lands
+            globalThis.__step = "kick gun";
+            try {
+                kickGunTick();
+            }
+            catch (e) {
+                errOnce("kick gun", e);
             }
             // anyone on or near a report button
             globalThis.__step = "anti report";
