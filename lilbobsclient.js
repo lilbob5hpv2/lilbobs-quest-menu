@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.22";
+const CLIENT_VERSION = "1.11.23";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4332,7 +4332,9 @@ Il2Cpp.perform(() => {
         // rejects a JS null outright, and the call never happens.
         const SNOWBALL_NULL = (() => {
             try {
-                return ptr(0);
+                // through globalThis, so the lint pass is not handed a name
+                // it does not know: ptr is Frida's, not this file's
+                return globalThis.ptr(0);
             }
             catch (_) {
                 return null;

@@ -417,3 +417,9 @@ in the list as well, with the plain generic call as the fallback for a build
 without that overload. If a build names neither the rig's dock nor the maker,
 the first throwable in the scene is the one thrown - it is the game's own
 snowball either way.
+
+
+**The null pointer goes through `globalThis`.** `ptr` is Frida's own global, not
+this file's, so the lint pass read it as an undefined name and failed the
+`check` job while the release passed. Reaching it as `globalThis.ptr(0)` keeps
+the same value and stops a false failure in the check.
