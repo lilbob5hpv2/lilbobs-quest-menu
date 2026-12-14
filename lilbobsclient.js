@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.28";
+const CLIENT_VERSION = "1.11.29";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3862,7 +3862,10 @@ Il2Cpp.perform(() => {
         // This asks for them by the class that takes a bool, so a build that
         // names neither the dock nor the maker still hands one over.
         function snowballFindThrowables(refresh) {
-            if (!refresh && snowball.found && snowball.foundAt && frameCount - snowball.foundAt < 120)
+            // a walk of every object in the scene is not cheap, and a build
+            // with none of them is not asked again for fifteen seconds: this
+            // ran on every throw, and it is what made the trigger stutter
+            if (!refresh && snowball.foundAt && frameCount - snowball.foundAt < 900)
                 return snowball.found;
             snowball.found = [];
             snowball.foundAt = frameCount;
@@ -4261,27 +4264,14 @@ Il2Cpp.perform(() => {
             sendNotification("Snowball power: " + snowball.power, false, 4);
             console.log("[Lilbobs] snowballs: power " + snowball.power);
         }
-        // One snowball, thrown: the game's own, and never a raise of its own
-        // event. The event and the tracker registration that went with it are
-        // what took the app down - a component built on a bare object and
-        // handed to the game's tracker, and an event payload this build could
-        // not rebuild - so neither is called here. What is left is the game's
-        // own throw method, its pooled projectile, its own snowball cloned,
-        // and a ball of the client's only when none of those answers.
+        // One snowball, thrown, and nothing of the game's own is called to do
+        // it. The crash on the trigger was inside a game call this build does
+        // not answer the way the call expects - its throw method, its pool's
+        // launch and its event are all gone from this path. What is left is a
+        // clone of the game's own snowball - the object the rig holds, or the
+        // one the game loaded under that name - with a body and a velocity,
+        // and a ball of the client's only when neither can be found.
         function snowballThrow(pos, vel) {
-            const t = snowballOnHand(false) ?? snowballOnHand(true);
-            if (t) {
-                // the snowball has to be the one in the hand for the game's
-                // own throw: it is switched on first, then thrown
-                snowballShow(t, true);
-                if (snowballGameOwnThrow(t, vel)) {
-                    snowball.made++;
-                    snowball.gameThrows++;
-                    return true;
-                }
-            }
-            if (snowballGameThrow(pos, vel))
-                return true;
             if (snowballTemplateThrow(pos, vel))
                 return true;
             if (snowballClone(pos, vel))
@@ -4365,16 +4355,30 @@ Il2Cpp.perform(() => {
         // nothing, which is what the other menus do: find one called
         // "Snowball" and clone it.
         function snowballTemplate(refresh) {
-            const fresh = frameCount - snowball.templateAt < 300;
-            if (!refresh && snowball.template && fresh)
+            // Everything the game has loaded is a long list, and reading a name
+            // off each object is a call into the game: doing that on a throw is
+            // what froze the app when the trigger was pulled. It is done once,
+            // a miss is remembered for half a minute, and the scene's own
+            // object by its exact name is tried first because that is cheap.
+            if (!refresh && snowball.templateAt && frameCount - snowball.templateAt < 1800)
                 return snowball.template;
             snowball.templateAt = frameCount;
             snowball.template = null;
-            let best = 0;
+            for (const name of ["Snowball", "Snowball(Clone)", "snowball"]) {
+                try {
+                    const go = GameObject.method("Find", 1).invoke(Il2Cpp.string(name));
+                    if (go && !go.isNull()) {
+                        snowball.template = go;
+                        console.log("[Lilbobs] snowballs: template " + name);
+                        return go;
+                    }
+                }
+                catch (_) { }
+            }
             try {
                 const all = Resources.method("FindObjectsOfTypeAll", 1).invoke(GameObject.type.object);
                 const n = all ? Number(all.length) : 0;
-                for (let i = 0; i < n; i++) {
+                for (let i = 0; i < n && i < 12000; i++) {
                     const go = all.get(i);
                     if (!go || go.isNull())
                         continue;
@@ -4391,17 +4395,15 @@ Il2Cpp.perform(() => {
                     // or an effect: the snowball itself is the plain one
                     if (/maker|throwable|throw|manager|spawn|color|colour|particle|sound|canvas|text|button|icon/i.test(name))
                         continue;
-                    if (!snowball.template || name.length < best) {
-                        best = name.length;
-                        snowball.template = go;
-                    }
+                    snowball.template = go;
+                    break;
                 }
             }
             catch (e) {
                 errOnce("snowball template", e);
             }
             if (snowball.template)
-                console.log("[Lilbobs] snowballs: template found by name");
+                console.log("[Lilbobs] snowballs: template found in the loaded set");
             return snowball.template;
         }
         // One of those, cloned and thrown: the game's own snowball, its own

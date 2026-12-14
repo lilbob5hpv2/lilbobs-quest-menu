@@ -490,3 +490,24 @@ answers.
 A server-sided snowball *is* the game's own throw event, and that is where
 this stands: I cannot check a payload against the real one without taking your
 app down again, so it stays off until I can.
+
+
+**The trigger's freeze: a walk of everything the game has loaded, on every
+throw.** The snowball was looked for by name in `Resources.FindObjectsOfTypeAll`
+- tens of thousands of objects, each one a call into the game to read its name -
+and a build where nothing matches re-ran that walk on the next throw, and the
+next. That is the lag that left you unable to do anything when the trigger was
+pulled.
+
+- the scene's own object is tried by its **exact name** first
+  (`GameObject.Find("Snowball")`), which is one lookup and not a walk,
+- the loaded set is walked **once**, and a miss is remembered for half a
+  minute instead of being asked again on the next throw,
+- the walk stops at the first match instead of scoring every name,
+- the walk of every throwable in the scene is done every fifteen seconds, not
+  every two,
+
+and the throw itself no longer calls into the game at all: its throw method,
+its pool and its event are all off that path, so what a trigger does is clone
+the game's own snowball - the object in the hand, or the one the game loaded
+under that name - give it a body and a velocity, and nothing else.
