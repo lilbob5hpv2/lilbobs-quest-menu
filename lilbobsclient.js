@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.9.0";
+const CLIENT_VERSION = "1.9.1";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1265,6 +1265,9 @@ Il2Cpp.perform(() => {
         // finished loading
         const PhotonView = clsAny(PhotonUnityNetworking, "Photon.Pun.PhotonView");
         let kickGunPrevTrigger = false;
+        // the crash gun: one pull a half second, so a held trigger does not
+        // queue the same player over and over
+        let crashGunNext = 0;
         // one rename a second at most: the Spoof ID button is a one-shot now,
         // and this keeps a re-press from renaming twice in the same moment
         let spoofIdNext = 0;
@@ -2562,6 +2565,88 @@ Il2Cpp.perform(() => {
                 console.log("[mods] anti report: first button at " + pts[0].map(v => v.toFixed(1)).join(", "));
             return pts.length;
         }
+        // A report press is on the wire. The report button plays hand tap 67,
+        // which every client receives as RPC_PlayHandTap - the same signal the
+        // game's own menu uses. Its sender is the player pressing it, so the
+        // press is known without guessing: this is the trigger that catches a
+        // press from across the room. The hook is installed once and answers
+        // from a flag, so it is never reverted.
+        const reportPress = { on: false, hooked: false, rig: null, at: 0 };
+        function antiReportRigByActor(actor) {
+            try {
+                const all = allRigList();
+                for (let i = 0; i < all.length; i++) {
+                    const rig = all.get(i);
+                    if (!rig || rig.isNull() || playerIsLocal(rig))
+                        continue;
+                    try {
+                        const np = rigNetPlayer(rig);
+                        if (np && Number(np.method("get_ActorNumber").invoke()) === actor)
+                            return rig;
+                    }
+                    catch (_) { }
+                }
+            }
+            catch (_) { }
+            return null;
+        }
+        function antiReportPressHook(on) {
+            if (!LoadBalancingClientClass)
+                return 0;
+            if (!reportPress.hooked) {
+                let m = null;
+                for (const argc of [1, 2, 3]) {
+                    if (m)
+                        break;
+                    try {
+                        m = LoadBalancingClientClass.tryMethod("OnEvent", argc);
+                    }
+                    catch (_) { }
+                }
+                if (!m) {
+                    console.log("[mods] anti report: no OnEvent on the client");
+                    return 0;
+                }
+                const param = m.parameterCount;
+                try {
+                    Interceptor.attach(m.virtualAddress, {
+                        onEnter(args) {
+                            if (!reportPress.on)
+                                return;
+                            try {
+                                const data = args[param];
+                                if (!data)
+                                    return;
+                                if (Number(data.method("get_Code", 0).invoke()) !== 200)
+                                    return;
+                                const ht = data.method("get_CustomData", 0).invoke();
+                                if (!ht || ht.isNull())
+                                    return;
+                                const index = Number(ht.method("get_Item", 1).invoke(5));
+                                const settings = PhotonNetwork.method("get_PhotonServerSettings").invoke();
+                                const list = settings.field("RpcList").value;
+                                if (!/PlayHandTap/i.test(String(list.get(index) ?? "")))
+                                    return;
+                                const rpcArgs = ht.method("get_Item", 1).invoke(4);
+                                if (Number(rpcArgs.method("Get", 1).invoke(0)) !== 67)
+                                    return;
+                                const actor = Number(data.method("get_Sender", 0).invoke());
+                                reportPress.rig = antiReportRigByActor(actor);
+                                reportPress.at = Date.now();
+                            }
+                            catch (_) { }
+                        },
+                    });
+                    reportPress.hooked = true;
+                    console.log("[mods] anti report: press hook installed (" + param + " arg)");
+                }
+                catch (e) {
+                    console.log("[mods] anti report: press hook: " + e);
+                }
+            }
+            reportPress.on = !!on;
+            return 1;
+        }
         // The transforms a report is pressed from: both hands, the head, and
         // the rig itself for the chest. The hands come from the VRMap the rig
         // carries, and from the property of that name where a build has that
@@ -2742,6 +2827,16 @@ Il2Cpp.perform(() => {
         function antiReportTick() {
             if (!antiReport.on && !lockdown.on)
                 return;
+            // a press that named itself on the wire: the sender is the player
+            // at the button, and the trigger is exact
+            if (reportPress.on && reportPress.rig) {
+                const rig = reportPress.rig;
+                reportPress.rig = null;
+                if (liveObj(rig) && !playerIsLocal(rig)) {
+                    antiReportFire("A report was pressed on you - left");
+                    return;
+                }
+            }
             if (!antiReportWatch())
                 return;
             const hit = antiReportNearestPlayer();
@@ -2949,6 +3044,14 @@ Il2Cpp.perform(() => {
                 catch (e) {
                     console.log("[mods] anti report hooks: " + e);
                 }
+                // and the press on the wire: the event hook is installed once
+                // and answers from a flag
+                try {
+                    antiReportPressHook(true);
+                }
+                catch (e) {
+                    console.log("[mods] anti report press: " + e);
+                }
             }
             const n = antiReportScan();
             console.log("[mods] anti report armed: " + n + " board point(s), " + hooked + " hook(s)");
@@ -2965,6 +3068,10 @@ Il2Cpp.perform(() => {
             }
             try {
                 safetyAntiReport(false);
+            }
+            catch (_) { }
+            try {
+                antiReportPressHook(false);
             }
             catch (_) { }
             sendNotification("Anti report off");
@@ -4718,6 +4825,29 @@ Il2Cpp.perform(() => {
                     }
                     if (!rightTrigger)
                         kickGunPrevTrigger = false;
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Crash Gun",
+                isTogglable: true,
+                toolTip: "Hold grab, aim the beam at a player, pull the trigger: their connection is closed through the kick queue (host first, one player at a time). Only the host can close a connection - the log says which step answered.",
+                method: () => {
+                    if (!rightGrab)
+                        return;
+                    const gunData = renderGun();
+                    if (!rightTrigger || !gunData || !gunData.ray)
+                        return;
+                    if (time < crashGunNext)
+                        return;
+                    const target = gunAimRig(gunData.ray);
+                    if (!target) {
+                        console.log("[Lilbobs Client] Crash Gun: no player on the beam");
+                        return;
+                    }
+                    crashGunNext = time + 0.5;
+                    const name = kickQueueAdd(target);
+                    console.log("[Lilbobs Client] Crash Gun: " + (name || "player") + " queued, host first");
+                    sendNotification("Crash: " + (name || "player"), false, 3);
                 },
             }),
             new ButtonInfo({

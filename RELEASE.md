@@ -80,4 +80,10 @@ K button(s)` and the first button's position, once whenever the numbers change.
 `0 yours` means the scoreboard has lines but none is yours; `no scoreboard
 list in this build` means the updater was not found.
 
+**New: Crash Gun** in the same tab as Kick Gun. Hold grab, aim the beam at a
+player, pull the trigger: their connection is closed through the same kick
+queue - host first, one player at a time, 250 ms apart. One pull a half
+second, so a held trigger does not queue the same player over and over, and
+the log says which step answered (`Kick: NAME closed`).
+
 Load it in Frida, then press the menu button as usual.
