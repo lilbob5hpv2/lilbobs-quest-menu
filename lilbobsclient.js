@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.9";
+const CLIENT_VERSION = "1.11.10";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3460,7 +3460,12 @@ Il2Cpp.perform(() => {
             }
             else {
                 const material = renderer.method("get_material").invoke();
-                material.method("set_shader").invoke(UberShader);
+                // a build that has no GorillaTag/UberShader keeps the
+                // primitive's own shader: setting one that was not found
+                // leaves the material with no shader at all, and a ball with
+                // no shader is a ball nobody sees
+                if (UberShader)
+                    material.method("set_shader").invoke(UberShader);
                 material.method("set_color").invoke(colorArr);
             }
             const transform = getTransform(obj);

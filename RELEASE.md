@@ -236,3 +236,10 @@ now, so a syntax error cannot go out with an asset again (v1.8.5 did).
 **Big Snowballs leans on the game's own level check.** The sizes are an array
 in the game, so the size it is given goes through `GetValidSizeLevel` first -
 an index past the end of that array is not one of its sizes.
+
+
+**A ball with no shader is a ball nobody sees.** Every object the mods make
+was given `GorillaTag/UberShader` by name, and a build that does not answer
+that name left the material with **no shader at all** - which draws nothing.
+The primitive's own shader is kept when the game's is not found, so a pearl or
+a snowball is still visible either way.
