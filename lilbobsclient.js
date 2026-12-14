@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.3";
+const CLIENT_VERSION = "1.6.4";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -5847,7 +5847,10 @@ Il2Cpp.perform(() => {
                 return false;
             let info = null;
             try {
-                info = wavHeader(wavReadBytes(path, 0, 4096));
+                // 64 KB of head, not 4: a file with a big LIST or an embedded
+                // cover has its fmt/data chunks well past the first few hundred
+                // bytes, and reading too little is what said "not a wav"
+                info = wavHeader(wavReadBytes(path, 0, 65536));
             }
             catch (_) {
                 return false;   // not a RIFF/WAVE file: another route may carry it
@@ -6918,6 +6921,10 @@ Il2Cpp.perform(() => {
                 const total = Number(t.clip.method("get_samples").invoke()) * srcChannels;
                 if (!total || !srcRate)
                     return null;
+                // already in the format the voice channel wants: hand it over as it
+                // is rather than reading the whole track back and rebuilding it
+                if (srcRate === fmt.rate && srcChannels === fmt.channels)
+                    return clip;
                 const { arr, base } = soundboardFloatArray(total);
                 t.clip.method("GetData", 2).invoke(arr, 0);
                 const src = new Float32Array(base.readByteArray(total * 4));
@@ -7143,13 +7150,24 @@ Il2Cpp.perform(() => {
                     return false;
                 const { arr, base } = soundboardFloatArray(total);
                 t.clip.method("GetData", 2).invoke(arr, 0);
-                const raw = base.readByteArray(total * 4);
-                const view = new Float32Array(raw, 0, total);
-                // turning it up bends the peaks instead of clipping them; turning it
-                // down is a plain multiply, so it can be undone exactly
-                for (let i = 0; i < total; i++)
-                    view[i] = ratio > 1 ? micRouteShape(view[i] * ratio) : view[i] * ratio;
-                base.writeByteArray(raw);
+                // a block at a time: reading the whole track back into JS in one go
+                // is the same spike that made a play crash, and this runs on a
+                // button press while the track is playing
+                let done = 0;
+                while (done < total) {
+                    const n = Math.min(WAV_BLOCK, total - done);
+                    const at = base.add(done * 4);
+                    const raw = at.readByteArray(n * 4);
+                    if (!raw)
+                        return false;
+                    const view = new Float32Array(raw, 0, Math.min(n, raw.byteLength / 4));
+                    // turning it up bends the peaks instead of clipping them; turning
+                    // it down is a plain multiply, so it can be undone exactly
+                    for (let i = 0; i < view.length; i++)
+                        view[i] = ratio > 1 ? micRouteShape(view[i] * ratio) : view[i] * ratio;
+                    at.writeByteArray(raw);
+                    done += n;
+                }
                 t.clip.method("SetData", 2).invoke(arr, 0);
                 console.log("[soundboard] level x" + want.toFixed(2) + " (was x" + t.gain.toFixed(2) + ")");
                 t.gain = want;

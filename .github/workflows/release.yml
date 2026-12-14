@@ -46,32 +46,15 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Notes
+      # the notes live in RELEASE.md, so each version ships its own words instead
+      # of the whole history over again
+      - name: Check the notes are there
         if: steps.check.outputs.exists == 'false'
         run: |
-          cat > notes.md <<'EOF'
-          The mods run. Download `lilbobsclient.js` below and load it with Frida.
-
-          Fixed in this build:
-
-          - Every mod was dead when the menu loaded before the game had built its
-            player object: the per-frame hook was resolved once, found nothing, and
-            never installed. It now attaches as soon as the class answers and never
-            twice. This is why the menu looked fine and nothing in it worked.
-          - A stripped or renamed class no longer takes the whole mods half down with
-            an empty menu behind it.
-          - Every right-hand gun fires again. The trigger threw on the first pull:
-            the math calls had no overload count, the raycast result was walked with
-            `for...of` (an Il2Cpp array does not answer it) and a null hand was
-            dereferenced. The left-hand gun got the same treatment.
-          - The four ESP mods share one 150 ms rig list instead of scanning the whole
-            scene each on their own counter, two of which ran every frame and reset
-            each other's timing.
-          - Vibrate All fires again (its cooldown test was inverted).
-          - Ghost Monkey, the name tags and the soundboard's tab lookup no longer
-            dereference objects a lobby change can free.
-          - `allRigList()` returns an empty list instead of null.
-          EOF
+          if [ ! -s RELEASE.md ]; then
+            echo "RELEASE.md is missing or empty: the release would have no notes" >&2
+            exit 1
+          fi
 
       - name: Publish
         if: steps.check.outputs.exists == 'false'
@@ -82,4 +65,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "lilbobs quest menu v${{ steps.v.outputs.version }}" \
-            --notes-file notes.md
+            --notes-file RELEASE.md
