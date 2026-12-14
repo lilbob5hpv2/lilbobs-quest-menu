@@ -362,3 +362,10 @@ on `PhotonEvent.PHOTON_EVENT_CODE` with `ReceiverGroup.All` and
 
 **Snowball Spam sends that same server-sided throw from the palm**, on the
 right trigger, every 0.15 s, with no beam and no aim.
+
+
+**The event goes out on `PhotonNetwork`, not on the client.** `RaiseEvent` is
+the static network class's call: the client handle this build resolves through
+`photonNet()` has no such method, and raising it there would have thrown every
+time. The send options are the game's own `SendOptions.SendReliable`, and the
+receivers are the whole room.

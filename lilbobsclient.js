@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.17";
+const CLIENT_VERSION = "1.11.18";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4136,8 +4136,10 @@ Il2Cpp.perform(() => {
                     return false;
                 const opts = snowballRaiseOptions();
                 const send = snowballSendOptions();
-                const p = photonNet();
-                if (!opts || !send || !p)
+                // RaiseEvent is the static network class, not the client this
+                // build resolves through photonNet(): the client has no such
+                // call, and asking it there is what would have thrown
+                if (!opts || !send || !PhotonNetwork)
                     return false;
                 const payload = Il2Cpp.array(SystemObject, [
                     snowballBoxInt(id),
@@ -4145,7 +4147,7 @@ Il2Cpp.perform(() => {
                     snowballBoxVector(vel),
                     snowballBoxInt(snowball.made),
                 ]);
-                p.method("RaiseEvent", 4).invoke(code, payload, opts, send);
+                PhotonNetwork.method("RaiseEvent", 4).invoke(code, payload, opts, send);
                 snowball.netThrows++;
                 return true;
             }
