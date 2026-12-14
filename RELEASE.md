@@ -301,3 +301,20 @@ throwable script off the clone so nothing can pull it back into the hand - then
 the clone is carried by hand from frame to frame. What flies is that mesh, not
 a sphere of ours; the pooled projectile is tried next, and a white ball of the
 client's is the last resort only, when the build has no snowball to clone.
+
+
+**Anti Report: it no longer takes the app down on a lobby change.** The press
+hook looked the reporting player up **inside** Photon's own event dispatch - a
+`FindObjectsOfType` walk of a scene that was being torn down - and the watch
+then read the report button's scoreboard lines from the room that had just been
+freed. That is a native crash, not an error this script can catch. Now:
+
+- the hook only keeps the **actor number** of the press (one field read), and
+  the rig behind it is looked up a frame later, on the frame itself,
+- a rig, a scoreboard line, its player and a report button are all checked
+  with `liveUnity` before anything is read or called on them, so an object from
+  the lobby that was freed is skipped instead of used,
+- a lobby change clears the press that was being resolved, and the board scan
+  waits two seconds for the next room's scoreboard instead of reading the old
+  one on the first frame - which is the "every other lobby" crash,
+- nothing is read at all while the game is leaving or building a room.

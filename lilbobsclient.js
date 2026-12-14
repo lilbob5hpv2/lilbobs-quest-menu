@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.13";
+const CLIENT_VERSION = "1.11.14";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2406,6 +2406,11 @@ Il2Cpp.perform(() => {
         function antiReportPos(t) {
             if (!t)
                 return null;
+            // an object the room that was just left freed is not asked
+            // anything: its transform is gone, and a call into it is the
+            // crash this watch used to take every other lobby
+            if (!liveUnity(t))
+                return null;
             try {
                 const p = t.method("get_position").invoke();
                 if (!p || p.isNull())
@@ -2432,6 +2437,8 @@ Il2Cpp.perform(() => {
         // per player was the watch spending on nothing.
         function antiReportChest(rig) {
             if (!rig.t)
+                return null;
+            if (!liveUnity(rig.t))
                 return null;
             try {
                 const p = rig.t.method("get_position").invoke();
@@ -2563,13 +2570,15 @@ Il2Cpp.perform(() => {
                 catch (_) {
                     continue;
                 }
-                if (!line || line.isNull())
+                if (!line || line.isNull() || !liveUnity(line))
                     continue;
                 linesCount++;
                 let lineId = "";
                 try {
                     const lp = line.field("linePlayer").value;
-                    lineId = lp && !lp.isNull() ? String(lp.method("get_UserId").invoke()) : "";
+                    // a line from the room that was just left is not read:
+                    // its player was freed with that room
+                    lineId = lp && !lp.isNull() && liveUnity(lp) ? String(lp.method("get_UserId").invoke()) : "";
                 }
                 catch (_) { }
                 if (!mine || lineId !== mine)
@@ -2579,7 +2588,7 @@ Il2Cpp.perform(() => {
                     "cancelButton", "muteButton"]) {
                     try {
                         const b = line.field(name).value;
-                        if (!b || b.isNull())
+                        if (!b || b.isNull() || !liveUnity(b))
                             continue;
                         const p = antiReportPos(getTransform(b));
                         if (p)
@@ -2605,13 +2614,13 @@ Il2Cpp.perform(() => {
         // press is known without guessing: this is the trigger that catches a
         // press from across the room. The hook is installed once and answers
         // from a flag, so it is never reverted.
-        const reportPress = { on: false, hooked: false, rig: null, at: 0 };
+        const reportPress = { on: false, hooked: false, rig: null, actor: 0, at: 0 };
         function antiReportRigByActor(actor) {
             try {
                 const all = allRigList();
                 for (let i = 0; i < all.length; i++) {
                     const rig = all.get(i);
-                    if (!rig || rig.isNull() || playerIsLocal(rig))
+                    if (!rig || rig.isNull() || !liveUnity(rig) || playerIsLocal(rig))
                         continue;
                     try {
                         const np = rigNetPlayer(rig);
@@ -2647,6 +2656,14 @@ Il2Cpp.perform(() => {
                         onEnter(args) {
                             if (!reportPress.on)
                                 return;
+                            // nothing is read while the game is leaving or
+                            // building a room: the event belongs to the
+                            // lobby that is being torn down
+                            try {
+                                if (globalThis.__menuQuiet && globalThis.__menuQuiet())
+                                    return;
+                            }
+                            catch (_) { }
                             try {
                                 const data = args[param];
                                 if (!data)
@@ -2686,7 +2703,13 @@ Il2Cpp.perform(() => {
                                 catch (_) {
                                     actor = Number(data.method("get_Sender", 0).invoke());
                                 }
-                                reportPress.rig = antiReportRigByActor(actor);
+                                // the rig is NOT looked for here. This runs
+                                // inside the client's own event dispatch, and
+                                // walking the scene from it - across a lobby
+                                // change above all - is what took the app
+                                // down. The actor is kept, and the tick on
+                                // the frame looks the rig up.
+                                reportPress.actor = actor;
                                 reportPress.at = Date.now();
                             }
                             catch (_) { }
@@ -2783,7 +2806,7 @@ Il2Cpp.perform(() => {
                 const all = allRigList();
                 for (let i = 0; i < all.length; i++) {
                     const rig = all.get(i);
-                    if (!rig || rig.isNull() || playerIsLocal(rig))
+                    if (!rig || rig.isNull() || !liveUnity(rig) || playerIsLocal(rig))
                         continue;
                     const t = antiReportRigTargets(rig);
                     if (t.t || t.hands.length || t.head)
@@ -2882,12 +2905,26 @@ Il2Cpp.perform(() => {
         function antiReportTick() {
             if (!antiReport.on && !lockdown.on)
                 return;
-            // a press that named itself on the wire: the sender is the player
-            // at the button, and the trigger is exact
+            // a press that named itself on the wire: the actor is kept by the
+            // hook, and the rig behind it is looked up here, on the frame. A
+            // lookup inside the event dispatch is what crashed the app across
+            // a lobby change; this one is a frame late and checks the object.
+            if (reportPress.on && reportPress.actor && Date.now() - reportPress.at < 1000) {
+                const actor = reportPress.actor;
+                reportPress.actor = 0;
+                try {
+                    reportPress.rig = antiReportRigByActor(actor);
+                }
+                catch (_) {
+                    reportPress.rig = null;
+                }
+            }
             if (reportPress.on && reportPress.rig) {
                 const rig = reportPress.rig;
                 reportPress.rig = null;
-                if (liveObj(rig) && !playerIsLocal(rig)) {
+                // a rig from the room that was just left is not a rig: its
+                // transform is freed, and asking it anything is the crash
+                if (liveUnity(rig) && !playerIsLocal(rig)) {
                     antiReportFire("A report was pressed on you - left");
                     return;
                 }
@@ -10986,9 +11023,17 @@ Il2Cpp.perform(() => {
             // to the room that was just left: they are looked up again in
             // whichever room comes next, and the watch stays armed
             antiReport.points = [];
-            antiReport.nextScan = 0;
+            // the board of the room that was just left is not on the next
+            // room's scoreboard yet: the scan waits two seconds for it, so
+            // nothing from the lobby that was freed is read
+            antiReport.nextScan = frameCount + 120;
             antiReport.rigs = [];
             antiReport.nextRigs = 0;
+            // a press that was being resolved goes with that room, and the
+            // press hook's own last actor with it
+            reportPress.rig = null;
+            reportPress.actor = 0;
+            reportPress.at = 0;
             // each class is asked again in the next room: the board there may
             // be the one this room did not carry
             antiReport.misses = {};
