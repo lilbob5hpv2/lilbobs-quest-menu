@@ -1,3 +1,37 @@
+**v1.11.41 - the throw is the game's own routes, and nothing else.** A throw
+now tries, in order, and every route is one the game itself sends, so every
+one of them is server-sided when it answers:
+
+1. the snowball's **own throw method**, on the snowball in your hand, made
+   live first (its own `SetSnowballActiveLocal`, the way picking one up makes
+   it live - a switched-off snowball's method can answer nothing);
+2. the **hand's maker's own throw** - the maker is what the winter map throws
+   with, and its method is bound to the maker your hand keeps;
+3. the game's **own pooled projectile through its own tracker**
+   (`ProjectileTracker.AddAndIncrementLocalProjectile`, then
+   `SlingshotProjectile.Launch` with a real null pointer as the owner) - the
+   tracker is the game's own networking for a projectile.
+
+When all three answer nothing, **nothing is thrown**: a clone or a white ball
+is this client's alone, and that was never server-sided. Every one of those
+client-sided throw paths is deleted from the script - there is no white ball
+in it any more.
+
+The hand-built Photon event is gone for good. It was already off the throw
+path; its code is deleted now, so nothing in the file can ever raise an event
+this client assembled itself - that is what crashed the app.
+
+**Snowballs Info is ground truth now.** Press it and the log gets
+`[Lilbobs] snowball methods: …` - **every method** the snowball's class and
+its bases really have, with their argument counts, plus the info line with
+`server N` (game routes that went out), `game N` (the snowball's own method),
+`missed N` (all three routes answered nothing) and `event <code>`. That log
+names the throw that works instead of another guess at it.
+
+**v1.11.40 and before** - the throw was the game's own method only, and when
+this build answered it with nothing, nothing was thrown at all; that is why
+the spam fired nothing.
+
 Swapping map to map no longer hitches, leaving works from Virtual Stump, and
 there are real snowballs from the crotch and from a gun. Download
 `lilbobsclient.js` below (the latest release) and load it with Frida.

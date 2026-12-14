@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.40";
+const CLIENT_VERSION = "1.11.41";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3792,17 +3792,19 @@ Il2Cpp.perform(() => {
         // ---- snowballs --------------------------------------------------------
         // The game's own throwables are read where the game keeps them: the
         // snowball in each hand is on the local rig's body dock, and each
-        // hand's maker holds its own copies. A throw is the game's own pooled
-        // projectile, launched by its own Launch - client-sided, so it is seen
-        // here and needs no host. That is what the old code missed: it cloned a
-        // snowball found by FindObjectsOfType, and a snowball is switched off
-        // until one is picked up, so that list is always empty and every
-        // snowball button had nothing to clone.
+        // hand's maker holds its own copies. A throw is server-sided only
+        // when the game itself sends it, so the throw tries the game's own
+        // routes in order and nothing of the client's: first its own throw
+        // method on the snowball in the hand, then the hand's maker's own
+        // throw, then the game's own pooled projectile through its own
+        // tracker - the tracker is what carries a projectile to the room. If
+        // all three answer nothing, nothing is thrown: a clone or a white
+        // ball is this client's alone, and that is not what this menu throws.
         const snowball = {
             throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
-            hash: null, made: 0, own: 0, last: [], balls: [], sized: {}, funFrame: -1, spamNext: 0,
-            throwCalls: null, gameThrows: 0,
-            eventCode: undefined, raiseOptions: undefined, sendOptions: undefined, netThrows: 0,
+            hash: null, made: 0, sized: {}, funFrame: -1, spamNext: 0,
+            throwCalls: null, gameThrows: 0, server: 0, missed: 0, dumped: false,
+            eventCode: undefined,
             // the two the user sets: seconds between two throws, and metres a
             // second a thrown snowball leaves the hand with
             spamEvery: 0.15, power: 18, pressed: false, gripNext: 0,
@@ -4086,7 +4088,7 @@ Il2Cpp.perform(() => {
                 let k = t.class;
                 for (let depth = 0; k && depth < 6; depth++) {
                     for (const m of k.methods) {
-                        if (!/throw|launch|release/i.test(m.name))
+                        if (!/throw|launch|release|yeet|toss|fire|serve|send/i.test(m.name))
                             continue;
                         if (m.parameterCount < 0 || m.parameterCount > 3)
                             continue;
@@ -4154,24 +4156,10 @@ Il2Cpp.perform(() => {
             return null;
         }
         // ---- the throw the game itself sends ---------------------------------
-        // A snowball is server-sided when the game raises its own throw event:
-        // the snowball in the hand carries that event, the client sends it on
-        // a channel the whole room listens to, and every client builds the
-        // same snowball from it. That is the only thing that puts a real
-        // snowball in front of everyone - a clone or a pooled object is this
-        // client's alone by nature.
-        //   The shape is the game's own, in the game's order: the event's own
-        // id, the place, the velocity and the projectile index. A client that
-        // cannot build it sends nothing at all, so a failure here is silent
-        // rather than something in the room's event handler.
-        const snowballIntClass = (() => {
-            try {
-                return Il2Cpp.corlib.class("System.Int32");
-            }
-            catch (_) {
-                return null;
-            }
-        })();
+        // The channel the game's own throw is relayed on, read for the Info
+        // line only. The event itself is never assembled here: a payload this
+        // client built by hand is the one that crashed the app, so the only
+        // thing raised is what the game's own methods raise themselves.
         function snowballEventCode() {
             if (snowball.eventCode !== undefined)
                 return snowball.eventCode;
@@ -4185,97 +4173,6 @@ Il2Cpp.perform(() => {
             console.log("[Lilbobs] snowball event code: " +
                 (snowball.eventCode === null ? "none in this build" : snowball.eventCode));
             return snowball.eventCode;
-        }
-        // A struct is boxed the way the colour RPC in this script already
-        // boxes a float: `new()` on a value type's class hands back a boxed
-        // instance, and its own fields are written into it. No bridge API
-        // beyond class / field / new is needed.
-        function snowballBoxVector(p) {
-            const v = Vector3.new();
-            v.field("x").value = p[0];
-            v.field("y").value = p[1];
-            v.field("z").value = p[2];
-            return v;
-        }
-        function snowballBoxInt(v) {
-            if (!snowballIntClass)
-                return v;
-            const i = snowballIntClass.new();
-            i.field("m_value").value = v | 0;
-            return i;
-        }
-        function snowballRaiseOptions() {
-            if (snowball.raiseOptions !== undefined)
-                return snowball.raiseOptions;
-            snowball.raiseOptions = null;
-            try {
-                const k = clsAny(PhotonUnityNetworking, "Photon.Realtime.RaiseEventOptions")
-                    ?? findClassEndingWith("RaiseEventOptions");
-                if (k) {
-                    const o = k.new();
-                    if (o && !o.isNull()) {
-                        // ReceiverGroup.All: the whole room, this client too,
-                        // which is what a snowball has to reach
-                        try {
-                            o.field("Receivers").value = 1;
-                        }
-                        catch (_) { }
-                        snowball.raiseOptions = o;
-                    }
-                }
-            }
-            catch (e) {
-                errOnce("snowball options", e);
-            }
-            return snowball.raiseOptions;
-        }
-        function snowballSendOptions() {
-            if (snowball.sendOptions !== undefined)
-                return snowball.sendOptions;
-            snowball.sendOptions = null;
-            try {
-                const k = clsAny(PhotonUnityNetworking, "Photon.Realtime.SendOptions")
-                    ?? findClassEndingWith("SendOptions");
-                if (k)
-                    snowball.sendOptions = k.field("SendReliable").value;
-            }
-            catch (e) {
-                errOnce("snowball send options", e);
-            }
-            return snowball.sendOptions;
-        }
-        function snowballNetworkThrow(t, pos, vel) {
-            try {
-                const code = snowballEventCode();
-                if (code === null)
-                    return false;
-                const ev = t.field("snowballThrowEvent").value;
-                if (!ev || ev.isNull())
-                    return false;
-                const id = Number(ev.field("_eventId").value);
-                if (!id)
-                    return false;
-                const opts = snowballRaiseOptions();
-                const send = snowballSendOptions();
-                // RaiseEvent is the static network class, not the client this
-                // build resolves through photonNet(): the client has no such
-                // call, and asking it there is what would have thrown
-                if (!opts || !send || !PhotonNetwork)
-                    return false;
-                const payload = Il2Cpp.array(SystemObject, [
-                    snowballBoxInt(id),
-                    snowballBoxVector(pos),
-                    snowballBoxVector(vel),
-                    snowballBoxInt(snowballNextIndex(pos, vel, snowballFun.big ? 4 : 1)),
-                ]);
-                PhotonNetwork.method("RaiseEvent", 4).invoke(code, payload, opts, send);
-                snowball.netThrows++;
-                return true;
-            }
-            catch (e) {
-                errOnce("snowball networked", e);
-                return false;
-            }
         }
         // ---- how fast they fire, and how hard they are thrown ----------------
         // Two settings the menu itself shows: the seconds between two throws,
@@ -4315,100 +4212,84 @@ Il2Cpp.perform(() => {
             sendNotification("Snowball power: " + snowball.power, false, 4);
             console.log("[Lilbobs] snowballs: power " + snowball.power);
         }
-        // One snowball, thrown: the game's own snowball cloned, its renderers
-        // switched on, with a body and a velocity. Nothing on the rig is
-        // touched here - no pickup call, no throwable switched on - so the
-        // game keeps its own snowball in the hand and a pickup still works
-        // after a minute of throwing.
-        // Entirely the game's own throw, and nothing of the client's. A clone is
-        // not a server-sided snowball: it is this client's alone, so it is not
-        // thrown at all when the game's own throw answers nothing. The Info
-        // line says which - `game N` climbing is the real one going out, and
-        // `throw NONE` means this build has no throw method to send.
-        function snowballThrow(pos, vel) {
-            const t = snowballOnHand(false) ?? snowballOnHand(true);
-            if (!t)
-                return false;
-            if (snowballGameOwnThrow(t, vel)) {
-                snowball.gameThrows++;
-                return true;
-            }
-            return false;
-        }
-        // The renderers the game switched off on the original are switched off
-        // on the clone as well, and a clone whose renderers are off is a
-        // snowball nobody sees - which is a throw that does nothing at all.
-        // Every renderer on the clone and under it is switched on here.
-        function snowballShowRenderers(go) {
-            if (!go || go.isNull())
-                return;
-            try {
-                // includeInactive: a snowball's renderers sit on children the
-                // game has switched off, and a walk that skips those leaves
-                // the clone with every renderer still off - an invisible
-                // snowball. The plain walk is the fallback for a build without
-                // that overload.
-                let rs = null;
+        // The hand's maker, asked to throw the way the game does: its own
+        // throw method, bound to the maker this hand keeps, with a velocity
+        // as its one argument. The maker is what the winter map throws with,
+        // so this is the game's own route when the snowball itself answers
+        // no method.
+        function snowballMakerThrow(vel) {
+            for (const left of [false, true]) {
+                const maker = snowballMakerOn(left);
+                if (!maker)
+                    continue;
                 try {
-                    rs = go.method("GetComponentsInChildren", 1).inflate(Renderer).invoke(true);
-                }
-                catch (_) {
-                    rs = go.method("GetComponentsInChildren", 0).inflate(Renderer).invoke();
-                }
-                const n = rs ? Number(rs.length) : 0;
-                for (let i = 0; i < n; i++) {
-                    const r = rs.get(i);
-                    if (r && !r.isNull())
-                        r.method("set_enabled", 1).invoke(true);
-                }
-            }
-            catch (e) {
-                errOnce("snowball renderers", e);
-            }
-        }
-        // The game's own snowball, cloned: the object the rig holds for that
-        // hand, switched on and then carried by the hand flight below. Its
-        // throwable is taken off the clone, or that script puts it back in the
-        // hand every frame while this one is carrying it.
-        function snowballClone(pos, vel) {
-            try {
-                const src = snowballOnHand(false) ?? snowballOnHand(true);
-                if (!src)
-                    return false;
-                const go = src.method("get_gameObject").invoke();
-                if (!go || go.isNull())
-                    return false;
-                const made = Object.method("Instantiate", 1).invoke(go);
-                if (!made || made.isNull())
-                    return false;
-                made.method("SetActive", 1).invoke(true);
-                // the renderers came off with the original: without this the
-                // clone is there and nobody sees it
-                snowballShowRenderers(made);
-                try {
-                    const c = snowballThrowableClass();
-                    const t = c ? made.method("GetComponent", 0).inflate(c).invoke() : null;
-                    if (t && !t.isNull()) {
-                        // the clone comes on with its own object, and its
-                        // throwable goes: that script is what puts it back in
-                        // the hand, and its own authority call on every throw
-                        // is a network call - which is the stutter on the
-                        // trigger, not the snowball
-                        Destroy(t);
+                    let k = maker.class;
+                    for (let depth = 0; k && depth < 3; depth++) {
+                        for (const m of k.methods) {
+                            if (!/throw|launch|release/i.test(m.name))
+                                continue;
+                            if (m.parameterCount !== 1)
+                                continue;
+                            let first = "";
+                            try {
+                                first = String(m.parameters[0].type.name);
+                            }
+                            catch (_) { }
+                            if (!/Vector3/.test(first))
+                                continue;
+                            try {
+                                maker.method(m.name, 1).invoke(vel);
+                                return true;
+                            }
+                            catch (_) { }
+                        }
+                        try {
+                            k = k.parent;
+                        }
+                        catch (_) {
+                            k = null;
+                        }
                     }
                 }
                 catch (_) { }
-                snowball.balls.push({
-                    go: made, x: pos[0], y: pos[1], z: pos[2],
-                    vx: vel[0], vy: vel[1], vz: vel[2], until: time + 12,
-                });
-                snowball.own++;
+            }
+            return false;
+        }
+        // One snowball, thrown. Every route here is the game's own, so every
+        // one of them is server-sided when it answers - the game sends the
+        // throw, the whole room rebuilds it, and nothing of the client's goes
+        // out. In order:
+        //   1. the snowball's own throw method, on the snowball in the hand,
+        //      made live first the way picking one up makes it live - a
+        //      switched-off snowball's method can answer nothing;
+        //   2. the hand's maker's own throw;
+        //   3. the game's own pooled projectile through its own tracker - the
+        //      tracker is the game's own networking for a projectile.
+        // When all three answer nothing, nothing is thrown: a clone or a
+        // white ball is this client's alone, and that is not server-sided.
+        // The Info line says which route went out - `server N` climbing is a
+        // game route working, `throw NONE` plus `missed N` climbing means
+        // this build answered none of them.
+        function snowballThrow(pos, vel) {
+            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            if (t) {
+                snowballShow(t, true);
+                if (snowballGameOwnThrow(t, vel)) {
+                    snowball.gameThrows++;
+                    snowball.server++;
+                    return true;
+                }
+            }
+            if (snowballMakerThrow(vel)) {
+                snowball.server++;
                 return true;
             }
-            catch (e) {
-                errOnce("snowball clone", e);
-                return false;
+            if (snowballGameThrow(pos, vel)) {
+                snowball.server++;
+                return true;
             }
+            snowball.missed++;
+            return false;
         }
         // A null pointer, not JS null: a native call that wants a pointer
         // rejects a JS null outright, and the call never happens.
@@ -4497,96 +4378,6 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs] snowballs: template found in the loaded set");
             return snowball.template;
         }
-        // One of those, cloned and thrown: the game's own snowball, its own
-        // mesh, with the prefab's own body when it has one and one added here
-        // when it does not. It is let go after twelve seconds either way.
-        function snowballTemplateThrow(pos, vel) {
-            try {
-                const tpl = snowballTemplate(false);
-                if (!tpl)
-                    return false;
-                const made = Object.method("Instantiate", 1).invoke(tpl);
-                if (!made || made.isNull())
-                    return false;
-                made.method("SetActive", 1).invoke(true);
-                snowballShowRenderers(made);
-                try {
-                    const tr = getTransform(made);
-                    tr.method("set_position").invoke(pos);
-                    tr.method("set_localScale").invoke(oneVector ?? [1, 1, 1]);
-                }
-                catch (_) { }
-                let rb = null;
-                try {
-                    rb = getComponent(made, Rigidbody);
-                }
-                catch (_) {
-                    rb = null;
-                }
-                if (!rb || rb.isNull())
-                    try {
-                        rb = addComponent(made, Rigidbody);
-                    }
-                    catch (_) {
-                        rb = null;
-                    }
-                const body = !!(rb && !rb.isNull());
-                if (body)
-                    rb.method("set_velocity").invoke(vel);
-                snowball.balls.push({
-                    go: made, x: pos[0], y: pos[1], z: pos[2],
-                    vx: vel[0], vy: vel[1], vz: vel[2], until: time + 12, physics: body,
-                });
-                snowball.own++;
-                return true;
-            }
-            catch (e) {
-                errOnce("snowball template throw", e);
-                return false;
-            }
-        }
-        // The game's own number for a throw: its tracker registers the
-        // projectile and hands back the increment, and that number is what the
-        // event carries. Every client that receives the event rebuilds the
-        // throw from that same number, so a number made up here is a snowball
-        // the room cannot rebuild.
-        function snowballNextIndex(pos, vel, scale) {
-            try {
-                const projCls = snowballProjectileClass();
-                const tracker = clsAny(AssemblyCSharp, "ProjectileTracker")
-                    ?? findClassEndingWith("ProjectileTracker");
-                if (!projCls || !tracker)
-                    return snowball.made;
-                const m = tracker.tryMethod("AddAndIncrementLocalProjectile", 4);
-                if (!m)
-                    return snowball.made;
-                const holder = GameObject.new();
-                if (!holder || holder.isNull())
-                    return snowball.made;
-                let n = snowball.made;
-                try {
-                    const proj = addComponent(holder, projCls);
-                    if (proj && !proj.isNull()) {
-                        const got = Number(m.invoke(proj, vel, pos, scale));
-                        if (Number.isFinite(got))
-                            n = got;
-                    }
-                }
-                catch (e) {
-                    errOnce("snowball index", e);
-                }
-                if (liveUnity(holder))
-                    try {
-                        Destroy(holder);
-                    }
-                    catch (_) { }
-                return n;
-            }
-            catch (e) {
-                errOnce("snowball index", e);
-            }
-            return snowball.made;
-        }
         // The throwable on the game's own snowball, found by name: the event
         // a throw is relayed on lives there, so a build whose dock and maker
         // are unknown still has the server-sided route.
@@ -4672,92 +4463,44 @@ Il2Cpp.perform(() => {
             }
             return false;
         }
-        // The client's own snowball: a white ball, carried by hand every
-        // frame, with gravity on the way. Only you see it, where the game's
-        // own snowball is seen by everyone.
-        function snowballOwn(pos, vel) {
-            try {
-                const s = snowballFun.big ? 0.24 : 0.13;
-                const go = createObject(pos, [0, 0, 0, 1], [s, s, s], 0, [1, 1, 1, 1]);
-                if (!go || go.isNull())
-                    return false;
-                snowball.balls.push({
-                    go, x: pos[0], y: pos[1], z: pos[2],
-                    vx: vel[0], vy: vel[1], vz: vel[2], until: time + 12,
-                });
-                snowball.own++;
-                return true;
-            }
-            catch (e) {
-                errOnce("snowball own", e);
-                return false;
-            }
-        }
-        // The balls the client threw are carried here, every frame, whatever
-        // else is on: this runs from the frame itself, so a ball in the air
-        // keeps going after the gun is switched off. Twelve seconds each.
-        function snowballBallsTick() {
-            if (!snowball.balls.length)
+        // Every method the snowball's class (and its bases) really has, into
+        // the log, once: this is the ground truth a throw scan is guessed
+        // from, and one line of it ends the guessing - the throw that works
+        // is named in it.
+        function snowballDumpMethods(t) {
+            if (snowball.dumped)
                 return;
-            const dt = deltaTime > 0 ? Math.min(deltaTime, 0.1) : 0.016;
-            // never more than forty in the air, so a spam cannot pile them up
-            while (snowball.balls.length > 40) {
-                const old = snowball.balls.shift();
-                if (old && liveUnity(old.go))
+            snowball.dumped = true;
+            const out = [];
+            try {
+                let k = t.class;
+                for (let depth = 0; k && depth < 6; depth++) {
+                    for (const m of k.methods)
+                        out.push(k.name + "." + m.name + "/" + m.parameterCount);
                     try {
-                        Destroy(old.go);
+                        k = k.parent;
                     }
-                    catch (_) { }
-            }
-            for (let i = snowball.balls.length - 1; i >= 0; i--) {
-                const b = snowball.balls[i];
-                if (time > b.until || !liveUnity(b.go)) {
-                    if (liveUnity(b.go))
-                        try {
-                            Destroy(b.go);
-                        }
-                        catch (_) { }
-                    snowball.balls.splice(i, 1);
-                    continue;
-                }
-                // a ball with a body of its own is flown by the game's own
-                // physics: it is left alone here, and only let go in time
-                if (!b.physics) {
-                    b.vy -= 9.81 * dt;
-                    b.x += b.vx * dt;
-                    b.y += b.vy * dt;
-                    b.z += b.vz * dt;
-                    try {
-                        getTransform(b.go).method("set_position").invoke([b.x, b.y, b.z]);
+                    catch (_) {
+                        k = null;
                     }
-                    catch (_) { }
                 }
             }
-        }
-        // The client's balls are let go after twelve seconds, and never more
-        // than thirty are kept, so a spam cannot pile them up.
-        function snowballClean() {
-            while (snowball.last.length) {
-                const one = snowball.last[0];
-                if (time < one[1] && snowball.last.length <= 30)
-                    break;
-                snowball.last.shift();
-                if (liveUnity(one[0]))
-                    try {
-                        Destroy(one[0]);
-                    }
-                    catch (_) { }
-            }
+            catch (_) { }
+            console.log("[Lilbobs] snowball methods: " +
+                (out.length ? out.join(", ") : "none"));
         }
         function snowballsInfo() {
             const r = snowballOnHand(false), l = snowballOnHand(true);
+            if (r)
+                snowballDumpMethods(r);
             const calls = r ? snowballThrowCalls(r) : [];
             return "right " + (r ? "snowball" : "none") + ", left " + (l ? "snowball" : "none") +
                 ", throw " + (calls.length ? calls.map(c => c.name + "/" + c.argc).join("+") : "NONE") +
                 ", template " + (snowballTemplate(false) ? "yes" : "NONE") +
-                ", server " + snowball.netThrows +
-                ", event " + (snowball.eventCode === null ? "NONE" : snowball.eventCode) +
-                ", game " + snowball.gameThrows + ", own " + snowball.own;
+                ", server " + snowball.server +
+                ", game " + snowball.gameThrows +
+                ", missed " + snowball.missed +
+                ", event " + (snowball.eventCode === null ? "NONE" : snowball.eventCode);
         }
         function snowballAim() {
             try {
@@ -4926,7 +4669,6 @@ Il2Cpp.perform(() => {
             if (snowball.funFrame === frameCount)
                 return;
             snowball.funFrame = frameCount;
-            snowballClean();
             for (const left of [true, false]) {
                 const t = snowballOnHand(left);
                 if (!t)
@@ -11352,15 +11094,6 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("anti report", e);
-            }
-            // the balls the snowball mods threw: they are carried here, every
-            // frame, so a ball in the air keeps going after its gun is off
-            globalThis.__step = "snowballs";
-            try {
-                snowballBallsTick();
-            }
-            catch (e) {
-                errOnce("snowballs", e);
             }
             globalThis.__step = "tag look";
             try {
