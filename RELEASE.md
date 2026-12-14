@@ -406,3 +406,14 @@ The order is the game's own first, too: its throw event, its throw method, its
 pooled projectile - the game's own mesh with the game's own flight - and only
 then its snowball cloned, and the client's own ball last. Nothing of the
 client's is thrown while any of the game's answers.
+
+
+**The snowball is found even when the rig's dock and the maker are not.** The
+game keeps a snowball switched **off** until one is picked up, and
+`FindObjectsOfType` without its second argument skips exactly those - which is
+why every lookup of this menu answered nothing. It now asks the overload that
+takes a bool (`FindObjectsOfType(Type, true)`), so switched off throwables are
+in the list as well, with the plain generic call as the fallback for a build
+without that overload. If a build names neither the rig's dock nor the maker,
+the first throwable in the scene is the one thrown - it is the game's own
+snowball either way.

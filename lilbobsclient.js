@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.21";
+const CLIENT_VERSION = "1.11.22";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3853,6 +3853,54 @@ Il2Cpp.perform(() => {
             return snowballStatic(k, left ? "leftHandInstance" : "rightHandInstance",
                 left ? "get_leftHandInstance" : "get_rightHandInstance");
         }
+        // Every throwable in the scene, the switched off ones included. The
+        // game keeps a snowball switched off until one is picked up, and
+        // FindObjectsOfType without its second argument skips exactly those -
+        // which is why the first lookup of this menu always answered nothing.
+        // This asks for them by the class that takes a bool, so a build that
+        // names neither the dock nor the maker still hands one over.
+        function snowballFindThrowables(refresh) {
+            if (!refresh && snowball.found && snowball.foundAt && frameCount - snowball.foundAt < 120)
+                return snowball.found;
+            snowball.found = [];
+            snowball.foundAt = frameCount;
+            const c = snowballThrowableClass();
+            if (!c)
+                return snowball.found;
+            try {
+                const m = Object.tryMethod("FindObjectsOfType", 2);
+                if (m) {
+                    const arr = m.invoke(c.type.object, true);
+                    const n = arr ? Number(arr.length) : 0;
+                    for (let i = 0; i < n; i++) {
+                        const o = arr.get(i);
+                        if (o && !o.isNull())
+                            snowball.found.push(o);
+                    }
+                }
+            }
+            catch (e) {
+                errOnce("snowball find", e);
+            }
+            if (!snowball.found.length) {
+                // the build without that overload: the plain generic call
+                try {
+                    const arr = Object.method("FindObjectsOfType", 0).inflate(c).invoke();
+                    const n = arr ? Number(arr.length) : 0;
+                    for (let i = 0; i < n; i++) {
+                        const o = arr.get(i);
+                        if (o && !o.isNull())
+                            snowball.found.push(o);
+                    }
+                }
+                catch (_) { }
+            }
+            if (snowball.found.length && snowball.said !== "found")
+                console.log("[Lilbobs] snowballs: " + snowball.found.length + " throwable(s) in the scene");
+            if (snowball.found.length)
+                snowball.said = snowball.said === "in hand" ? snowball.said : "found";
+            return snowball.found;
+        }
         // The snowball this hand holds: the rig's own throwable, then the
         // maker's copies. The dock hands back the throwable's object, so its
         // component is read off it.
@@ -3877,7 +3925,7 @@ Il2Cpp.perform(() => {
             }
             const maker = snowballMakerOn(left);
             if (!maker)
-                return null;
+                return snowballFirstThrowable();
             try {
                 const list = maker.field("snowballs").value;
                 if (!list || list.isNull())
@@ -3892,6 +3940,16 @@ Il2Cpp.perform(() => {
             catch (e) {
                 errOnce("snowball maker", e);
             }
+            return snowballFirstThrowable();
+        }
+        // The first throwable the scene has, whatever hand it belongs to: a
+        // build that names neither the dock nor the maker still has the game's
+        // snowball in it, and that one is thrown rather than a ball of ours.
+        function snowballFirstThrowable() {
+            const all = snowballFindThrowables(false);
+            for (let i = 0; i < all.length; i++)
+                if (liveUnity(all[i]))
+                    return all[i];
             return null;
         }
         // The game's own call that leaves a snowball on: it is off until one
