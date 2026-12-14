@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.0";
+const CLIENT_VERSION = "1.7.1";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1202,15 +1202,24 @@ Il2Cpp.perform(() => {
                 return null;
             }
         }
-        // The NetPlayer behind a rig.
+        // The NetPlayer behind a rig: the property, then the field the game
+        // keeps it in, since a build may strip one of the two.
         function rigNetPlayer(rig) {
             try {
                 const np = rig.method("get_Creator").invoke();
-                return np && !np.isNull() ? np : null;
+                if (np && !np.isNull())
+                    return np;
             }
-            catch (_) {
-                return null;
+            catch (_) { }
+            for (const name of ["creator", "_creator", "Creator"]) {
+                try {
+                    const np = rig.field(name).value;
+                    if (np && !np.isNull())
+                        return np;
+                }
+                catch (_) { }
             }
+            return null;
         }
         // Kicking is master authority: PUN only closes a connection when the
         // client asking is the master. The old code asked for mastership and
@@ -1218,8 +1227,66 @@ Il2Cpp.perform(() => {
         // this client was not already the host - which is every lobby it joined,
         // and is why the gun did nothing. The gun now names the player, and the
         // kick goes out on the frame the mastership lands.
+        // The Photon player behind a rig, found as many ways as this build
+        // gives. The gun said "no connection for that player" because it only
+        // asked the rig's own view for its owner, and on this build that view
+        // has none: it is not the object the player is bound to. The actor
+        // number is read off the view and off the net player instead, and the
+        // player is looked up by that number three ways.
+        function photonPlayerByActor(actor) {
+            if (!actor)
+                return null;
+            const same = (p) => {
+                if (!p || p.isNull())
+                    return false;
+                try {
+                    return Number(p.method("get_ActorNumber").invoke()) === actor;
+                }
+                catch (_) {
+                    return true;
+                }
+            };
+            let room = null;
+            try {
+                room = PhotonNetwork.method("get_CurrentRoom").invoke();
+            }
+            catch (_) { }
+            if (room && !room.isNull()) {
+                for (const name of ["GetPlayer", "get_Player"]) {
+                    try {
+                        const p = room.method(name, 1).invoke(actor);
+                        if (same(p))
+                            return p;
+                    }
+                    catch (_) { }
+                }
+            }
+            // the list of everyone in the room
+            try {
+                const list = PhotonNetwork.method("get_PlayerList").invoke();
+                for (let i = 0; i < list.length; i++) {
+                    const p = list.get(i);
+                    if (same(p))
+                        return p;
+                }
+            }
+            catch (_) { }
+            // and the room's own dictionary
+            if (room && !room.isNull()) {
+                try {
+                    const players = room.method("get_Players").invoke();
+                    if (players && !players.isNull()) {
+                        const p = players.method("get_Item", 1).invoke(actor);
+                        if (same(p))
+                            return p;
+                    }
+                }
+                catch (_) { }
+            }
+            return null;
+        }
         function kickPlayerPhoton(rig) {
-            // the rig's own view names its owner, which is the Photon player
+            // 1. the rig's own view, when it has an owner
             try {
                 const view = rigPhotonView(rig);
                 if (view) {
@@ -1229,21 +1296,37 @@ Il2Cpp.perform(() => {
                 }
             }
             catch (_) { }
-            // otherwise the net player's actor number finds it in the room
+            // 2. the actor number: off the view, then off the net player
+            let actor = 0;
             try {
-                const np = rigNetPlayer(rig);
-                if (np) {
-                    const actor = Number(np.method("get_ActorNumber").invoke());
-                    const room = PhotonNetwork.method("get_CurrentRoom").invoke();
-                    if (room && !room.isNull() && actor) {
-                        const found = room.method("GetPlayer", 1).invoke(actor);
-                        if (found && !found.isNull())
-                            return found;
+                const view = rigPhotonView(rig);
+                if (view) {
+                    try {
+                        actor = Number(view.method("get_OwnerActorNr").invoke());
                     }
+                    catch (_) { }
+                    if (!actor)
+                        try {
+                            actor = Number(view.method("get_CreatorActorNr").invoke());
+                        }
+                        catch (_) { }
                 }
             }
             catch (_) { }
-            return null;
+            if (!actor) {
+                const np = rigNetPlayer(rig);
+                if (np) {
+                    for (const name of ["get_ActorNumber", "get_PlayerId"]) {
+                        try {
+                            actor = Number(np.method(name).invoke());
+                        }
+                        catch (_) { }
+                        if (actor)
+                            break;
+                    }
+                }
+            }
+            return photonPlayerByActor(actor);
         }
         function kickPlayerName(player) {
             try {
@@ -2664,7 +2747,7 @@ Il2Cpp.perform(() => {
         // without leaving is why the button and the watch only worked some of
         // the time: the old code took the first answer as the leave. Whichever
         // step takes, the rest are never sent.
-        const leave = { step: 0, at: 0, until: 0, why: "" };
+        const leave = { step: 0, at: 0, until: 0, startAt: 0, forced: false, why: "" };
         function leaveInRoom() {
             try {
                 const p = photonNet();
@@ -2757,6 +2840,8 @@ Il2Cpp.perform(() => {
             }
             leave.step = 0;
             leave.at = 0;
+            leave.startAt = Date.now();
+            leave.forced = false;
             leave.until = Date.now() + 4500;
             leaveStep();
             return true;
@@ -2774,6 +2859,23 @@ Il2Cpp.perform(() => {
                 leave.until = 0;
                 sendNotification("Could not leave - still in the room", false, 8);
                 return;
+            }
+            // A leave that has not landed after a second and a half is forced:
+            // the connection is dropped outright. A report board leaves you out
+            // of the lobby on the spot, and a step that answers without
+            // leaving must not be able to keep you in it.
+            if (!leave.forced && now - leave.startAt > 1500) {
+                leave.forced = true;
+                try {
+                    const p = photonNet();
+                    if (p) {
+                        p.method("Disconnect", 0).invoke();
+                        console.log("[Lilbobs] leave: forced disconnect");
+                    }
+                }
+                catch (e) {
+                    console.log("[Lilbobs] leave: forced disconnect: " + e);
+                }
             }
             if (now - leave.at >= 700)
                 leaveStep();
@@ -3068,6 +3170,58 @@ Il2Cpp.perform(() => {
                 meshCollider.method("set_enabled").invoke(enabled);
             }
         }
+        // ---- noclip fly -------------------------------------------------------
+        // A no-clip fly places the body instead of pushing it: physics is what
+        // makes flying clip, so the body is set where it should be and its
+        // velocity is zeroed, and the player's own rigidbody is told not to
+        // collide. That is one call when it is switched on and one when it is
+        // switched off - what it is NOT is a scan of every MeshCollider in the
+        // scene per frame, which is what toggleColliders above does and what
+        // made a no-clip fly sluggish.
+        const NOCLIP_SPEED = 25;
+        const noclip = { count: 0, detectOrig: undefined };
+        function noclipSet(on) {
+            noclip.count = Math.max(0, noclip.count + (on ? 1 : -1));
+            try {
+                if (!rigidbody)
+                    return;
+                if (noclip.detectOrig === undefined) {
+                    try {
+                        noclip.detectOrig = !!rigidbody.method("get_detectCollisions").invoke();
+                    }
+                    catch (_) {
+                        noclip.detectOrig = true;
+                    }
+                }
+                rigidbody.method("set_detectCollisions", 1).invoke(noclip.count > 0 ? false : !!noclip.detectOrig);
+            }
+            catch (e) {
+                console.log("[Lilbobs] noclip: " + e);
+            }
+        }
+        // One step of a no-clip fly: four calls a frame - read the body, zero
+        // its velocity, set it back - and nothing that grows with the scene.
+        function noclipMove(dx, dy, dz) {
+            try {
+                const p = rigidbody.method("get_position").invoke();
+                if (!p || p.isNull())
+                    return;
+                rigidbody.method("set_velocity").invoke([0, 0, 0]);
+                rigidbody.method("set_position").invoke([p.field("x").value + dx, p.field("y").value + dy, p.field("z").value + dz]);
+            }
+            catch (_) { }
+        }
+        // The body's collisions go back on when the last no-clip variant is
+        // switched off, and after a lobby change, which rebuilds the body.
+        function noclipRestore() {
+            noclip.count = 0;
+            try {
+                if (rigidbody && noclip.detectOrig !== undefined)
+                    rigidbody.method("set_detectCollisions", 1).invoke(!!noclip.detectOrig);
+            }
+            catch (_) { }
+            noclip.detectOrig = undefined;
+        }
         class ButtonInfo {
             constructor(config) {
                 this.buttonText = config.buttonText;
@@ -3257,6 +3411,25 @@ Il2Cpp.perform(() => {
                 toolTip: "Lets you fly around while holding A, sinking slowly."
             }),
             new ButtonInfo({
+                buttonText: "Noclip Fly",
+                isTogglable: true,
+                toolTip: "Fly, but through walls: the body is placed instead of pushed, with your own collisions off and no sink. Hold A to carry straight through anything.",
+                enableMethod: () => noclipSet(true),
+                disableMethod: () => noclipSet(false),
+                method: () => {
+                    if (!rightPrimary)
+                        return;
+                    try {
+                        const f = getTransform(headCollider).method("get_forward").invoke();
+                        const dt = Math.max(0.001, Math.min(0.05, deltaTime));
+                        noclipMove(f.field("x").value * NOCLIP_SPEED * dt,
+                            f.field("y").value * NOCLIP_SPEED * dt,
+                            f.field("z").value * NOCLIP_SPEED * dt);
+                    }
+                    catch (_) { }
+                },
+            }),
+            new ButtonInfo({
                 buttonText: "Trigger Fly",
                 method: () => {
                     if (!leftTrigger)
@@ -3270,6 +3443,25 @@ Il2Cpp.perform(() => {
                     catch (_) { }
                 },
                 toolTip: "Lets you fly around while holding trigger, sinking slowly."
+            }),
+            new ButtonInfo({
+                buttonText: "Noclip Trigger Fly",
+                isTogglable: true,
+                toolTip: "Trigger Fly, but through walls: the body is placed instead of pushed, with your own collisions off and no sink. Left trigger carries you straight through anything.",
+                enableMethod: () => noclipSet(true),
+                disableMethod: () => noclipSet(false),
+                method: () => {
+                    if (!leftTrigger)
+                        return;
+                    try {
+                        const f = getTransform(headCollider).method("get_forward").invoke();
+                        const dt = Math.max(0.001, Math.min(0.05, deltaTime));
+                        noclipMove(f.field("x").value * NOCLIP_SPEED * dt,
+                            f.field("y").value * NOCLIP_SPEED * dt,
+                            f.field("z").value * NOCLIP_SPEED * dt);
+                    }
+                    catch (_) { }
+                },
             }),
             new ButtonInfo({
                 buttonText: "Joystick Fly",
@@ -3330,6 +3522,46 @@ Il2Cpp.perform(() => {
                     }
                 },
                 toolTip: "Left stick: push it whichever way you want to go. Right stick: up and down. Eased, so it is smooth.",
+            }),
+            new ButtonInfo({
+                buttonText: "Noclip Joystick Fly",
+                isTogglable: true,
+                toolTip: "Joystick Fly, but through walls: left stick whichever way you want to go, right stick up and down, the body placed instead of pushed, with your own collisions off.",
+                enableMethod: () => noclipSet(true),
+                disableMethod: () => noclipSet(false),
+                method: () => {
+                    const readL = globalThis.__uiLeftStick, readR = globalThis.__uiRightStick;
+                    const ax = readL ? readL() : null;
+                    const rx = readR ? readR() : null;
+                    const dead = 0.15;
+                    const lx = ax ? ax.x : 0, ly = ax ? ax.y : 0;
+                    const y = Math.abs(ly) > dead ? ly : 0;
+                    const side = Math.abs(lx) > dead ? lx : 0;
+                    const up = rx && Math.abs(rx.y) > dead ? rx.y : 0;
+                    if (!y && !side && !up)
+                        return;
+                    try {
+                        const hf = getTransform(headCollider).method("get_forward").invoke();
+                        let fx = hf.field("x").value, fz = hf.field("z").value;
+                        let fl = Math.hypot(fx, fz);
+                        if (fl < 0.2) {
+                            const rf = getTransform(GorillaTagger).method("get_forward").invoke();
+                            fx = rf.field("x").value;
+                            fz = rf.field("z").value;
+                            fl = Math.hypot(fx, fz) || 1;
+                        }
+                        fx /= fl;
+                        fz /= fl;
+                        const speed = Math.max(2, globalThis.__uiFlySpeed ? globalThis.__uiFlySpeed() : 14);
+                        const dt = Math.max(0.001, Math.min(0.05, deltaTime));
+                        noclipMove((fx * y + fz * side) * speed * dt,
+                            up * speed * 0.8 * dt,
+                            (fz * y - fx * side) * speed * dt);
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs] Noclip Joystick Fly: " + e);
+                    }
+                },
             }),
             new ButtonInfo({
                 buttonText: "Slow Time",
@@ -3459,6 +3691,34 @@ Il2Cpp.perform(() => {
                     }
                 },
                 toolTip: "Turns you into iron man. Use A and X to fly."
+            }),
+            new ButtonInfo({
+                buttonText: "Noclip Iron Man",
+                isTogglable: true,
+                toolTip: "Iron Man, but through walls: A and X carry you along your hands, the body placed instead of pushed, with your own collisions off.",
+                enableMethod: () => noclipSet(true),
+                disableMethod: () => noclipSet(false),
+                method: () => {
+                    try {
+                        const dt = Math.max(0.001, Math.min(0.05, deltaTime));
+                        let dx = 0, dy = 0, dz = 0;
+                        if (leftPrimary) {
+                            const r = leftHandTransform.method("get_right").invoke();
+                            dx -= r.field("x").value * NOCLIP_SPEED * dt;
+                            dy -= r.field("y").value * NOCLIP_SPEED * dt;
+                            dz -= r.field("z").value * NOCLIP_SPEED * dt;
+                        }
+                        if (rightPrimary) {
+                            const r = rightHandTransform.method("get_right").invoke();
+                            dx += r.field("x").value * NOCLIP_SPEED * dt;
+                            dy += r.field("y").value * NOCLIP_SPEED * dt;
+                            dz += r.field("z").value * NOCLIP_SPEED * dt;
+                        }
+                        if (dx || dy || dz)
+                            noclipMove(dx, dy, dz);
+                    }
+                    catch (_) { }
+                },
             }),
             new ButtonInfo({
                 buttonText: "Ghost Monkey",
@@ -4801,7 +5061,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Anti Report",
                 isTogglable: true,
-                toolTip: "Watches every other player's hands, head and chest against every report button in the room and leaves the moment one of them is at it, kicking that player on the way out when you already hold the host. Stays armed through every lobby.",
+                toolTip: "Watches every other player's hands, head and chest against every report button in the room and kicks you out of the lobby the moment one of them is at it - leaving through the game, and dropping the connection outright if that does not land in a second and a half. Stays armed through every lobby.",
                 enableMethod: () => {
                     antiReportArm(true);
                 },
@@ -8831,6 +9091,12 @@ Il2Cpp.perform(() => {
             lockTarget = null;
             gunLocked = false;
             globalsReady = false;
+            // the body the no-clip fly was driving was rebuilt with the room:
+            // its collisions come back on, and the count starts again
+            try {
+                noclipRestore();
+            }
+            catch (_) { }
             // the board points and the rigs the anti-report watch read belonged
             // to the room that was just left: they are looked up again in
             // whichever room comes next, and the watch stays armed

@@ -1,42 +1,39 @@
-Anti Report now reacts to anyone close to a report button, and there is a host
-lockdown that keeps the lobby instead of emptying it. Download
-`lilbobsclient.js` below and load it with Frida.
+Anti Report now really kicks you out of the lobby, the Kick Gun finds the
+player it is aimed at, and there is a no-clip version of every fly on the
+menu. Download `lilbobsclient.js` below and load it with Frida.
 
-**It reacts to proximity, not to a press.** Nothing about another player's
-press is on the wire - their client posts it to the server - so the trigger is
-how close a player is to a report button: both **hands** (0.6 m), the **head**
-(0.75 m) and the **chest**, the rig lifted 1.25 m along its own up axis
-(1.1 m). The chest is read every frame; hands and head only for a player
-within 2.5 m, so it is still one call per player a frame.
+**Anti Report: you are out, not asked to leave.** When anyone's hands, head or
+chest come within reach of a report button, the lobby is left the way the game
+leaves it, and if the room is still there 1.5 seconds later the connection is
+dropped outright. A call that answers without leaving can no longer keep you in
+the lobby - which is what "it works 25% of the time" was.
 
-**New: Anti Ban (Host).** This is what a PC menu's anti-ban does, and the
-reason theirs feels reliable:
+**Fixed: Kick Gun said "no connection for that player".** It only asked the
+rig's own PhotonView for its owner, and on this build that view has none - it
+is not the object the player is bound to. It now reads the actor number off
+the view (owner, then creator) and off the net player, then finds the player
+by that number three ways: the room's lookup, the room's player list, and its
+player dictionary. The gun's kick itself is unchanged: host first, close on
+the frame it lands, game-mode RPC as the fallback.
 
-- takes the **host** and keeps it - asked for again every 400 ms if it is lost,
-- keeps the room **closed to joins** - set again every 2 s, so a player who is
-  not in the room cannot report what happens in it,
-- **kicks** anyone who walks up to a report button, before they press it,
-- and the lobby **stays** - you do not lose it, the reporter does.
+**New: no-clip fly, every variant.**
 
-Turn it off and the room is opened again: it was this button that closed it.
+- **Noclip Fly** - hold A,
+- **Noclip Trigger Fly** - hold left trigger,
+- **Noclip Joystick Fly** - left stick to go, right stick up and down,
+- **Noclip Iron Man** - A and X carry you along your hands.
 
-**Anti Report and Anti Ban share one watch**, so they cannot fight over the
-board. With both on, the reporter is kicked and you leave anyway. With Anti
-Report alone, the player at the board is kicked on the way out when you
-already hold the host, and you leave.
+Each one places the body instead of pushing it: physics is what makes flying
+clip, so the body is set where it should be, its velocity is zeroed, and the
+player's own rigidbody is told not to collide. That is four calls a frame and
+one call when it is switched on or off - **not** a scan of every MeshCollider
+in the scene per frame, which is what the old Noclip button does and what
+makes a no-clip fly lag. Collisions come back when the last one is switched
+off, and after a lobby change.
 
-**The leave is checked, not assumed.** `ReturnToSinglePlayer`, then its static,
-then `LeaveRoom(false)`, then `LeaveRoom()`, then `Disconnect()` - one at a
-time, 700 ms apart, each only while the room is still there, giving up after
-4.5 s and saying so. PUN answers a call whether or not the room goes, which is
-why the old code only worked some of the time.
-
-**Report Watch Info** now also says which reaction is armed and whether you
-hold the host: `leave + host kick, 6 button(s), 8 player(s), nearest 0.42m,
-host`.
-
-**Still in this build:** the third-play soundboard crash fix, the faster
-adaptive load, the mic-level Volume and the file-level monitor, the Kick Gun,
-the disconnect quiet and the real leave.
+**Still in this build:** the anti-ban host lockdown (kick at the board, keep
+the room closed), the third-play soundboard crash fix, the faster adaptive
+load, the mic-level Volume and the file-level monitor, the disconnect quiet
+and the real leave.
 
 Load it in Frida, then press the menu button as usual.
