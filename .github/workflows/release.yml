@@ -67,11 +67,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # the asset is uploaded as Lilbobsclient.js: the form is
-          # "path#display-name", so the path comes first and the download is
-          # called what the menu calls itself. The file in the repository keeps
-          # its own name.
-          gh release create "v${{ steps.v.outputs.version }}" 'lilbobsclient.js#Lilbobsclient.js' \
+          # the asset is uploaded under the file's own name, so a download is
+          # lilbobsclient.js and not Lilbobsclient.js: the form is
+          # "path#display-name", and the display name with a capital in it is
+          # what renamed it. The path alone keeps the file's own name.
+          gh release create "v${{ steps.v.outputs.version }}" 'lilbobsclient.js' \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "lilbobs quest menu v${{ steps.v.outputs.version }}" \

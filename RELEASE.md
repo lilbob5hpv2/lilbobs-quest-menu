@@ -518,3 +518,9 @@ script's authority call (`SetSizeLevelAuthority`) is a network call, and it was
 made once per clone - on the trigger, at seven a second. The clone comes on
 with its own object, so the script goes at once and nothing is called but
 `Instantiate`, `SetActive`, the position and the velocity.
+
+
+**The download is `lilbobsclient.js` again.** The release uploaded the file
+under a display name with a capital in it (`Lilbobsclient.js`), which is what
+renamed every download. The asset now goes up under the file's own name, so
+what you get is `lilbobsclient.js` again.
