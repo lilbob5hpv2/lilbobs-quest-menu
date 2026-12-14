@@ -211,3 +211,23 @@ clone. It is read where the game keeps it now:
 **Snowballs Info** prints `right snowball, left snowball, class, growing,
 maker, pool, own N`: the two hands first, then every class a throw needs. A
 `none` in that line names exactly what is missing in that build.
+
+
+**Fixed: every component the mods ask for.** `GetComponent`, `AddComponent`
+and `GetComponentsInChildren` were looked up with a **parameter** count of 1,
+which is the overload that takes a `System.Type` - and that overload has no
+generic parameter, so the bridge's `inflate` refused it and the call **threw**
+on every use. The generic call takes no parameters, so the count is 0:
+
+- `getComponent` / `addComponent` / `getComponentsInChildren` are the generic
+  calls now, and every hand-written `GetComponent(... , 1).inflate(...)` went
+  the same way (the rig's PhotonView, the audio source, the rigidbody, the
+  chameleon renderer),
+- what was dead on that one number: the pearl and every ball the mods make,
+  the gun's beam and pointer, the platforms, the host board, the tagged look
+  and the soundboard's own `AudioSource`,
+- `GetComponentInParent` was already written with 0, which is why the gun's
+  aim at a player worked while everything that draws did not.
+
+The release job also parses the file with `node --check` before it publishes
+now, so a syntax error cannot go out with an asset again (v1.8.5 did).

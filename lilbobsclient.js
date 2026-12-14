@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.7";
+const CLIENT_VERSION = "1.11.8";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1045,8 +1045,12 @@ Il2Cpp.perform(() => {
             const t = getTransform(o);
             return t ? t.method("get_position").invoke() : null;
         }
+        // A generic call takes no parameter count of its own: the 1 here asked
+        // for GetComponent(Type), which has no generic parameter at all, so
+        // inflate refused it and every call threw - the pearl, the gun's beam,
+        // the platforms and the soundboard's own source were all dead on it.
         function getComponent(obj, type) {
-            return boundGeneric(obj, "GetComponent", 1, type).invoke();
+            return boundGeneric(obj, "GetComponent", 0, type).invoke();
         }
         function getComponentInParent(obj, type) {
             return boundGeneric(obj, "GetComponentInParent", 0, type).invoke();
@@ -1125,7 +1129,7 @@ Il2Cpp.perform(() => {
             return best;
         }
         function addComponent(obj, type) {
-            return boundGeneric(obj, "AddComponent", 1, type).invoke();
+            return boundGeneric(obj, "AddComponent", 0, type).invoke();
         }
         function getOrAddComponent(obj, type) {
             let returnType = getComponent(obj, type);
@@ -1311,7 +1315,7 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
                 if (!view || view.isNull())
-                    view = rig.method("GetComponent", 1).inflate(PhotonView).invoke();
+                    view = rig.method("GetComponent", 0).inflate(PhotonView).invoke();
                 return view && !view.isNull() ? view : null;
             }
             catch (_) {
@@ -2088,7 +2092,7 @@ Il2Cpp.perform(() => {
                     catch (_) { }
                     if (!tagged)
                         continue;
-                    const r = rig.method("GetComponentInChildren", 1).inflate(Renderer).invoke();
+                    const r = rig.method("GetComponentInChildren", 0).inflate(Renderer).invoke();
                     if (r && !r.isNull()) {
                         tagLookMat = holdObj(r.method("get_material").invoke());
                         tagLookRig = rig;
@@ -2110,7 +2114,7 @@ Il2Cpp.perform(() => {
             if (!liveUnity(mat))
                 return;
             try {
-                const r = boundGeneric(LocalRig, "GetComponentInChildren", 1, Renderer).invoke();
+                const r = boundGeneric(LocalRig, "GetComponentInChildren", 0, Renderer).invoke();
                 if (r && !r.isNull())
                     r.method("set_material").invoke(mat);
             }
@@ -3789,7 +3793,7 @@ Il2Cpp.perform(() => {
                         const go = dock.method(left ? "GetLeftHandThrowable" : "GetRightHandThrowable", 0).invoke();
                         const c = snowballThrowableClass();
                         if (go && !go.isNull() && c) {
-                            const t = go.method("GetComponent", 1).inflate(c).invoke();
+                            const t = go.method("GetComponent", 0).inflate(c).invoke();
                             if (t && !t.isNull())
                                 return t;
                         }
@@ -3908,7 +3912,7 @@ Il2Cpp.perform(() => {
                         const pool = launch ? snowballStatic(pools, "instance", "get_instance") : null;
                         const go = pool ? pool.method("Instantiate", 2).invoke(snowball.hash, true) : null;
                         const p = go && !go.isNull()
-                            ? go.method("GetComponent", 1).inflate(projCls).invoke() : null;
+                            ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
                         if (launch && p && !p.isNull()) {
                             launch.invoke(pos, vel, null, false, false, snowball.made,
                                 snowballFun.big ? 4 : 1, true, [255, 255, 255, 255]);
@@ -5853,7 +5857,7 @@ Il2Cpp.perform(() => {
                                                 for (let i = 0; i < allRigs.length; i++) {
                                                     const rig = allRigs.get(i);
                                                     try {
-                                                        const view = rig.method("GetComponent", 1)
+                                                        const view = rig.method("GetComponent", 0)
                                                             .inflate(PhotonUnityNetworking.class("Photon.Pun.PhotonView"))
                                                             .invoke();
                                                         const owner = view.method("get_Owner").invoke();
@@ -6312,7 +6316,7 @@ Il2Cpp.perform(() => {
                                 if (playerIsLocal(rig))
                                     continue;
                                 try {
-                                    const rb = getComponent(rig, Rigidbody) ?? rig.method("GetComponent", 1).inflate(Rigidbody).invoke();
+                                    const rb = getComponent(rig, Rigidbody) ?? rig.method("GetComponent", 0).inflate(Rigidbody).invoke();
                                     if (rb && !rb.handle.isNull())
                                         rb.method("AddForce", 2).invoke([0, 25, 0], 1);
                                 }
@@ -6339,7 +6343,7 @@ Il2Cpp.perform(() => {
                         try {
                             const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                const rb = target.method("GetComponent", 1).inflate(Rigidbody).invoke();
+                                const rb = target.method("GetComponent", 0).inflate(Rigidbody).invoke();
                                 if (rb && !rb.handle.isNull())
                                     rb.method("AddForce", 2).invoke([0, 25, 0], 1);
                             }
@@ -6701,7 +6705,7 @@ Il2Cpp.perform(() => {
                         try {
                             const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                const au = target.method("GetComponent", 1).inflate(AudioSource).invoke();
+                                const au = target.method("GetComponent", 0).inflate(AudioSource).invoke();
                                 if (au && !au.handle.isNull())
                                     au.method("set_mute").invoke(true);
                             }
@@ -6721,7 +6725,7 @@ Il2Cpp.perform(() => {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
                                 continue;
-                            const au = rig.method("GetComponent", 1).inflate(AudioSource).invoke();
+                            const au = rig.method("GetComponent", 0).inflate(AudioSource).invoke();
                             if (au && !au.handle.isNull())
                                 au.method("set_mute").invoke(true);
                         }
@@ -6735,7 +6739,7 @@ Il2Cpp.perform(() => {
                             const rig = allRigs.get(i);
                             if (playerIsLocal(rig))
                                 continue;
-                            const au = rig.method("GetComponent", 1).inflate(AudioSource).invoke();
+                            const au = rig.method("GetComponent", 0).inflate(AudioSource).invoke();
                             if (au && !au.handle.isNull())
                                 au.method("set_mute").invoke(false);
                         }
@@ -6849,7 +6853,7 @@ Il2Cpp.perform(() => {
                                 if (playerIsLocal(rig))
                                     continue;
                                 try {
-                                    const pv = rig.method("GetComponent", 1).inflate(PhotonView).invoke();
+                                    const pv = rig.method("GetComponent", 0).inflate(PhotonView).invoke();
                                     if (pv)
                                         for (let j = 0; j < 5; j++)
                                             pv.method("RPC", 3)?.invoke(Il2Cpp.string(""), 0, Il2Cpp.array(SystemObject, []));
@@ -6874,7 +6878,7 @@ Il2Cpp.perform(() => {
                         try {
                             const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                const pv = target.method("GetComponent", 1).inflate(PhotonView).invoke();
+                                const pv = target.method("GetComponent", 0).inflate(PhotonView).invoke();
                                 if (pv)
                                     for (let j = 0; j < 5; j++)
                                         pv.method("RPC", 3)?.invoke(Il2Cpp.string(""), 0, Il2Cpp.array(SystemObject, []));
@@ -7227,7 +7231,7 @@ Il2Cpp.perform(() => {
                     continue;
                 chamsRigs.push(rig);
                 try {
-                    const renderers = boundGeneric(rig, "GetComponentsInChildren", 1, MeshRenderer).invoke();
+                    const renderers = boundGeneric(rig, "GetComponentsInChildren", 0, MeshRenderer).invoke();
                     for (let r = 0; r < renderers.length; r++) {
                         const mat = renderers.get(r).method("get_material").invoke();
                         try { mat.method("set_shader").invoke(TextShader); } catch (_) { }
@@ -7613,7 +7617,7 @@ Il2Cpp.perform(() => {
                             const rig = all.get(i);
                             if (playerIsLocal(rig))
                                 continue;
-                            const renderers = boundGeneric(rig, "GetComponentsInChildren", 1, MeshRenderer).invoke();
+                            const renderers = boundGeneric(rig, "GetComponentsInChildren", 0, MeshRenderer).invoke();
                             for (let r = 0; r < renderers.length; r++) {
                                 const rend = renderers.get(r);
                                 const mat = rend.method("get_material").invoke();
