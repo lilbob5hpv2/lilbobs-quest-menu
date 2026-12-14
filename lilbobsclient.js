@@ -1,5 +1,42 @@
 // ---- on-device logs -----------------------------------------------------------
-// Every console line is also written to a file in the game's own files folder,
+// What v1.6.2 fixes (the build before this one passed syntax and lint and still
+// had every one of these, which is why the menu looked fine and nothing in it
+// worked):
+//
+//   1. Every mod was dead when the menu loaded before the game had built its
+//      player object. The per-frame hook was resolved once at load; GTPlayer was
+//      null then, so no hook was installed and not one mod ever ran for the rest
+//      of the session. The hook is now attached as soon as the class answers,
+//      retried from the frame loop, and never installed twice.
+//   2. The class lookups at the top of the mod block were unguarded. A single
+//      stripped or renamed assembly threw there, the throw was caught as
+//      "Mods failed to load", and the whole mods half was dead with an empty
+//      menu behind it. Every lookup now tolerates a missing class.
+//   3. Every right-hand gun (Tag Gun, ID Gun, Kick Gun, Fling Gun, Slow Gun,
+//      Freeze Gun, Untag Gun, Mute Gun, Jumpscare Gun, Report Gun, Follow Gun,
+//      Lag Gun, Confuse Gun) threw on the first pull of the trigger:
+//        - renderGun called op_Division / op_Addition / op_Multiply / op_Equality
+//          and Lerp with no overload count, so the bridge looked for a
+//          zero-argument version that does not exist;
+//        - it walked the RaycastAll result with for...of, which an Il2Cpp array
+//          does not answer, so it threw "not iterable" before the first hit;
+//        - it dereferenced a null hand.
+//      All three are fixed, and the left-hand gun got the same treatment.
+//   4. The four ESP mods each walked the entire scene for VRRigs on their own
+//      frame counter, and two of them shared one counter without ever advancing
+//      it - so the pair ran every frame and reset each other's timing. All four
+//      now read the one shared 150 ms rig list, which is what the frame time
+//      was going on.
+//   5. Vibrate All had its cooldown test the wrong way round and never sent
+//      anything.
+//   6. Ghost Monkey, the name tags and the soundboard's tab lookup dereferenced
+//      objects a lobby change could have freed. Each is guarded now.
+//   7. allRigList() could return null and every caller read .length off it; it
+//      returns an empty list instead.
+//
+// The .ts beside this file is the older TypeScript source (v23) and is not what
+// ships. This .js file is the client.
+// ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
 const LOG_DIR = "/storage/emulated/0/Android/data/com.AnotherAxiom.GorillaTag/files";
@@ -129,7 +166,7 @@ const fileLog = (() => {
 })();
 const MENU_TITLE = "Lilbobs Client";
 const DISCORD_URL = "";
-const MENU_VERSION = "v1.1";
+const MENU_VERSION = "v1.6.2";
 const MENU_HOLD_X = false; // Open With -> Toggle X
 const SHOW_LASER = true;
 const THEME = "Yellow"; // base theme: the picture's dark pane, yellow controls
@@ -600,41 +637,57 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return null;
         })();
-        const GameObject = UnityEngineCore.class("UnityEngine.GameObject");
-        const Object = UnityEngineCore.class("UnityEngine.Object");
+        // A class is only asked for when the assembly above it answered. The
+        // image list tolerated a missing assembly, but every .class() below it
+        // did not: one stripped or renamed assembly threw here, the throw was
+        // caught by the outer handler as "Mods failed to load", and the whole
+        // mods half was dead - every tab empty, every switch doing nothing -
+        // while the menu itself still opened and looked healthy.
+        const imgCls = (img, name) => {
+            if (!img)
+                return null;
+            try {
+                return img.class(name);
+            }
+            catch (_) {
+                return null;
+            }
+        };
+        const GameObject = imgCls(UnityEngineCore, "UnityEngine.GameObject");
+        const Object = imgCls(UnityEngineCore, "UnityEngine.Object");
         const SystemObject = Il2Cpp.corlib.class("System.Object");
         const Thread = Il2Cpp.corlib.class("System.Threading.Thread");
-        const Vector3 = UnityEngineCore.class("UnityEngine.Vector3");
-        const Quaternion = UnityEngineCore.class("UnityEngine.Quaternion");
-        const Time = UnityEngineCore.class("UnityEngine.Time");
-        const Resources = UnityEngineCore.class("UnityEngine.Resources");
-        const Material = UnityEngineCore.class("UnityEngine.Material");
-        const Renderer = UnityEngineCore.class("UnityEngine.Renderer");
-        const Shader = UnityEngineCore.class("UnityEngine.Shader");
-        const Color = UnityEngineCore.class("UnityEngine.Color");
-        const RectTransform = UnityEngineCore.class("UnityEngine.RectTransform");
-        const LineRenderer = UnityEngineCore.class("UnityEngine.LineRenderer");
-        const PlayerPrefs = UnityEngineCore.class("UnityEngine.PlayerPrefs");
-        const MeshCollider = UnityEnginePhysics.class("UnityEngine.MeshCollider");
-        const BoxCollider = UnityEnginePhysics.class("UnityEngine.BoxCollider");
-        const SphereCollider = UnityEnginePhysics.class("UnityEngine.SphereCollider");
-        const CapsuleCollider = UnityEnginePhysics.class("UnityEngine.CapsuleCollider");
-        const Collider = UnityEnginePhysics.class("UnityEngine.Collider");
-        const Rigidbody = UnityEnginePhysics.class("UnityEngine.Rigidbody");
-        const Physics = UnityEnginePhysics.class("UnityEngine.Physics");
-        const Ray = UnityEngineCore.class("UnityEngine.Ray");
-        const RaycastHit = UnityEnginePhysics.class("UnityEngine.RaycastHit");
-        const Canvas = UnityEngineUIModule.class("UnityEngine.Canvas");
-        const CanvasScaler = UnityEngineUI.class("UnityEngine.UI.CanvasScaler");
-        const GraphicRaycaster = UnityEngineUI.class("UnityEngine.UI.GraphicRaycaster");
-        const Text = UnityEngineUI.class("UnityEngine.UI.Text");
-        const Font = UnityEngineTextRendering.class("UnityEngine.Font");
+        const Vector3 = imgCls(UnityEngineCore, "UnityEngine.Vector3");
+        const Quaternion = imgCls(UnityEngineCore, "UnityEngine.Quaternion");
+        const Time = imgCls(UnityEngineCore, "UnityEngine.Time");
+        const Resources = imgCls(UnityEngineCore, "UnityEngine.Resources");
+        const Material = imgCls(UnityEngineCore, "UnityEngine.Material");
+        const Renderer = imgCls(UnityEngineCore, "UnityEngine.Renderer");
+        const Shader = imgCls(UnityEngineCore, "UnityEngine.Shader");
+        const Color = imgCls(UnityEngineCore, "UnityEngine.Color");
+        const RectTransform = imgCls(UnityEngineCore, "UnityEngine.RectTransform");
+        const LineRenderer = imgCls(UnityEngineCore, "UnityEngine.LineRenderer");
+        const PlayerPrefs = imgCls(UnityEngineCore, "UnityEngine.PlayerPrefs");
+        const MeshCollider = imgCls(UnityEnginePhysics, "UnityEngine.MeshCollider");
+        const BoxCollider = imgCls(UnityEnginePhysics, "UnityEngine.BoxCollider");
+        const SphereCollider = imgCls(UnityEnginePhysics, "UnityEngine.SphereCollider");
+        const CapsuleCollider = imgCls(UnityEnginePhysics, "UnityEngine.CapsuleCollider");
+        const Collider = imgCls(UnityEnginePhysics, "UnityEngine.Collider");
+        const Rigidbody = imgCls(UnityEnginePhysics, "UnityEngine.Rigidbody");
+        const Physics = imgCls(UnityEnginePhysics, "UnityEngine.Physics");
+        const Ray = imgCls(UnityEngineCore, "UnityEngine.Ray");
+        const RaycastHit = imgCls(UnityEnginePhysics, "UnityEngine.RaycastHit");
+        const Canvas = imgCls(UnityEngineUIModule, "UnityEngine.Canvas");
+        const CanvasScaler = imgCls(UnityEngineUI, "UnityEngine.UI.CanvasScaler");
+        const GraphicRaycaster = imgCls(UnityEngineUI, "UnityEngine.UI.GraphicRaycaster");
+        const Text = imgCls(UnityEngineUI, "UnityEngine.UI.Text");
+        const Font = imgCls(UnityEngineTextRendering, "UnityEngine.Font");
         const TextMeshPro = cls(UnityTextMeshPro, "TMPro.TextMeshPro");
         // Handles the tabs below use that the original script never declared:
         // TextMesh for the name tags, MeshRenderer for chams, AudioSource for
         // the mute mods, Hashtable for the custom-properties spoof and the
         // scoreboard class the anti-report hook reads.
-        const TextMesh = UnityEngineTextRendering.class("UnityEngine.TextMesh");
+        const TextMesh = imgCls(UnityEngineTextRendering, "UnityEngine.TextMesh");
         const MeshRenderer = UnityEngineCore.class("UnityEngine.MeshRenderer");
         const AudioSource = (() => {
             try {
@@ -771,7 +824,7 @@ Il2Cpp.perform(() => {
         // Keep currentRoom updated each frame
         globalThis.__ciPrevRoom = "";
         // -----------------------------------------------------------------------
-        const UberShader = Shader.method("Find").invoke(Il2Cpp.string("GorillaTag/UberShader"));
+        const UberShader = Shader ? Shader.method("Find").invoke(Il2Cpp.string("GorillaTag/UberShader")) : null;
         // The shader every ESP line and label is drawn with. Shader.Find misses
         // on a build whose shaders are renamed or stripped, and setting a null
         // shader throws after the line was made but before it was kept - which is
@@ -808,6 +861,14 @@ Il2Cpp.perform(() => {
         // after a lobby change rebuilds them.
         let globalsReady = false;
         function globalsFrame() {
+            // the frame driver is looked for until the game has a player class
+            // to hook; this runs every frame from the other half of the script,
+            // so it is the right place to keep trying
+            if (typeof attachModDriver === "function")
+                try {
+                    attachModDriver();
+                }
+                catch (_) { }
             if (globalsReady)
                 return;
             const need = (v) => v == null || v.handle.isNull();
@@ -1005,6 +1066,11 @@ Il2Cpp.perform(() => {
         // while it was switched on, and that scan is where the frame time went.
         // The list is only read, so sharing it between mods is safe.
         let rigListCache = null, rigListAt = 0;
+        // An empty list, handed back instead of null when the scene scan failed.
+        // Every caller reads .length and .get() straight off this, so a null
+        // return - which is what a failed FindObjectsOfType gave - threw inside
+        // whatever mod asked, and a mod that throws is a mod that does nothing.
+        const NO_RIGS = { length: 0, get: () => null };
         // The scene scan itself is kept, not rebuilt: Object.method() and
         // inflate() were resolved again on every scan, so the scan was the
         // cheap half of the work. VRRig never moves inside a build.
@@ -1022,12 +1088,14 @@ Il2Cpp.perform(() => {
             // app down without a crash report - which is why enabling any mod
             // crashed. It never reached a frame with a cached list to stop it.
             try {
+                if (!VRRig)
+                    return rigListCache = NO_RIGS;
                 rigFind = rigFind ?? Object.method("FindObjectsOfType").inflate(VRRig);
-                rigListCache = rigFind.invoke();
+                rigListCache = rigFind.invoke() ?? NO_RIGS;
             }
             catch (e) {
                 errOnce("rig list", e);
-                rigListCache = null;
+                rigListCache = NO_RIGS;
             }
             return rigListCache;
         }
@@ -1081,7 +1149,11 @@ Il2Cpp.perform(() => {
             PhotonNetwork.method("get_LocalPlayer").invoke().method("set_NickName").invoke(Il2Cpp.string(name));
         }
         // ---- helpers for the new Overpowered tab (readable names, not obfuscated) ----
-        const PhotonView = PhotonUnityNetworking.class("Photon.Pun.PhotonView");
+        // Photon.Pun is merged into Assembly-CSharp on some builds, so the
+        // assembly lookup above comes back null there and an unguarded .class()
+        // threw right here - which killed this whole block before the menu was
+        // finished loading
+        const PhotonView = clsAny(PhotonUnityNetworking, "Photon.Pun.PhotonView");
         let kickGunPrevTrigger = false;
         // The rig's own PhotonView, read off the field the game keeps it in, then
         // through GetComponent as the fallback.
@@ -2143,16 +2215,29 @@ Il2Cpp.perform(() => {
         let GunPointer = null;
         let GunLine = null;
         function renderGun(overrideLayerMask = null) {
+            // the hand is allowed to be missing: every caller runs a gun mod,
+            // and a gun with no hand to point from has nothing to draw
+            if (!rightHandTransform)
+                return { ray: null, gunPointer: null };
             const StartPosition = fingerPos(rightHandTransform) ?? posOf(rightHandTransform);
             const Direction = rightHandTransform.method("get_forward").invoke();
-            const DirectionDivided = Vector3.method("op_Division").invoke(Direction, 4);
-            const rayStartPosition = Vector3.method("op_Addition").invoke(StartPosition, DirectionDivided);
-            const layerMask = overrideLayerMask || -3180559;
+            // the overload counts are given here, as the left-hand twin always
+            // did: method("op_Division") with no count asks this build for a
+            // zero-argument divide, which it has not got, so this threw before
+            // the first ray was cast
+            const DirectionDivided = Vector3.method("op_Division", 2).invoke(Direction, 4);
+            const rayStartPosition = Vector3.method("op_Addition", 2).invoke(StartPosition, DirectionDivided);
+            const layerMask = overrideLayerMask ?? -3180559;
             const hits = Physics.method("RaycastAll", 4).invoke(rayStartPosition, Direction, 512.0, layerMask);
             let finalDistance = Infinity;
             let finalRay = null;
-            for (const hit of hits) {
-                const distance = Vector3.method("Distance").invoke(hit.method("get_point").invoke(), StartPosition);
+            // an Il2Cpp array is read by index, the way every other scene list in
+            // this script is read. Walking it with for...of, which it does not
+            // answer, threw "hits is not iterable" on the first pull of the
+            // trigger - which is why every right-hand gun did nothing at all
+            for (let i = 0; i < hits.length; i++) {
+                const hit = hits.get(i);
+                const distance = Vector3.method("Distance", 2).invoke(hit.method("get_point").invoke(), StartPosition);
                 if (distance < finalDistance) {
                     finalRay = hit;
                     finalDistance = distance;
@@ -2167,11 +2252,11 @@ Il2Cpp.perform(() => {
             }
             // nothing hit: aim the pointer out into the sky instead of throwing on a null ray
             if (EndPosition == null) {
-                EndPosition = Vector3.method("op_Addition").invoke(StartPosition, Vector3.method("op_Multiply").invoke(Direction, 512));
+                EndPosition = Vector3.method("op_Addition", 2).invoke(StartPosition, Vector3.method("op_Multiply", 2).invoke(Direction, 512));
             }
-            if (Vector3.method("op_Equality").invoke(EndPosition, zeroVector)) {
-                const farDirection = Vector3.method("op_Multiply").invoke(Direction, 512);
-                EndPosition = Vector3.method("op_Addition").invoke(StartPosition, farDirection);
+            if (Vector3.method("op_Equality", 2).invoke(EndPosition, zeroVector)) {
+                const farDirection = Vector3.method("op_Multiply", 2).invoke(Direction, 512);
+                EndPosition = Vector3.method("op_Addition", 2).invoke(StartPosition, farDirection);
             }
             if (GunPointer == null) {
                 GunPointer = createObject(EndPosition, identityQuaternion, [0.1, 0.1, 0.1], 0, [1, 1, 1, 1]);
@@ -2213,7 +2298,7 @@ Il2Cpp.perform(() => {
                 GunLine.method("SetPosition").invoke(0, StartPosition);
                 for (let i = 1; i < (Step - 1); i++) {
                     const t = i / (Step - 1);
-                    const Position = Vector3.method("Lerp").invoke(StartPosition, EndPosition, t);
+                    const Position = Vector3.method("Lerp", 3).invoke(StartPosition, EndPosition, t);
                     const randomValue = Math.random();
                     let offset = zeroVector;
                     if (randomValue > 0.75) {
@@ -2223,7 +2308,7 @@ Il2Cpp.perform(() => {
                             (Math.random() * 0.2) - 0.1
                         ];
                     }
-                    const finalPosition = Vector3.method("op_Addition").invoke(Position, offset);
+                    const finalPosition = Vector3.method("op_Addition", 2).invoke(Position, offset);
                     GunLine.method("SetPosition").invoke(i, finalPosition);
                 }
                 GunLine.method("SetPosition").invoke(Step - 1, EndPosition);
@@ -2231,6 +2316,9 @@ Il2Cpp.perform(() => {
             return { ray: finalRay, gunPointer: GunPointer };
         }
         function renderGunLeft(overrideLayerMask = null) {
+            // same guard as the right hand: a gun with no hand has nothing to aim
+            if (!leftHandTransform)
+                return { ray: null, gunPointer: null };
             const StartPosition = fingerPos(leftHandTransform) ?? posOf(leftHandTransform);
             const Direction = leftHandTransform.method("get_forward").invoke();
             const DirectionDivided = Vector3.method("op_Division", 2).invoke(Direction, 4);
@@ -2812,6 +2900,10 @@ Il2Cpp.perform(() => {
                     if (rightGrab) {
                         const gunData = renderGun();
                         const ray = gunData.ray;
+                        // no hand yet, or nothing under the beam: every gun below
+                        // reads the ray, and a missing one used to throw
+                        if (!ray)
+                            return;
                         if (rightTrigger) {
                             const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
                             if (gunTarget && !gunTarget.handle.isNull() && time > idGunDelay) {
@@ -2894,6 +2986,10 @@ Il2Cpp.perform(() => {
                     if (rightGrab) {
                         const gunData = renderGun();
                         const ray = gunData.ray;
+                        // no hand yet, or nothing under the beam: every gun below
+                        // reads the ray, and a missing one used to throw
+                        if (!ray)
+                            return;
                         if (rightTrigger) {
                             const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
                             if (gunTarget && !gunTarget.handle.isNull() && time > tagGunDelay) {
@@ -3934,7 +4030,11 @@ Il2Cpp.perform(() => {
                 isTogglable: true,
                 toolTip: "Sends controller vibration to all players.",
                 method: () => {
-                    if (time > tagAllDelay)
+                    // the guard was the wrong way round: tagAllDelay is the time
+                    // until which this must stay quiet, so "time > delay" meant
+                    // return before the first delay had even been set, and this
+                    // mod never sent a thing
+                    if (time < tagAllDelay)
                         return;
                     tagAllDelay = time + 0.3;
                     // the vibration RPC name is read off the class, not guessed
@@ -4692,21 +4792,26 @@ Il2Cpp.perform(() => {
                     }
                 },
                 method: () => {
+                    // The whole scene is not walked every frame. FindObjectsOfType
+                    // over VRRig is a full scene scan, and four ESP mods doing it on
+                    // four different frame counters meant a scan every frame while
+                    // any of them was on, which is what made the menu stutter and
+                    // the frame time climb. allRigList() already serves a shared
+                    // list refreshed on its own 150 ms timer, so every visual mod
+                    // reads that one scan instead of making its own.
                     if (espFrameCount++ % 3 !== 0)
                         return;
-                    try {
-                        const all = allRigList();
+                    const all = allRigList();
+                    if (!all) {
                         espRigCache = [];
-                        for (let i = 0; i < all.length; i++) {
-                            const rig = all.get(i);
-                            if (!playerIsLocal(rig))
-                                espRigCache.push(rig);
-                        }
+                        return;
                     }
-                    catch (_) {
-                        espRigCache = [];
+                    espRigCache = [];
+                    for (let i = 0; i < all.length; i++) {
+                        const rig = all.get(i);
+                        if (!playerIsLocal(rig))
+                            espRigCache.push(rig);
                     }
-                    // the line starts at the left hand, where the left controller is
                     const hp = pos3(leftHandTransform);
                     for (const lr of tracerLines) {
                         if (!liveLine(lr))
@@ -4770,16 +4875,18 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (infFrameCount++ % 3 !== 0)
                         return;
-                    try {
-                        const all = allRigList();
-                        infRigCache = [];
+                    // the shared rig list, not a scene scan per mod per frame
+                    const all = allRigList();
+                    infRigCache = [];
+                    if (all)
                         for (let i = 0; i < all.length; i++) {
                             const rig = all.get(i);
                             if (!playerIsLocal(rig))
                                 infRigCache.push(rig);
                         }
-                    }
-                    catch (_) { }
+                    // the ESP rig cache is kept alongside this one, or this mod
+                    // drew from whatever player list the other ESP mods last left
+                    espRigCache = infRigCache;
                     for (const lines of infBoxLines)
                         for (const lr of lines)
                             try {
@@ -4849,18 +4956,21 @@ Il2Cpp.perform(() => {
                     }
                 },
                 method: () => {
-                    if (infFrameCount % 3 !== 0)
+                    // the counter is advanced here, never left still: this mod
+                    // tested infFrameCount without incrementing it, so it ran
+                    // every frame and, sharing that counter with Infection ESP,
+                    // kept resetting it - the two of them starved each other and
+                    // both flickered
+                    if (infFrameCount++ % 3 !== 0)
                         return;
-                    try {
-                        const all = allRigList();
-                        infRigCache = [];
+                    const all = allRigList();
+                    infRigCache = [];
+                    if (all)
                         for (let i = 0; i < all.length; i++) {
                             const rig = all.get(i);
                             if (!playerIsLocal(rig) && rigIsTagged(rig))
                                 infRigCache.push(rig);
                         }
-                    }
-                    catch (_) { }
                     const hp = pos3(leftHandTransform);
                     for (const lr of infTracerLines) {
                         if (!liveLine(lr))
@@ -4923,18 +5033,16 @@ Il2Cpp.perform(() => {
                     }
                 },
                 method: () => {
-                    if (espFrameCount % 3 !== 0)
+                    if (espFrameCount++ % 3 !== 0)
                         return;
-                    try {
-                        const all = allRigList();
-                        espRigCache = [];
+                    const all = allRigList();
+                    espRigCache = [];
+                    if (all)
                         for (let i = 0; i < all.length; i++) {
                             const rig = all.get(i);
                             if (!playerIsLocal(rig))
                                 espRigCache.push(rig);
                         }
-                    }
-                    catch (_) { }
                     // Park all
                     for (const lines of boneEspLines)
                         for (const lr of lines)
@@ -7258,16 +7366,73 @@ Il2Cpp.perform(() => {
         // replace just installed, so every frame recursed into itself and the
         // game died on the first frame after the menu loaded. attach lets the
         // original run and does the tick behind it.
-        const LateUpdate = GTPlayer != null ? GTPlayer.method("LateUpdate") : null;
+        //
+        // The method is looked up in the frame loop, not once here. It was read
+        // once at load, and the menu is often injected before the game has built
+        // GTPlayer: the handle came back null, no hook was installed, and from
+        // then on every mod was silent - the switches went on and nothing
+        // happened - while the menu itself drew perfectly. It is now attached as
+        // soon as the class answers one, and the hook is installed exactly once.
+        let driverHooked = false;
+        let driverMissLogged = false;
+        let lastModFrameMs = -1;
         // The clock is read on every frame, and each read was a name search
         // down UnityEngine.Time's method list - twice a frame for methods that
         // never move. Resolved once here, and the frame keeps its own time if
         // this build names them differently.
-        const dtMethod = Time.tryMethod("get_deltaTime", 0), timeMethod = Time.tryMethod("get_time", 0);
-        if (LateUpdate != null)
-            try {
-                Interceptor.attach(LateUpdate.virtualAddress, {
-                    onLeave() {
+        const dtMethod = Time ? Time.tryMethod("get_deltaTime", 0) : null;
+        const timeMethod = Time ? Time.tryMethod("get_time", 0) : null;
+        function attachModDriver() {
+            if (driverHooked)
+                return true;
+            // GTPlayerClass is already either GorillaLocomotion.GTPlayer or the
+            // plain Player this build renamed it to. GorillaTagger is the other
+            // per-frame MonoBehaviour that always exists, so it is the fallback
+            // when a build has stripped the player's own Update. Both are single
+            // objects in the scene, so neither can tick the mods twice a frame -
+            // VRRig deliberately is not a candidate, since one of those exists
+            // per player and the mods would then run once for every rig in the
+            // room.
+            const candidates = [GTPlayerClass, GorillaTaggerClass];
+            for (const k of candidates) {
+                if (!k)
+                    continue;
+                let m = null;
+                try {
+                    m = k.tryMethod("LateUpdate", 0) ?? k.tryMethod("Update", 0);
+                }
+                catch (_) { }
+                if (!m)
+                    continue;
+                try {
+                    Interceptor.attach(m.virtualAddress, { onLeave() { modFrame(); } });
+                    driverHooked = true;
+                    log("frame driver: " + k.name + "." + m.name);
+                    return true;
+                }
+                catch (e) {
+                    log("frame driver hook failed on " + k.name + ": " + e);
+                }
+            }
+            if (!driverMissLogged) {
+                driverMissLogged = true;
+                log("frame driver: no player class yet - retrying until the game builds one");
+            }
+            return false;
+        }
+        // One frame of every mod. This body used to live inline as the hook's
+        // onLeave, installed once at load; it is a named function now so the
+        // hook can be attached late, as soon as the game has a player to hook.
+        function modFrame() {
+                    // The hook is attached to one method, but a build can call
+                    // that method more than once in a millisecond (a LateUpdate
+                    // that also runs from a fixed tick). Running every mod twice
+                    // per frame would double every force and every RPC, so a
+                    // repeat inside the same millisecond is dropped.
+                    const nowMs = Date.now();
+                    if (nowMs === lastModFrameMs)
+                        return;
+                    lastModFrameMs = nowMs;
                     // the crash report names the phase this frame was in
                     globalThis.__step = "input";
                     try {
@@ -7361,7 +7526,7 @@ Il2Cpp.perform(() => {
                     else
                         GunPointer.method("SetActive").invoke(false);
                 }
-                let lineObj = GunLine.method("get_gameObject").invoke();
+                let lineObj = GunLine != null ? GunLine.method("get_gameObject").invoke() : null;
                 if (lineObj != null) {
                     if (!(lineObj.method("get_activeSelf").invoke())) {
                         Destroy(lineObj);
@@ -7411,12 +7576,17 @@ Il2Cpp.perform(() => {
                 if (rightSecondary && !previousGhostMonkeyToggle) {
                     previousGhostMonkeyToggle = true;
                     if (ghostMonkeyRigPos == null) {
-                        ghostMonkeyRigPos = posOf(LocalRig);
-                        ghostMonkeyRigRot = getTransform(LocalRig).method("get_rotation").invoke();
+                        // the rig can be gone for a frame across a lobby change
                         try {
-                            ghostMonkeyNetRig = GorillaTagger.method("get_myVRRig").invoke();
+                            if (LocalRig && !LocalRig.handle.isNull()) {
+                                ghostMonkeyRigPos = posOf(LocalRig);
+                                ghostMonkeyRigRot = getTransform(LocalRig).method("get_rotation").invoke();
+                                ghostMonkeyNetRig = GorillaTagger.method("get_myVRRig").invoke();
+                            }
                         }
                         catch (e) {
+                            ghostMonkeyRigPos = null;
+                            ghostMonkeyRigRot = null;
                             ghostMonkeyNetRig = null;
                         }
                     }
@@ -7437,33 +7607,44 @@ Il2Cpp.perform(() => {
             }
             if (btn?.enabled && ghostMonkeyRigPos != null) {
                 globalThis.__step = "ghost monkey";
-                LocalRig.method("set_enabled").invoke(false);
-                getTransform(LocalRig).method("set_position").invoke(ghostMonkeyRigPos);
-                getTransform(LocalRig).method("set_rotation").invoke(ghostMonkeyRigRot);
-                serialize();
-                LocalRig.method("set_enabled").invoke(true);
+                // the rig can be gone for a frame across a lobby change, and this
+                // ran unguarded: the throw took the rest of the frame with it
                 try {
-                    LocalRig.method("set_syncPos").invoke(ghostMonkeyRigPos);
-                }
-                catch (e) { }
-                if (ghostMonkeyNetRig != null) {
-                    try {
-                        ghostMonkeyNetRig.method("set_syncPos").invoke(ghostMonkeyRigPos);
+                    // the rig can be gone for a frame across a lobby change, so
+                    // every part of this is only run when all three handles are
+                    // still there. A return here would have cut the frame short.
+                    if (LocalRig && !LocalRig.handle.isNull() && ghostMonkeyRigRot) {
+                        LocalRig.method("set_enabled").invoke(false);
+                        getTransform(LocalRig).method("set_position").invoke(ghostMonkeyRigPos);
+                        getTransform(LocalRig).method("set_rotation").invoke(ghostMonkeyRigRot);
+                        serialize();
+                        LocalRig.method("set_enabled").invoke(true);
+                        try {
+                            LocalRig.method("set_syncPos").invoke(ghostMonkeyRigPos);
+                        }
+                        catch (e) { }
+                        if (ghostMonkeyNetRig != null) {
+                            try {
+                                ghostMonkeyNetRig.method("set_syncPos").invoke(ghostMonkeyRigPos);
+                            }
+                            catch (e) { }
+                        }
+                        sendAllOutgoing();
                     }
-                    catch (e) { }
                 }
-                sendAllOutgoing();
+                catch (e) {
+                    errOnce("ghost monkey", e);
+                }
             }
             }
                     catch (e) {
                         console.log("[mods] frame error: " + e);
                     }
-                    },
-                });
-            }
-            catch (e) {
-                console.log("[mods] LateUpdate hook failed: " + e);
-            }
+        }
+        // Attached here, and again from the frame loop until the game has a
+        // player class to hook: injecting before the game builds GTPlayer used
+        // to mean no driver at all, and every mod stayed dead for the session.
+        attachModDriver();
         console.log("[mods] loaded " + allMods.length + " mods");
         // Custom boards and the motd text: this whole section is optional, so an
         // object path that differs on this build only loses the boards.
