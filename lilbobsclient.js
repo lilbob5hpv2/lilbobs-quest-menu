@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.3";
+const CLIENT_VERSION = "1.8.4";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3507,18 +3507,31 @@ Il2Cpp.perform(() => {
                 if (!made || made.isNull())
                     return false;
                 getTransform(made).method("set_position").invoke(pos);
+                // the clone's own throwable is launched, when this build has
+                // a call for it - the call sits on the component, not on the
+                // object, and a throw with 3 arguments is tried before one
+                // with a single velocity
                 let launched = false;
-                for (const name of ["Launch", "Throw", "Shoot"]) {
-                    try {
-                        const m = snowball.cls.method(name, 3);
-                        if (!m)
-                            continue;
-                        m.invoke(made, vel, false, true);
-                        launched = true;
-                        break;
+                try {
+                    const comp = made.method("GetComponent", 1).inflate(snowball.cls).invoke();
+                    if (comp && !comp.isNull()) {
+                        for (const argc of [3, 1]) {
+                            try {
+                                const m = comp.method("Launch", argc);
+                                if (!m)
+                                    continue;
+                                if (argc === 3)
+                                    m.invoke(vel, false, true);
+                                else
+                                    m.invoke(vel);
+                                launched = true;
+                                break;
+                            }
+                            catch (_) { }
+                        }
                     }
-                    catch (_) { }
                 }
+                catch (_) { }
                 if (!launched) {
                     const rb = made.method("GetComponent", 1).inflate(Rigidbody).invoke();
                     if (rb && !rb.isNull())
