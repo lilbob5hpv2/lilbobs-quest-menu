@@ -177,4 +177,7 @@ The array is read the way the rest of the script reads one now, it says
 and `SnowballThrowable` were found, how many makers are in the room, and
 whether the hooks are in — that line is what names the missing half.
 
-Load it in Frida, then press the menu button as usual.
+Download the release's **`Lilbobsclient.js`** below and load it with Frida. It is
+the same script as before - only the download is named that now. Every release
+from v1.11.4 on carries that name; the ones before it were uploaded as
+`lilbobsclient.js`.

@@ -61,7 +61,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v${{ steps.v.outputs.version }}" lilbobsclient.js \
+          # the asset is uploaded as Lilbobsclient.js: name#path renames it, so
+          # the download is called what the menu calls itself, and the file in
+          # the repository keeps its own name
+          gh release create "v${{ steps.v.outputs.version }}" 'Lilbobsclient.js#lilbobsclient.js' \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "lilbobs quest menu v${{ steps.v.outputs.version }}" \
