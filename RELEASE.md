@@ -341,3 +341,24 @@ class's method list says nothing about the class it derives from, and a throw
 is as likely to sit on the throwable's base - so the search walks the class
 and its parents, keeps one argument (a velocity alone, the one that can be
 aimed) first, then two and three, and a throw that takes no velocity last.
+
+
+**Server-sided snowballs: the game's own throw event is what is sent now.** A
+snowball in the hand carries its own throw event, and the game sends that
+event on a channel the whole room listens to - every client builds the same
+snowball from it. That is the only thing that puts a real snowball in front of
+everyone, so the mods raise that event themselves, in the game's own shape and
+order: the event's own id, the place, the velocity and the projectile index,
+on `PhotonEvent.PHOTON_EVENT_CODE` with `ReceiverGroup.All` and
+`SendOptions.SendReliable`.
+
+- **Snowballs Info** now prints `server N` (how many went out as the game's own
+  event) and `event <code>` (the channel, or `NONE`), so one line says whether
+  the room is seeing them,
+- when the event cannot be built, nothing is sent at all - a failure is silent
+  here rather than an error in someone else's event handler - and the throw
+  falls back to the game's own method, then its cloned snowball, then the
+  pooled projectile, and our own ball only last.
+
+**Snowball Spam sends that same server-sided throw from the palm**, on the
+right trigger, every 0.15 s, with no beam and no aim.

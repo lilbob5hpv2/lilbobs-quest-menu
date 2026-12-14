@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.16";
+const CLIENT_VERSION = "1.11.17";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3795,6 +3795,7 @@ Il2Cpp.perform(() => {
             throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
             hash: null, made: 0, own: 0, last: [], balls: [], sized: {}, funFrame: -1, spamNext: 0,
             throwCalls: null, gameThrows: 0,
+            eventCode: undefined, raiseOptions: undefined, sendOptions: undefined, netThrows: 0,
             on: false, next: 0, said: "",
         };
         function snowballThrowableClass() {
@@ -4035,17 +4036,139 @@ Il2Cpp.perform(() => {
             }
             return null;
         }
-        // One snowball, thrown: the game's own throw first, which is the one
-        // the server relays and every client renders - a real snowball, not a
-        // copy of the client's. The game's snowball is cloned when this build
-        // has no such call, the pooled projectile after that, and a ball of the
-        // client's only when there is nothing of the game's to throw at all.
+        // ---- the throw the game itself sends ---------------------------------
+        // A snowball is server-sided when the game raises its own throw event:
+        // the snowball in the hand carries that event, the client sends it on
+        // a channel the whole room listens to, and every client builds the
+        // same snowball from it. That is the only thing that puts a real
+        // snowball in front of everyone - a clone or a pooled object is this
+        // client's alone by nature.
+        //   The shape is the game's own, in the game's order: the event's own
+        // id, the place, the velocity and the projectile index. A client that
+        // cannot build it sends nothing at all, so a failure here is silent
+        // rather than something in the room's event handler.
+        const snowballIntClass = (() => {
+            try {
+                return Il2Cpp.corlib.class("System.Int32");
+            }
+            catch (_) {
+                return null;
+            }
+        })();
+        function snowballEventCode() {
+            if (snowball.eventCode !== undefined)
+                return snowball.eventCode;
+            snowball.eventCode = null;
+            try {
+                const k = findClassEndingWith("PhotonEvent") ?? clsAny(AssemblyCSharp, "PhotonEvent");
+                if (k)
+                    snowball.eventCode = Number(k.field("PHOTON_EVENT_CODE").value);
+            }
+            catch (_) { }
+            console.log("[Lilbobs] snowball event code: " +
+                (snowball.eventCode === null ? "none in this build" : snowball.eventCode));
+            return snowball.eventCode;
+        }
+        function snowballBoxVector(p) {
+            const mem = Memory.alloc(12);
+            mem.writeFloat(p[0]);
+            mem.add(4).writeFloat(p[1]);
+            mem.add(8).writeFloat(p[2]);
+            return new Il2Cpp.ValueType(mem, Vector3.type).box();
+        }
+        function snowballBoxInt(v) {
+            if (!snowballIntClass)
+                return v;
+            const mem = Memory.alloc(4);
+            mem.writeS32(v | 0);
+            return new Il2Cpp.ValueType(mem, snowballIntClass.type).box();
+        }
+        function snowballRaiseOptions() {
+            if (snowball.raiseOptions !== undefined)
+                return snowball.raiseOptions;
+            snowball.raiseOptions = null;
+            try {
+                const k = clsAny(PhotonUnityNetworking, "Photon.Realtime.RaiseEventOptions")
+                    ?? findClassEndingWith("RaiseEventOptions");
+                if (k) {
+                    const o = k.new();
+                    if (o && !o.isNull()) {
+                        // ReceiverGroup.All: the whole room, this client too,
+                        // which is what a snowball has to reach
+                        try {
+                            o.field("Receivers").value = 1;
+                        }
+                        catch (_) { }
+                        snowball.raiseOptions = o;
+                    }
+                }
+            }
+            catch (e) {
+                errOnce("snowball options", e);
+            }
+            return snowball.raiseOptions;
+        }
+        function snowballSendOptions() {
+            if (snowball.sendOptions !== undefined)
+                return snowball.sendOptions;
+            snowball.sendOptions = null;
+            try {
+                const k = clsAny(PhotonUnityNetworking, "Photon.Realtime.SendOptions")
+                    ?? findClassEndingWith("SendOptions");
+                if (k)
+                    snowball.sendOptions = k.field("SendReliable").value;
+            }
+            catch (e) {
+                errOnce("snowball send options", e);
+            }
+            return snowball.sendOptions;
+        }
+        function snowballNetworkThrow(t, pos, vel) {
+            try {
+                const code = snowballEventCode();
+                if (code === null)
+                    return false;
+                const ev = t.field("snowballThrowEvent").value;
+                if (!ev || ev.isNull())
+                    return false;
+                const id = Number(ev.field("_eventId").value);
+                if (!id)
+                    return false;
+                const opts = snowballRaiseOptions();
+                const send = snowballSendOptions();
+                const p = photonNet();
+                if (!opts || !send || !p)
+                    return false;
+                const payload = Il2Cpp.array(SystemObject, [
+                    snowballBoxInt(id),
+                    snowballBoxVector(pos),
+                    snowballBoxVector(vel),
+                    snowballBoxInt(snowball.made),
+                ]);
+                p.method("RaiseEvent", 4).invoke(code, payload, opts, send);
+                snowball.netThrows++;
+                return true;
+            }
+            catch (e) {
+                errOnce("snowball networked", e);
+                return false;
+            }
+        }
+        // One snowball, thrown: the game's own event first, so it is a real
+        // server-sided snowball that the whole room renders. The game's own
+        // throw method next, when this build has one, then the game's snowball
+        // cloned, then its pooled projectile, and a ball of the client's only
+        // when there is nothing of the game's to throw at all.
         function snowballThrow(pos, vel) {
             const t = snowballOnHand(false) ?? snowballOnHand(true);
             if (t) {
                 // the snowball has to be the one in the hand for the game's
                 // own throw: it is switched on first, then thrown
                 snowballShow(t, true);
+                if (snowballNetworkThrow(t, pos, vel)) {
+                    snowball.made++;
+                    return true;
+                }
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.made++;
                     snowball.gameThrows++;
@@ -4221,7 +4344,8 @@ Il2Cpp.perform(() => {
             const calls = r ? snowballThrowCalls(r) : [];
             return "right " + (r ? "snowball" : "none") + ", left " + (l ? "snowball" : "none") +
                 ", throw " + (calls.length ? calls.map(m => m.name + "/" + m.parameterCount).join("+") : "NONE") +
-                ", class " + (snowballThrowableClass() ? "yes" : "NO") +
+                ", server " + snowball.netThrows +
+                ", event " + (snowball.eventCode === null ? "NONE" : snowball.eventCode) +
                 ", game " + snowball.gameThrows + ", own " + snowball.own;
         }
         function snowballAim() {
@@ -7276,7 +7400,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Spam",
                 isTogglable: true,
-                toolTip: "Hold the right trigger: the game's own snowball leaves your right hand every 0.15 s, straight out of the palm. No beam and no aim - a throw from the hand, so everyone in the room sees it.",
+                toolTip: "Hold the right trigger: the game's own snowball leaves your right hand every 0.15 s, straight out of the palm, and the game's own throw event is sent - so the whole room sees it.",
                 method: () => {
                     if (!rightTrigger || time < snowball.spamNext)
                         return;
