@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.9";
+const CLIENT_VERSION = "1.8.0";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4576,7 +4576,260 @@ Il2Cpp.perform(() => {
             // running the menu will see each other's equipped cosmetics.
             // Anyone not running the menu sees nothing unusual.
             // ────────────────────────────────────────────────────────────────────
-            // ---- full cosmetic catalogue (all standard GT cosmetic IDs) --------
+            // ---- server-sided cosmetics ------------------------------------------
+        // The game's own cosmetics controller holds what your account has
+        // unlocked, and it writes the worn set into your Photon player
+        // properties - which is what every other player renders on your rig.
+        // Filling the list it keeps and asking it to update is what the game
+        // itself does when you buy a cosmetic: nothing is sent to PlayFab, so
+        // this does not unlock them on the account, but the game treats every
+        // one as owned and everyone sees what you wear.
+        //
+        // The choice is saved in PlayerPrefs and applied again on the next
+        // launch and every few seconds after that, so it is still on after the
+        // game is restarted - as far as anything that runs on this device can.
+        const CosmeticsControllerClass = clsAny(AssemblyCSharp, "CosmeticsController");
+        const allCosmetics = { on: false, next: 0, saved: undefined, hooked: false, said: 0 };
+        // the saved choice is applied once, on the first frame the game's
+        // cosmetics controller exists - and only then is it called done
+        let allCosmeticsBootDone = false;
+        function cosmeticsController() {
+            if (!CosmeticsControllerClass)
+                return null;
+            for (const name of ["instance", "Instance"]) {
+                try {
+                    const c = CosmeticsControllerClass.field(name).value;
+                    if (c && !c.isNull())
+                        return c;
+                }
+                catch (_) { }
+            }
+            try {
+                const c = Object.method("FindObjectOfType")?.inflate(CosmeticsControllerClass)?.invoke();
+                if (c && !c.isNull())
+                    return c;
+            }
+            catch (_) { }
+            return null;
+        }
+        function cosmeticsUnlockedField(cc) {
+            for (const name of ["unlockedCosmetics", "unlockedItems", "unlocked"]) {
+                try {
+                    const list = cc.field(name).value;
+                    if (list && !list.isNull() && list.method("get_Count", 0))
+                        return { name, list };
+                }
+                catch (_) { }
+            }
+            return null;
+        }
+        // Every cosmetic this build knows, off the controller itself.
+        function cosmeticsCatalogue(cc) {
+            for (const name of ["allCosmetics", "cosmetics", "allItems"]) {
+                try {
+                    const list = cc.field(name).value;
+                    if (list && !list.isNull() && list.method("get_Count", 0))
+                        return list;
+                }
+                catch (_) { }
+            }
+            return null;
+        }
+        // Every method the controller answers "is this unlocked" with, hooked to
+        // answer yes: the wardrobe asks this for each item it draws, so the
+        // window between a join and the list being filled again shows them too.
+        function unlockAllHook(on) {
+            if (!CosmeticsControllerClass)
+                return 0;
+            if (allCosmetics.hooked) {
+                // the hook answers from the flag, so it is left in place and
+                // never reverted: reverting a replaced body leaves the
+                // trampoline it installed behind
+                return 1;
+            }
+            allCosmetics.hooked = true;
+            let hooked = 0;
+            try {
+                for (const m of CosmeticsControllerClass.methods) {
+                    if (!/is ?item ?unlocked|isunlocked|can ?try ?on|canwear|checkif/i.test(m.name))
+                        continue;
+                    if (m.parameterCount > 1)
+                        continue;
+                    try {
+                        const orig = m.implementation;
+                        m.implementation = function (...args) {
+                            if (allCosmetics.on)
+                                return true;
+                            return orig.apply(this, args);
+                        };
+                        hooked++;
+                    }
+                    catch (_) { }
+                }
+            }
+            catch (_) { }
+            console.log("[Lilbobs] all cosmetics: " + hooked + " unlock call(s) hooked");
+            return hooked;
+        }
+        function unlockAllCosmetics() {
+            const cc = cosmeticsController();
+            if (!cc) {
+                console.log("[Lilbobs] all cosmetics: no CosmeticsController in this build");
+                return 0;
+            }
+            const all = cosmeticsCatalogue(cc);
+            if (!all) {
+                console.log("[Lilbobs] all cosmetics: no catalogue in this build");
+                return 0;
+            }
+            const count = all.method("get_Count", 0).invoke();
+            const field = cosmeticsUnlockedField(cc);
+            if (field) {
+                // the list as it was is kept for switching it off, and a new
+                // one is filled with everything
+                if (allCosmetics.saved === undefined)
+                    allCosmetics.saved = holdObj(field.list);
+                let list = null;
+                try {
+                    list = CosmeticsControllerClass.field(field.name).value;
+                }
+                catch (_) { }
+                if (list && !list.isNull()) {
+                    try {
+                        list.method("Clear", 0).invoke();
+                    }
+                    catch (_) { }
+                    for (let i = 0; i < count; i++) {
+                        try {
+                            list.method("Add", 1).invoke(all.get(i));
+                        }
+                        catch (_) { }
+                    }
+                }
+            }
+            else {
+                // no list to fill: each item is marked as unlocked instead
+                for (let i = 0; i < count; i++) {
+                    try {
+                        all.get(i).field("isUnlocked").value = true;
+                    }
+                    catch (_) { }
+                }
+            }
+            for (const name of ["UpdateWearableState", "UpdateCosmetics", "SaveCosmetics"]) {
+                try {
+                    cc.method(name, 0).invoke();
+                }
+                catch (_) { }
+            }
+            if (count !== allCosmetics.said) {
+                allCosmetics.said = count;
+                console.log("[Lilbobs] all cosmetics: " + count + " cosmetic(s) unlocked" +
+                    (field ? " in " + field.name : " by item"));
+            }
+            return count;
+        }
+        // Off: the list the game had is put back, as far as it was kept.
+        function unlockAllRestore() {
+            unlockAllHook(false);
+            const cc = cosmeticsController();
+            const field = cc ? cosmeticsUnlockedField(cc) : null;
+            if (cc && field && allCosmetics.saved !== undefined) {
+                try {
+                    cc.field(field.name).value = allCosmetics.saved;
+                }
+                catch (_) { }
+                for (const name of ["UpdateWearableState", "UpdateCosmetics"]) {
+                    try {
+                        cc.method(name, 0).invoke();
+                    }
+                    catch (_) { }
+                }
+            }
+            allCosmetics.saved = undefined;
+            allCosmetics.said = 0;
+        }
+        // The upkeep: the game refills this list from the account after a join
+        // or a purchase, so it is filled again every five seconds while it is
+        // on, and once at the start if it was saved on.
+        function allCosmeticsTick() {
+            if (!allCosmetics.on)
+                return;
+            if (time < allCosmetics.next)
+                return;
+            allCosmetics.next = time + 5.0;
+            unlockAllCosmetics();
+        }
+        function allCosmeticsBoot() {
+            if (allCosmeticsBootDone)
+                return;
+            if (!allCosmeticsSaved())
+                return;
+            // the controller is built a few frames in: the saved choice is
+            // applied once it is there, so it is on again after a restart
+            if (!cosmeticsController())
+                return;
+            allCosmeticsBootDone = true;
+            allCosmetics.on = true;
+            allCosmetics.next = 0;
+            unlockAllHook(true);
+            const n = unlockAllCosmetics();
+            console.log("[Lilbobs] all cosmetics: saved choice restored, " + n + " cosmetic(s)");
+            sendNotification("All cosmetics: saved choice restored", false, 4);
+        }
+        function allCosmeticsSaved() {
+            try {
+                return PlayerPrefs.method("GetInt", 2).invoke(Il2Cpp.string("lilbobs_all_cosmetics"), 0) === 1;
+            }
+            catch (_) {
+                return false;
+            }
+        }
+        function allCosmeticsSave(on) {
+            try {
+                PlayerPrefs.method("SetInt", 2).invoke(Il2Cpp.string("lilbobs_all_cosmetics"), on ? 1 : 0);
+                PlayerPrefs.method("Save").invoke();
+            }
+            catch (_) { }
+        }
+        // ---- full cosmetic catalogue (all standard GT cosmetic IDs) --------
+        new ButtonInfo({
+            buttonText: "All Cosmetics (Server)",
+            isTogglable: true,
+            toolTip: "The game treats every cosmetic as unlocked and sends what you wear to the room, so everyone sees it. Not a PlayFab unlock - the account is unchanged. Saved: it is applied again after a restart.",
+            enableMethod: () => {
+                allCosmetics.on = true;
+                allCosmetics.next = 0;
+                allCosmeticsSave(true);
+                unlockAllHook(true);
+                const n = unlockAllCosmetics();
+                sendNotification(n ? "All cosmetics: " + n + " (server-sided)" : "All cosmetics: no catalogue here", n ? 4 : 8);
+            },
+            disableMethod: () => {
+                allCosmetics.on = false;
+                allCosmeticsSave(false);
+                unlockAllRestore();
+                sendNotification("All cosmetics off");
+            },
+            method: () => { },
+        }),
+        new ButtonInfo({
+            buttonText: "All Cosmetics Info",
+            isTogglable: false,
+            toolTip: "Says whether the cosmetics controller and its catalogue were found, how many it knows, and whether the unlock is on and saved.",
+            method: () => {
+                const cc = cosmeticsController();
+                const all = cc ? cosmeticsCatalogue(cc) : null;
+                const n = all ? Number(all.method("get_Count", 0).invoke()) : 0;
+                const msg = (cc ? "controller" : "NO controller") + ", " + (all ? n + " cosmetic(s)" : "NO catalogue") +
+                    ", " + (allCosmetics.on ? "on" : "off") +
+                    (allCosmetics.on ? (allCosmetics.saved !== undefined ? ", original kept" : ", original not kept") : "") +
+                    (allCosmeticsSaved() ? ", saved" : ", not saved");
+                console.log("[Lilbobs] all cosmetics: " + msg);
+                sendNotification(msg, false, 10);
+            },
+        }),
+        // ---- full cosmetic catalogue (all standard GT cosmetic IDs) --------
             // Hat / head slot
             ...[
                 ["CS_Hat_Birthday", "Birthday Hat"],
@@ -9039,6 +9292,15 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("tag all", e);
+            }
+            // the saved "All Cosmetics (Server)" choice, applied once
+            globalThis.__step = "all cosmetics";
+            try {
+                allCosmeticsBoot();
+                allCosmeticsTick();
+            }
+            catch (e) {
+                errOnce("all cosmetics", e);
             }
             // the host kept, and the room kept closed (Anti Ban)
             globalThis.__step = "lockdown";

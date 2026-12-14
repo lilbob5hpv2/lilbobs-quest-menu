@@ -1,37 +1,35 @@
-The report watch asks every class this build keeps a board on, drops the panel
-that sits on you, and reaches twice as far. Download `lilbobsclient.js` below
-and load it with Frida.
+The whole cosmetic catalogue can be unlocked the way the game keeps it,
+saved across restarts. Download `lilbobsclient.js` below and load it with
+Frida.
 
-**Why Board Watch and Anti Report did nothing.** The watch was reduced to
-asking **one** class for the board - `GorillaReportButton` - and on your build
-that class has no instances, so no anchor was ever found and nothing could
-fire. The single point your old log showed came from the walk over every
-report class, and that walk was removed when the lag was fixed.
+**New: All Cosmetics (Server)** in the cosmetics category. It fills the list
+the game's own cosmetics controller keeps for the wardrobe and asks it to
+update:
 
-Now:
+- the controller's whole catalogue is read from the game itself,
+- the **unlocked list is filled with every cosmetic** and the controller is
+  asked to update, exactly as it does when you buy one,
+- every "is this unlocked / can I wear it" call on the controller answers
+  **yes** while the toggle is on (and the real answer when it is off - the
+  hook is never reverted, since reverting a replaced body leaves the
+  trampoline it installed behind),
+- so the wardrobe shows everything owned and **other players see what you
+  wear**, because the game writes your worn set into your Photon player
+  properties itself.
 
-- every class this build could carry a board on is asked: the button, the
-  scoreboard, `GorillaScoreboardTotalUpdater`, `GorillaMetaReport`, and every
-  class with "scoreboard" or "report" in its name - resolved **once**,
-- an object of one of them within **0.8 m of your own hands** is dropped: that
-  is a panel on you, not a board in the room, and watching it is why the old
-  point fired at random. Your head is not used for that - a board you are
-  standing at is often a metre from it.
-- a class that answers nothing twice is skipped, and every tenth scan all of
-  them are asked again, so a board that appears once the room fills up is
-  still found,
-- the reach is **twice what it was**: hands 1.0 m, head 1.2 m, chest 1.6 m.
-  The chest is the rig lifted 1.25 m, so a player standing at the board is
-  inside it.
+**It is saved**, not lost on a restart: the choice goes into `PlayerPrefs`,
+and it is applied again on the first frame the controller exists in the next
+launch, then kept alive every five seconds (the game refills that list from
+your account after a join or a purchase).
 
-**The log now names the anchor.** Each class that has objects says
-`[mods] anti report: NAME -> N object(s)` once, and each scan says
-`[mods] anti report: N report button(s), first at x, y, z`. Report Watch Info
-shows the same. If it says `0 button(s)`, that line is what tells me the board
-is not a `GorillaReportButton` object on your build - paste those two lines.
+**All Cosmetics Info** says whether the controller and its catalogue were
+found, how many cosmetics it knows, and whether the toggle is on, kept and
+saved - that line is what tells a build where the controller is named
+otherwise.
 
-**Everything else is in:** the forced kick-out, the host-first kick queue, the
-beam aim, the Tag Gun's one-flush tagging, the no-clip fly, the soundboard
-fixes.
+**Honest about "server-sided":** nothing is sent to PlayFab, so the cosmetics
+are not unlocked *on your account* - that is a server operation a client mod
+cannot make. What this does is make the game treat every one of them as owned
+while the menu runs, and it applies itself again after the game is restarted.
 
 Load it in Frida, then press the menu button as usual.
