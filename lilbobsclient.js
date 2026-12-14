@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.7";
+const CLIENT_VERSION = "1.6.8";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -6077,14 +6077,20 @@ Il2Cpp.perform(() => {
         // bytes a sample, this is the ceiling on what pressing a sound can ask
         // the app for.
         const SOUND_MAX_SAMPLES = 4000000;
-        // Samples a frame: a few tenths of a millisecond at this size, so a
-        // track loads without a hitch in the game. At 128k a frame a longer
-        // track was still a visible stutter on every frame it loaded on, which
-        // is what was felt as "lag as soon as I play a sound".
-        const WAV_BLOCK = 1 << 14;
+        // Samples a frame. The block grows with the track, so a load is over in
+        // about a second even for a long file and the per-frame cost stays at a
+        // fraction of a millisecond: at most 64 blocks a pass, 16k to 64k
+        // samples each. A sound of a few seconds is a handful of frames.
+        const WAV_BLOCK_MIN = 1 << 14;
+        const WAV_BLOCK_MAX = 1 << 16;
+        const WAV_BLOCK_COUNT = 64;
+        function soundBlockSize(total) {
+            const want = Math.ceil((total || 0) / WAV_BLOCK_COUNT);
+            return Math.max(WAV_BLOCK_MIN, Math.min(WAV_BLOCK_MAX, want || WAV_BLOCK_MIN));
+        }
         const soundJob = {
             phase: "", local: false, name: "", path: "", info: null,
-            clip: null, arr: null, base: null, frames: 0, channels: 1, total: 0, pos: 0,
+            clip: null, arr: null, base: null, frames: 0, channels: 1, total: 0, pos: 0, block: 0,
             peak: 0, sumSq: 0, rms: 0, gain: 1, seconds: 0, tmp: null,
             wantVoice: false, wantMono: false,
             voice: null, voiceArr: null, voiceClipRef: null, voiceRate: 0,
@@ -6110,33 +6116,76 @@ Il2Cpp.perform(() => {
             soundJob.frames = 0;
             soundJob.total = 0;
             soundJob.pos = 0;
+            soundJob.block = 0;
             soundJob.tmp = null;
+        }
+        // One clip let go. The local source is stopped and its clip cleared
+        // first when it is holding this one, so nothing plays a clip that is
+        // being destroyed.
+        function soundJobDrop(clip) {
+            if (!clip || !liveUnity(clip))
+                return;
+            try {
+                if (liveUnity(soundboard.audio)) {
+                    const held = soundboard.audio.method("get_clip").invoke();
+                    if (held && !held.isNull() && held.handle.equals(clip.handle)) {
+                        soundboard.audio.method("Stop", 0).invoke();
+                        soundboard.audio.method("set_clip").invoke(null);
+                    }
+                }
+            }
+            catch (_) { }
+            try {
+                Destroy(clip);
+            }
+            catch (_) { }
+        }
+        // Everything this script was holding for one track is let go here, and
+        // this is the only place that does it. The clip is detached from the
+        // local source and from the recorder before it is destroyed: a clip
+        // that is still on either of them when it is destroyed - or when the
+        // collector takes it back - is a native crash on the next audio
+        // update, which is what killed the app on the third sound in a row.
+        // Before this, a played track's clip was unpinned and left on the
+        // source, so the collector was free to take it while it was playing.
+        function soundboardRelease() {
+            const track = soundboard.trackClip;
+            const voice = soundboard.voiceClip;
+            soundboard.trackClip = null;
+            soundboard.voiceClip = null;
+            soundboard.voiceClipKey = "";
+            soundboard.track = null;
+            soundboard.clip = null;
+            try {
+                if (liveUnity(soundboard.audio)) {
+                    soundboard.audio.method("Stop", 0).invoke();
+                    soundboard.audio.method("set_clip").invoke(null);
+                }
+            }
+            catch (_) { }
+            try {
+                const rec = soundboard.recorder;
+                if (liveUnity(rec))
+                    rec.method("set_AudioClip").invoke(null);
+            }
+            catch (_) { }
+            // only now are they let go, and destroyed
+            for (const c of [track, voice]) {
+                if (!c)
+                    continue;
+                unhold(c);
+                soundJobDrop(c);
+            }
         }
         // A job that is stopped or replaced lets go of everything it was holding:
         // the clip goes back, since nothing plays it, and the samples it was being
         // filled from are unpinned.
         function soundJobCancel() {
-            const job = soundJob;
-            if (job.clip) {
-                if (soundboard.clip && job.clip.handle.equals(soundboard.clip.handle))
-                    soundboard.clip = null;
-                try {
-                    Destroy(job.clip);
-                }
-                catch (_) { }
-            }
-            if (soundboard.voiceClip) {
-                unhold(soundboard.voiceClip);
-                soundboard.voiceClip = null;
-                soundboard.voiceClipKey = "";
-            }
-            if (soundboard.trackClip && job.clip && soundboard.trackClip.handle.equals(job.clip.handle)) {
-                unhold(soundboard.trackClip);
-                soundboard.trackClip = null;
-                soundboard.track = null;
-            }
-            soundPrepared = null;
+            const clip = soundJob.clip;
             soundJobClear();
+            soundboardRelease();
+            soundJobDrop(clip);
+            soundPrepared = null;
         }
         // Start decoding a wav into its own clip, one block per frame. A file
         // that is not a wav answers false, so another loader still gets tried.
@@ -6187,6 +6236,9 @@ Il2Cpp.perform(() => {
                 job.frames = frames;
                 job.channels = info.channels;
                 job.total = frames * info.channels;
+                // the block grows with the track: a short sound is a few blocks,
+                // a long one is still about a second of loading
+                job.block = soundBlockSize(job.total);
                 job.pos = 0;
                 job.peak = 0;
                 job.sumSq = 0;
@@ -6202,7 +6254,7 @@ Il2Cpp.perform(() => {
                 soundboard.status = "loading " + name;
                 console.log("[soundboard] decode: " + name + " " + job.seconds.toFixed(1) + "s, " +
                     frames + " x" + info.channels + " at " + info.rate + " Hz, " +
-                    Math.ceil(job.total / WAV_BLOCK) + " blocks");
+                    Math.ceil(job.total / (job.block || WAV_BLOCK_MIN)) + " blocks");
                 return true;
             }
             catch (e) {
@@ -6221,7 +6273,7 @@ Il2Cpp.perform(() => {
             const left = job.total - job.pos;
             if (left <= 0)
                 return true;
-            let n = Math.min(WAV_BLOCK, left);
+            let n = Math.min(job.block || WAV_BLOCK_MIN, left);
             if (n < left)
                 n -= n % ch;                // a block never splits a frame
             if (n <= 0) { job.pos = job.total; return true; }
@@ -6234,7 +6286,7 @@ Il2Cpp.perform(() => {
             if (got * ch < n)
                 n = got * ch;
             if (!job.tmp)
-                job.tmp = new Float32Array(WAV_BLOCK + 8);
+                job.tmp = new Float32Array(WAV_BLOCK_MAX + 8);
             const tmp = job.tmp;
             let peak = job.peak, sumSq = job.sumSq;
             const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -6284,7 +6336,7 @@ Il2Cpp.perform(() => {
             const left = dest.frames - dest.pos;
             if (left <= 0)
                 return true;
-            const n = Math.min(WAV_BLOCK, left);
+            const n = Math.min(job.block || WAV_BLOCK_MIN, left);
             const ratio = srcRate / rate;
             const p0 = dest.pos * ratio;
             const p1 = (dest.pos + n - 1) * ratio + 1;
@@ -6364,7 +6416,7 @@ Il2Cpp.perform(() => {
                 gain *= soundboard.volume;
                 job.voiceGain = gain;
                 console.log("[soundboard] voice: " + frames + " frames x" + fmt.channels + " at " + fmt.rate +
-                    " Hz, level x" + gain.toFixed(2) + " (" + Math.ceil(frames / WAV_BLOCK) + " blocks)");
+                    " Hz, level x" + gain.toFixed(2) + " (" + Math.ceil(frames / (job.block || WAV_BLOCK_MIN)) + " blocks)");
                 return true;
             }
             catch (e) {
@@ -7222,8 +7274,15 @@ Il2Cpp.perform(() => {
                 }
                 packed.base.writeByteArray(out.buffer);
                 voice.method("SetData", 2).invoke(packed.arr, 0);
-                // the earlier one is let go first, or every track played leaves a clip
-                // pinned for the rest of the session
+                // the earlier one is let go first, and it is taken off the
+                // recorder before that: a clip the recorder still holds when
+                // the collector takes it back is a crash, not a warning
+                try {
+                    const oldRec = soundboard.recorder;
+                    if (liveUnity(oldRec))
+                        oldRec.method("set_AudioClip").invoke(null);
+                }
+                catch (_) { }
                 unhold(soundboard.voiceClip);
                 soundboard.voiceClip = holdObj(voice);
                 soundboard.voiceClipKey = key;
@@ -7564,15 +7623,11 @@ Il2Cpp.perform(() => {
             soundboard.voiceThresholdOrig = undefined;
             soundboard.until = 0;
             soundboard.request = null;
-            soundboard.clip = null;
-            soundboard.track = null;
-            // the pinned handles of the track that just finished are let go, or every
-            // track played stays in memory for the rest of the session
-            unhold(soundboard.trackClip);
-            unhold(soundboard.voiceClip);
-            soundboard.trackClip = null;
-            soundboard.voiceClip = null;
-            soundboard.voiceClipKey = "";
+            // the track's clips are let go here, after the recorder and the
+            // local source have been given their clip back above: this is the
+            // one place that detaches and destroys them, and it is what keeps
+            // a played track from crashing the app on the third sound
+            soundboardRelease();
             // hand the microphone back to your voice
             if (keepMic) {
                 // the route the user chose is kept for the next track: only the

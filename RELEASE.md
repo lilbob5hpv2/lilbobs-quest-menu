@@ -1,44 +1,35 @@
-The soundboard no longer lags the game when you play a sound, the Volume
-buttons set the level everyone else hears, what plays in your own ears is the
-file itself at a quieter level, and the Kick Gun takes the host before it
-kicks. Download `lilbobsclient.js` below and load it with Frida.
+Playing a song for the third time no longer crashes the app, and a song loads
+in a handful of frames instead of a second and a half. Download
+`lilbobsclient.js` below and load it with Frida.
 
-**Fixed: the lag on play.** The track was decoded, then read back and rewritten
-in a levelling pass, then resampled, in 128k-sample blocks: every frame of a
-load did half a megabyte of native reads, a 128k-sample JS loop and a write,
-which is a visible stutter for the length of it. The levelling pass is gone (the
-clip now holds the file's own samples), the block is a quarter of what it was,
-and a level change no longer rewrites the whole track on the button press - the
-microphone route scales each clip as it copies it instead.
+**Fixed: the crash on the third play.** A played track's clip was unpinned on
+the way out and left on the local AudioSource, so the collector was free to
+take it while it was still playing - and the next audio update died on the
+freed clip. That is why it went after a couple of sounds and not on the first:
+it took a collection to land on the clip that was being played. There is one
+release path now (`soundboardRelease`), and nothing else in the soundboard
+touches a clip's lifetime:
 
-**Changed: what you hear, and what everyone else hears.**
+- the local source is stopped and its clip cleared,
+- the recorder is given a null clip, since a clip there outlives the track too,
+- only then are the track clip and the voice clip unpinned and destroyed,
+- a cancelled decode drops its clip the same way, and the voice clip's
+  replacement clears the recorder before the old one is let go.
 
-- The local monitor plays the file itself, untouched, at a fixed 70%: no
-  levelling up of a quiet recording into your ears, and the +/- buttons never
-  drive it.
-- Volume + / Volume - set the level of the **microphone**, which is what the
-  other players receive. It is applied as the track is written into the mic
-  clip, so a change is heard on the next write instead of on the next track.
-- The microphone route now comes first when it is on, because that is the route
-  the level can be changed on live; the voice channel is the fallback, and its
-  clip is built once per track (a change there lands on the next one).
-- The voice-channel clip is taken from the block-by-block build the decode
-  already made, instead of the whole track being read back and resampled in one
-  call on every play, which was a freeze of its own.
+**Faster: the load.** The block grows with the track instead of being fixed at
+16k: at most 64 blocks a pass, 16k to 64k samples each. A sound of a few
+seconds is now 3 or 4 frames (it was 20 or more), a minute of audio is about a
+second, and the most a frame does is a fraction of a millisecond, so the load
+is quicker without the stutter coming back.
 
-**Fixed: the Kick Gun.** It asked for the host and for the kick in the same
-frame, and PUN refuses a kick from a client that is not already the master - so
-in every lobby the user did not host, nothing happened. One pull now names the
-player, and the kick goes out on the frame the host lands (or the game mode's
-kick RPC on a build that carries one), with a message that says what happened.
-Crash All still tries each player once, now with the same ownership check.
+**Still in this build**
 
-**Also in this build**
-
-- The mic clip is written once per clip length, and the level is one multiply
-  per write over that clip, not a pass over the track.
-- The disconnect quiet from v1.6.6, the real leave and the anti report from
-  v1.6.5, the soundboard memory fixes from v1.6.4 and the mod fixes from
-  v1.6.2 are all still in.
+- You hear the file itself, untouched, at a fixed 70%; the +/- buttons set the
+  level of the microphone, live, as each clip is written.
+- The levelling pass, the whole-track rewrite on a volume press and the
+  one-shot voice-clip rebuild are all gone.
+- The Kick Gun takes the host first and kicks on the frame it lands.
+- The disconnect quiet, the real leave, the anti report, the soundboard memory
+  fixes and the mod fixes from the earlier builds are all still in.
 
 Load it in Frida, then press the menu button as usual.
