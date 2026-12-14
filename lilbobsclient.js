@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.2";
+const CLIENT_VERSION = "1.11.3";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3962,7 +3962,7 @@ Il2Cpp.perform(() => {
         // held ready while you grab. Big Snowballs enlarges the growing
         // snowball with GrowingSnowballThrowable.IncreaseSize(5) as it is
         // created. Both are the game's own calls, so nothing needs the host.
-        const snowballFun = { on: false, big: false, maker: false, grow: false };
+        const snowballFun = { on: false, big: false, maker: false, grow: false, said: false };
         function snowballEquipGrab(left) {
             try {
                 const eq = clsAny(AssemblyCSharp, "EquipmentInteractor");
@@ -4003,9 +4003,13 @@ Il2Cpp.perform(() => {
                                         hand = self.field("handTransform").value;
                                     }
                                     catch (_) { }
-                                    const n = Number(list.method("get_Length", 0).invoke());
+                                    // snowballs is an ARRAY on this build
+                                    // (SnowballThrowable[]), not a List: Get(i)
+                                    // is a List call, and it threw on every
+                                    // frame, which is why nothing happened
+                                    const n = Number(list.length);
                                     for (let i = 0; i < n; i++) {
-                                        const s = list.method("Get", 1).invoke(i);
+                                        const s = list.get(i);
                                         if (!s || s.isNull())
                                             continue;
                                         const go = s.method("get_gameObject").invoke();
@@ -4015,6 +4019,11 @@ Il2Cpp.perform(() => {
                                         if (hand && !hand.isNull()) {
                                             getTransform(s).method("set_position").invoke(hand.method("get_position").invoke());
                                             getTransform(s).method("set_rotation").invoke(hand.method("get_rotation").invoke());
+                                        }
+                                        if (!snowballFun.said) {
+                                            snowballFun.said = true;
+                                            console.log("[Lilbobs] snowballs: in hand (" + n + " in the maker)");
+                                            sendNotification("Snowballs Everywhere: in hand", false, 2);
                                         }
                                         break;
                                     }
@@ -4060,6 +4069,24 @@ Il2Cpp.perform(() => {
                     }
                 }
             }
+        }
+        function snowballsInfo() {
+            const maker = clsAny(AssemblyCSharp, "SnowballMaker");
+            const grow = clsAny(AssemblyCSharp, "GrowingSnowballThrowable");
+            const throwable = clsAny(AssemblyCSharp, "SnowballThrowable");
+            let instances = 0;
+            try {
+                if (maker) {
+                    const all = Object.method("FindObjectsOfType").inflate(maker).invoke();
+                    instances = all ? all.length : 0;
+                }
+            }
+            catch (_) { }
+            return (maker ? maker.name : "NO maker") + ", " +
+                (grow ? grow.name : "NO growing") + ", " +
+                (throwable ? throwable.name : "NO throwable") +
+                ", " + instances + " maker(s) here" +
+                (snowballFun.maker ? ", hooked" : ", not hooked");
         }
         class ButtonInfo {
             constructor(config) {
@@ -6940,6 +6967,16 @@ Il2Cpp.perform(() => {
                         snowballThrow(from, aim ? snowballDirFrom(from, aim, 18) : [0, 6, 0]);
                     }
                     catch (_) { }
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Snowballs Info",
+                isTogglable: false,
+                toolTip: "Says whether the game's own snowball classes were found, how many makers are in the room, and whether the hooks are in. That line names what a snowball mod is missing.",
+                method: () => {
+                    const msg = snowballsInfo();
+                    console.log("[Lilbobs] snowballs info: " + msg);
+                    sendNotification(msg, false, 10);
                 },
             }),
             new ButtonInfo({

@@ -168,4 +168,13 @@ These are the game's own calls, so **nothing here needs the host**:
 Both log when their hook is installed, and a map without snowballs answers
 `no SnowballMaker.PostTick in this build` instead of doing nothing.
 
+**Fixed: the snowball mods never switched a ball on.** The maker's snowballs
+are an **array** (`SnowballThrowable[]`), and the hook read them with `Get(i)`
+— a **List** call — so it threw on every frame and nothing ever happened.
+The array is read the way the rest of the script reads one now, it says
+`[Lilbobs] snowballs: in hand (N in the maker)` the first time it works, and
+**Snowballs Info** prints whether `SnowballMaker`, `GrowingSnowballThrowable`
+and `SnowballThrowable` were found, how many makers are in the room, and
+whether the hooks are in — that line is what names the missing half.
+
 Load it in Frida, then press the menu button as usual.
