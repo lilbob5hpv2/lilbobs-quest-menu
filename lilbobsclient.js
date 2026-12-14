@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.4";
+const CLIENT_VERSION = "1.6.5";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1884,6 +1884,10 @@ Il2Cpp.perform(() => {
         const safetyState = { antiTag: false, noTagUntil: 0 };
         const safetyHands = { L: null, R: null };
         const safetyHooks = { report: [], kick: [], platform: [], ping: [] };
+        // the report hooks are installed once: a room change restarts the mods,
+        // and hooking SendReport again on every restart chained a new hook on
+        // top of the one already there
+        let safetyReportOn = false;
         function safetyLocalPlayer() {
             try {
                 const np = NetworkSystem.method("get_LocalPlayer").invoke();
@@ -1970,19 +1974,36 @@ Il2Cpp.perform(() => {
             safetyHooks[bucket] = [];
         }
         // Blocks the report button before its UI opens, on every class this build
-        // still carries one on.
+        // still carries one on, and drops every report fired from this client.
         // A report goes out through MonkeAgent.SendReport(reason, userId,
         // nickName), which is the call the menu this was ported from blocks.
         // Blocking that is what actually stops a report; the report button only
-        // opens the panel.
+        // opens the panel. A report that names the local player is not only
+        // dropped: this client leaves the room on the spot.
         function safetyAntiReport(on) {
             if (!on) {
+                safetyReportOn = false;
                 safetyUnhook("report");
                 return 0;
             }
+            if (safetyReportOn)
+                return safetyHooks.report.length;
+            safetyReportOn = true;
             let hooked = 0;
             try {
-                if (MonkeAgent && safetyHook("report", MonkeAgent, "SendReport", 3, () => undefined))
+                if (MonkeAgent && safetyHook("report", MonkeAgent, "SendReport", 3, (orig, self, args) => {
+                    let mine = "";
+                    try {
+                        const lp = safetyLocalPlayer();
+                        mine = lp ? String(lp.method("get_UserId", 0).invoke() ?? "") : "";
+                    }
+                    catch (_) { }
+                    const id = String(args[1] ?? "");
+                    console.log("[mods] anti report: a report from this client was dropped");
+                    if (id && mine && id === mine)
+                        antiReportFire("A report on you was sent - left");
+                    return undefined;
+                }))
                     hooked++;
             }
             catch (e) {
@@ -2002,92 +2023,215 @@ Il2Cpp.perform(() => {
             }
             return hooked;
         }
-        // ---- report board watch ---------------------------------------------
-        // Anyone who comes within half a metre of a report board trips the
-        // disconnect, which is the same reaction the board is watched for.
-        const reportWatch = { on: false, points: [], nextScan: 0, radius: 0.5, rigs: [], nextRigs: 0 };
-        function reportWatchScan() {
+        // ---- anti report ----------------------------------------------------
+        // A report is pressed by another player, with their own hand, either on
+        // the board in the room or in the panel that lists the players. Nothing
+        // about that press reaches this client: the report is sent from the
+        // reporting client straight to the server, so the only thing this client
+        // can see is where the other players are. The watch reads every other
+        // player's body, head and both hands, and leaves the room the frame one
+        // of them comes within reach of a report button.
+        const antiReport = {
+            on: false,
+            stay: false,     // armed again after a leave, or switched off (Board Watch)
+            radius: 0.6,     // how close counts: a hand on the button is well inside
+            points: [],      // [x, y, z] of every report button this room has
+            nextScan: 0,     // frameCount the buttons are found again on
+            rigs: [],        // every other player's body, head and hands
+            nextRigs: 0,     // frameCount those are looked up again on
+            lastFire: 0,     // when the last leave was made, so it stays one leave
+            armedAt: 0,      // when the watch was armed, so a restart keeps it
+        };
+        // Every report button in the room. The scoreboard's rows carry one each,
+        // and the board object itself is the fallback on a build that names no
+        // button class.
+        function antiReportScan() {
             const pts = [];
-            // the scoreboard rows carry the report buttons
+            let lines = null;
             try {
-                if (GorillaReportButton) {
-                    const lines = Object.method("FindObjectsOfType").inflate(GorillaReportButton).invoke();
-                    for (let i = 0; i < lines.length; i++) {
+                if (GorillaReportButton)
+                    lines = Object.method("FindObjectsOfType").inflate(GorillaReportButton).invoke();
+            }
+            catch (e) {
+                console.log("[mods] anti report buttons: " + e);
+            }
+            if (lines) {
+                for (let i = 0; i < lines.length; i++) {
+                    try {
                         const p = getTransform(lines.get(i)).method("get_position").invoke();
                         if (p && !p.isNull())
                             pts.push([p.field("x").value, p.field("y").value, p.field("z").value]);
                     }
+                    catch (_) { }
                 }
             }
-            catch (e) {
-                console.log("[mods] report watch buttons: " + e);
-            }
-            // and the board object itself, when this build names one
-            try {
-                if (pts.length === 0) {
+            if (!pts.length) {
+                try {
                     const sb = Object.method("FindObjectOfType")?.inflate(ScoreboardCls ?? GorillaReportButton)?.invoke();
                     if (sb && !sb.isNull()) {
                         const p = getTransform(sb).method("get_position").invoke();
                         pts.push([p.field("x").value, p.field("y").value, p.field("z").value]);
                     }
                 }
+                catch (_) { }
             }
-            catch (_) { }
-            reportWatch.points = pts;
+            antiReport.points = pts;
             return pts.length;
         }
-        function reportWatchTick() {
-            if (!reportWatch.on)
-                return;
-            if (frameCount >= reportWatch.nextScan) {
-                reportWatch.nextScan = frameCount + 600;
-                const n = reportWatchScan();
-                console.log("[mods] report watch: " + n + " board point(s)");
+        // The transforms a report can be pressed from: the body, the head and
+        // both hands. A hand reaches further than the body, and the press is
+        // made with a hand, so all four are watched.
+        function antiReportTargets(rig) {
+            const out = [];
+            try {
+                const t = getTransform(rig);
+                if (t && !t.isNull())
+                    out.push(t);
             }
-            const pts = reportWatch.points;
-            if (!pts.length)
-                return;
-            // The rig list refreshes on its own timer: FindObjectsOfType over the
-            // whole scene every frame is what made this lag. The transforms are
-            // cached with it, so the frame only reads positions.
-            if (frameCount >= reportWatch.nextRigs) {
-                reportWatch.nextRigs = frameCount + 30;
-                const rigs = [];
+            catch (_) { }
+            for (const name of ["head", "leftHand", "rightHand"]) {
                 try {
-                    const all = allRigList();
-                    for (let i = 0; i < all.length; i++) {
-                        const rig = all.get(i);
-                        if (!rig || rig.isNull() || playerIsLocal(rig))
-                            continue;
-                        const t = getTransform(rig);
-                        if (t && !t.isNull())
-                            rigs.push(t);
-                    }
+                    const map = rig.field(name).value;
+                    if (!map || map.isNull())
+                        continue;
+                    const t = map.field("rigTarget").value;
+                    if (t && !t.isNull())
+                        out.push(t);
                 }
                 catch (_) { }
-                reportWatch.rigs = rigs;
             }
-            const r = reportWatch.radius, r2 = r * r;
-            for (const t of reportWatch.rigs) {
-                try {
-                    const rp = t.method("get_position").invoke();
-                    if (!rp || rp.isNull())
+            return out;
+        }
+        function antiReportRefresh() {
+            const rigs = [];
+            try {
+                const all = allRigList();
+                for (let i = 0; i < all.length; i++) {
+                    const rig = all.get(i);
+                    if (!rig || rig.isNull() || playerIsLocal(rig))
                         continue;
-                    const x = rp.field("x").value, y = rp.field("y").value, z = rp.field("z").value;
-                    for (const p of pts) {
-                        const dx = x - p[0], dy = y - p[1], dz = z - p[2];
-                        if (dx * dx + dy * dy + dz * dz > r2)
+                    const t = antiReportTargets(rig);
+                    if (t.length)
+                        rigs.push(t);
+                }
+            }
+            catch (_) { }
+            antiReport.rigs = rigs;
+        }
+        // One leave, then quiet for a moment: the room is still being left for
+        // a frame or two, and a second leave on the way out is what would take
+        // the app down with it.
+        function antiReportFire(why) {
+            const now = Date.now();
+            if (now - antiReport.lastFire < 4000)
+                return;
+            antiReport.lastFire = now;
+            antiReport.points = [];
+            antiReport.nextScan = 0;
+            antiReport.rigs = [];
+            antiReport.nextRigs = 0;
+            if (!antiReport.stay)
+                antiReport.on = false;
+            console.log("[mods] anti report: " + why);
+            let left = false;
+            try {
+                left = !!(globalThis.lilbobs && globalThis.lilbobs.disconnect(why));
+            }
+            catch (e) {
+                console.log("[mods] anti report leave: " + e);
+            }
+            if (!left)
+                sendNotification("Anti report: not in a room", false, 8);
+        }
+        function antiReportTick() {
+            if (!antiReport.on)
+                return;
+            if (frameCount >= antiReport.nextScan) {
+                antiReport.nextScan = frameCount + 240;
+                console.log("[mods] anti report: " + antiReportScan() + " report button(s)");
+            }
+            const pts = antiReport.points;
+            if (!pts.length)
+                return;
+            if (frameCount >= antiReport.nextRigs) {
+                antiReport.nextRigs = frameCount + 30;
+                antiReportRefresh();
+            }
+            const r2 = antiReport.radius * antiReport.radius;
+            for (const targets of antiReport.rigs) {
+                for (const t of targets) {
+                    let p;
+                    try {
+                        p = t.method("get_position").invoke();
+                    }
+                    catch (_) {
+                        continue;
+                    }
+                    if (!p || p.isNull())
+                        continue;
+                    const x = p.field("x").value, y = p.field("y").value, z = p.field("z").value;
+                    for (const q of pts) {
+                        const dx = x - q[0], dy = y - q[1], dz = z - q[2];
+                        const d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 > r2)
                             continue;
-                        reportWatch.on = false;
-                        reportWatch.rigs = [];
-                        console.log("[mods] report watch: a player is " + Math.sqrt(dx * dx + dy * dy + dz * dz).toFixed(2) + "m from the board - leaving");
-                        sendNotification("Someone at the report board - left", false, 6);
-                        globalThis.lilbobs.disconnect();
+                        antiReportFire("A player is " + Math.sqrt(d2).toFixed(2) + "m from a report button - left");
                         return;
                     }
                 }
-                catch (_) { }
             }
+        }
+        function antiReportArm(stay) {
+            const now = Date.now();
+            // Board Watch switches itself off when it fires. The room change
+            // that follows restarts every mod a moment later, and that restart
+            // leaves it off instead of arming the watch again: only a press of
+            // its own comes back on.
+            if (!stay && antiReport.lastFire && now - antiReport.lastFire < 3000) {
+                antiReport.on = false;
+                antiReport.stay = false;
+                antiReport.lastFire = 0;
+                return;
+            }
+            // A room change restarts every mod, so the watch is armed again
+            // with the room that came in. It was already armed a moment ago,
+            // so nothing is scanned or announced a second time, and the leave
+            // it just made stays one leave.
+            const again = antiReport.on && antiReport.stay === stay && now - antiReport.armedAt < 3000;
+            antiReport.armedAt = now;
+            antiReport.on = true;
+            antiReport.stay = stay;
+            if (again)
+                return;
+            antiReport.points = [];
+            antiReport.nextScan = 0;
+            antiReport.rigs = [];
+            antiReport.nextRigs = 0;
+            // Anti Report also blocks this client's own report panel and drops a
+            // report fired from here; Board Watch only watches the board.
+            let hooked = 0;
+            if (stay) {
+                try {
+                    hooked = safetyAntiReport(true);
+                }
+                catch (e) {
+                    console.log("[mods] anti report hooks: " + e);
+                }
+            }
+            const n = antiReportScan();
+            console.log("[mods] anti report armed: " + n + " board point(s), " + hooked + " hook(s)");
+            sendNotification(n ? "Watching " + n + " report button(s)" : "No report button yet - still watching", n ? 4 : 8);
+        }
+        function antiReportDisarm() {
+            antiReport.on = false;
+            antiReport.stay = false;
+            antiReport.points = [];
+            antiReport.rigs = [];
+            try {
+                safetyAntiReport(false);
+            }
+            catch (_) { }
+            sendNotification("Anti report off");
         }
         // Drops kick / ban RPCs before this client acts on them.
         function safetyAntiRpcKick(on) {
@@ -2128,31 +2272,87 @@ Il2Cpp.perform(() => {
             });
         }
         // ---- what the title bar and the console call -------------------------
-        globalThis.lilbobs = {
-            disconnect: () => {
-                // Leaving from inside the menu's own draw, and then closing the
-                // socket in the same frame, is what crashed the game when the
-                // Disconnect button was pressed. The mods are stopped first, so
-                // nothing reads the rigs while they are freed, and the leave is
-                // handed to the frame loop, which runs outside the draw.
-                try {
-                    globalThis.__modsLobbyPause && globalThis.__modsLobbyPause();
-                }
-                catch (_) { }
-                try {
-                    globalThis.__modsRoomReset && globalThis.__modsRoomReset();
-                }
-                catch (_) { }
-                const job = () => {
+        // One way out of the room, tried in the order the game itself leaves in:
+        //   1. NetworkSystem.ReturnToSinglePlayer is the call GT's own Disconnect
+        //      makes. It leaves the room, closes the connection and drops the
+        //      player back to the single-player menu.
+        //   2. PhotonNetwork.LeaveRoom(false) asks Photon to leave without
+        //      being kept on as an inactive player. LeaveRoom(true), which this
+        //      button used to call, marks the player inactive in the room
+        //      instead of leaving it, which is why pressing it kept you in the
+        //      lobby.
+        //   3. LeaveRoom() with no argument, for a build whose overload takes
+        //      none.
+        //   4. PhotonNetwork.Disconnect(), the whole connection, last resort.
+        function leaveRoomNow() {
+            const p = photonNet();
+            try {
+                const ns = NetworkSystem;
+                if (ns) {
                     try {
-                        PhotonNetwork.method("LeaveRoom", 1).invoke(true);
-                        console.log("[Lilbobs] Disconnected from the lobby.");
+                        ns.method("ReturnToSinglePlayer", 0).invoke();
+                        console.log("[Lilbobs] left: NetworkSystem.ReturnToSinglePlayer");
                         return true;
                     }
-                    catch (e) {
-                        console.log("[Lilbobs] disconnect failed: " + e);
-                        return false;
+                    catch (_) { }
+                }
+                if (NetworkSystemClass) {
+                    try {
+                        NetworkSystemClass.method("ReturnToSinglePlayer", 0).invoke();
+                        console.log("[Lilbobs] left: NetworkSystem.ReturnToSinglePlayer (static)");
+                        return true;
                     }
+                    catch (_) { }
+                }
+            }
+            catch (e) {
+                console.log("[Lilbobs] leave: ReturnToSinglePlayer: " + e);
+            }
+            if (!p)
+                return false;
+            for (const inactive of [false, true]) {
+                try {
+                    p.method("LeaveRoom", 1).invoke(inactive);
+                    console.log("[Lilbobs] left: PhotonNetwork.LeaveRoom(" + inactive + ")");
+                    return true;
+                }
+                catch (_) { }
+            }
+            try {
+                p.method("LeaveRoom", 0).invoke();
+                console.log("[Lilbobs] left: PhotonNetwork.LeaveRoom()");
+                return true;
+            }
+            catch (_) { }
+            try {
+                p.method("Disconnect", 0).invoke();
+                console.log("[Lilbobs] left: PhotonNetwork.Disconnect");
+                return true;
+            }
+            catch (e) {
+                console.log("[Lilbobs] leave failed: " + e);
+            }
+            return false;
+        }
+        globalThis.lilbobs = {
+            // The leave is handed to the next frame, which runs outside both the
+            // menu's draw and the mods' own frame: leaving from inside the draw
+            // and closing the socket in the same frame is what crashed the app,
+            // and leaving from inside the mods' frame frees the rigs while the
+            // rest of that frame still reads them. One frame later is 14 ms.
+            disconnect: (why = "") => {
+                const job = () => {
+                    try {
+                        globalThis.__modsLobbyPause && globalThis.__modsLobbyPause();
+                    }
+                    catch (_) { }
+                    try {
+                        globalThis.__modsRoomReset && globalThis.__modsRoomReset();
+                    }
+                    catch (_) { }
+                    const left = leaveRoomNow();
+                    sendNotification(left ? (why || "Disconnected") : "Not in a room", false, left ? 4 : 8);
+                    return left;
                 };
                 try {
                     if (globalThis.__imguiMain) {
@@ -4133,30 +4333,24 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Board Watch",
                 isTogglable: true,
-                toolTip: "Leaves the lobby the moment another player comes within half a metre of a report board, then switches itself off.",
+                toolTip: "Leaves the lobby the moment another player's body or hand comes within 0.6 m of a report button, then switches itself off.",
                 enableMethod: () => {
-                    reportWatch.on = true;
-                    reportWatch.nextScan = 0;
-                    const n = reportWatchScan();
-                    sendNotification(n ? "Watching " + n + " board point(s)" : "No report board found", n ? 4 : 8);
+                    antiReportArm(false);
                 },
                 disableMethod: () => {
-                    reportWatch.on = false;
-                    sendNotification("Board watch off", false, 3);
+                    antiReportDisarm();
                 },
                 method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Anti Report",
                 isTogglable: true,
-                toolTip: "Hooks the report button so its UI never opens, on every class this build carries one on.",
+                toolTip: "Leaves the lobby the moment anyone's body or hand comes within 0.6 m of a report button, drops any report sent from this client, and stays on through every lobby.",
                 enableMethod: () => {
-                    const n = safetyAntiReport(true);
-                    sendNotification(n ? "Anti Report: " + n + " hooked" : "Anti Report: no report button here", n ? 4 : 8);
+                    antiReportArm(true);
                 },
                 disableMethod: () => {
-                    safetyAntiReport(false);
-                    sendNotification("Anti Report off");
+                    antiReportDisarm();
                 },
                 method: () => { },
             }),
@@ -4285,14 +4479,16 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Disconnect",
                 isTogglable: false,
-                toolTip: "Leaves the lobby. Same as the Disconnect button in the title bar.",
+                toolTip: "Leaves the lobby this frame, the way the game's own Disconnect does.",
                 method: () => {
-                    let left = false;
                     try {
-                        left = globalThis.lilbobs.disconnect();
+                        if (!globalThis.lilbobs.disconnect())
+                            sendNotification("Not in a room", false, 8);
                     }
-                    catch (_) { }
-                    sendNotification(left ? "Disconnected" : "Not in a room", 3);
+                    catch (e) {
+                        sendNotification("Disconnect failed - see the log", false, 8);
+                        console.log("[mods] disconnect button: " + e);
+                    }
                 },
             }),
             new ButtonInfo({
@@ -7857,13 +8053,13 @@ Il2Cpp.perform(() => {
             catch (e) {
                 errOnce("mic route", e);
             }
-            // anyone standing on a report board
-            globalThis.__step = "report watch";
+            // anyone on or near a report button
+            globalThis.__step = "anti report";
             try {
-                reportWatchTick();
+                antiReportTick();
             }
             catch (e) {
-                errOnce("report watch", e);
+                errOnce("anti report", e);
             }
             globalThis.__step = "tag look";
             try {
@@ -8136,6 +8332,13 @@ Il2Cpp.perform(() => {
             lockTarget = null;
             gunLocked = false;
             globalsReady = false;
+            // the board points and the rigs the anti-report watch read belonged
+            // to the room that was just left: they are looked up again in
+            // whichever room comes next, and the watch stays armed
+            antiReport.points = [];
+            antiReport.nextScan = 0;
+            antiReport.rigs = [];
+            antiReport.nextRigs = 0;
             // anything borrowed from the room that was just left goes with it,
             // so nothing from it is used in the next one
             tagLookUntil = 0;
@@ -9890,12 +10093,13 @@ Il2Cpp.perform(() => {
             RR(dx2, 4, disW, dh2, db2.held ? C.ButtonActive : db2.hov ? C.ButtonHovered : C.Button, L_FILL);
             T(dx2, 4, disW, dh2, "Disconnect", C.Text, ALIGN_CENTER, L_FRAME);
             if (db2.clicked) {
-                let left = false;
                 try {
-                    left = !!(globalThis.lilbobs && globalThis.lilbobs.disconnect());
+                    if (!globalThis.lilbobs || !globalThis.lilbobs.disconnect())
+                        notify("Not in a room", 3);
                 }
-                catch (_) { }
-                notify(left ? "Disconnected" : "Not in a room", 3);
+                catch (e) {
+                    notify("Disconnect failed - see the log", 8);
+                }
             }
             disW += 12;
         }
@@ -12724,17 +12928,37 @@ Il2Cpp.perform(() => {
         // Each step is guarded on its own. A throw in any of them used to leave
         // tick() on the spot, which also skipped opening, pointing and drawing,
         // so one bad call anywhere meant the menu never opened.
+        //
+        // The queue goes first and on its own: the Disconnect button hands its
+        // leave over for this frame, and a throw in updateRig used to skip the
+        // queue behind it, which left that button doing nothing at all.
+        globalThis.__step = "main queue";
+        try {
+            runMainQueue();
+        }
+        catch (e) {
+            errOnce("main queue", e);
+        }
         try {
             const gf = globalThis.__modsGlobalsFrame;
             if (gf)
                 gf();
-            globalThis.__step = "ui rig";
+        }
+        catch (e) {
+            errOnce("tick globals", e);
+        }
+        globalThis.__step = "ui rig";
+        try {
             updateRig();
-            runMainQueue();
+        }
+        catch (e) {
+            errOnce("tick rig", e);
+        }
+        try {
             initResources();
         }
         catch (e) {
-            errOnce("tick start", e);
+            errOnce("tick resources", e);
         }
         if (!greeted) {
             greeted = true;
