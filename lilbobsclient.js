@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.3";
+const CLIENT_VERSION = "1.7.4";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2274,6 +2274,9 @@ Il2Cpp.perform(() => {
             nextRigs: 0,     // frameCount those are looked up again on
             lastFire: 0,     // when the last leave was made, so it stays one leave
             armedAt: 0,      // when the watch was armed, so a restart keeps it
+            cls: undefined,  // the report button class, resolved once
+            clsMisses: 0,    // how many scans it answered nothing in
+            board: null,     // the board object, kept while it lives
         };
         function antiReportPos(t) {
             if (!t)
@@ -2298,9 +2301,10 @@ Il2Cpp.perform(() => {
             }
             return best === 1e9 ? 1e9 : Math.sqrt(best);
         }
-        // The chest of a player: the rig's own position lifted along its up
-        // axis. A rig sits on the floor, so this is what is level with a
-        // button on a board at waist height.
+        // The chest of a player: the rig's own position lifted along the up
+        // axis cached with it. The up vector is read with the rigs, every 45
+        // frames, not every frame: a rig does not tilt, and two calls a frame
+        // per player was the watch spending on nothing.
         function antiReportChest(rig) {
             if (!rig.t)
                 return null;
@@ -2308,53 +2312,25 @@ Il2Cpp.perform(() => {
                 const p = rig.t.method("get_position").invoke();
                 if (!p || p.isNull())
                     return null;
-                let up = null;
-                try {
-                    up = rig.t.method("get_up").invoke();
-                }
-                catch (_) { }
+                const up = rig.up;
                 const x = p.field("x").value, y = p.field("y").value, z = p.field("z").value;
-                if (up && !up.isNull())
-                    return [x + up.field("x").value * antiReport.chest,
-                            y + up.field("y").value * antiReport.chest,
-                            z + up.field("z").value * antiReport.chest];
+                if (up)
+                    return [x + up[0] * antiReport.chest, y + up[1] * antiReport.chest, z + up[2] * antiReport.chest];
                 return [x, y + antiReport.chest, z];
             }
             catch (_) {
                 return null;
             }
         }
-        // Every report button in the room, found as many ways as this build
-        // gives: the button component, the scoreboard rows, any class this
-        // build names a report button on, and any collider whose object says
-        // report. A point that comes out of two ways is counted once.
-        function antiReportScan() {
-            const pts = [];
-            const add = (t) => {
-                const p = antiReportPos(t);
-                if (!p)
-                    return false;
-                for (const q of pts)
-                    if (Math.abs(q[0] - p[0]) < 0.03 && Math.abs(q[1] - p[1]) < 0.03 && Math.abs(q[2] - p[2]) < 0.03)
-                        return false;
-                pts.push(p);
-                return true;
-            };
-            const addType = (klass) => {
-                if (!klass)
-                    return;
-                try {
-                    const all = Object.method("FindObjectsOfType").inflate(klass).invoke();
-                    for (let i = 0; i < all.length; i++)
-                        add(getTransform(all.get(i)));
-                }
-                catch (_) { }
-            };
-            addType(GorillaReportButton);
-            // the rows the buttons sit in, then any class this build names a
-            // report button on
-            if (!pts.length) {
-                addType(ScoreboardCls);
+        // The report button class, resolved once. Walking every assembly for a
+        // class named for a report was done on every scan, and on a build where
+        // the button has no instances that walk found nothing and the scan ran
+        // again half a second later - which is the lag.
+        function antiReportClass() {
+            if (antiReport.cls !== undefined)
+                return antiReport.cls;
+            let found = GorillaReportButton || ScoreboardCls || null;
+            if (!found) {
                 try {
                     for (const a of Il2Cpp.domain.assemblies) {
                         let list = null;
@@ -2365,30 +2341,66 @@ Il2Cpp.perform(() => {
                         if (!list)
                             continue;
                         for (const k of list)
-                            if (/report/i.test(k.name))
-                                addType(k);
+                            if (/report ?button/i.test(k.name)) {
+                                found = k;
+                                break;
+                            }
+                        if (found)
+                            break;
                     }
                 }
                 catch (_) { }
             }
-            // and any collider in the room whose object says report
-            if (!pts.length) {
+            antiReport.cls = found;
+            console.log("[mods] anti report class: " + (found ? found.name : "none") + " (resolved once)");
+            return found;
+        }
+        // Every report button in the room. Three whole-scene walks used to be
+        // done here - every class in every assembly, every MeshCollider, then
+        // the scene again for the button - and that is what made the watch lag.
+        // The class is resolved once now, and the board object is kept while
+        // it lives: the board does not move.
+        function antiReportScan() {
+            const pts = [];
+            const push = (p) => {
+                if (!p)
+                    return;
+                for (const q of pts)
+                    if (Math.abs(q[0] - p[0]) < 0.03 && Math.abs(q[1] - p[1]) < 0.03 && Math.abs(q[2] - p[2]) < 0.03)
+                        return;
+                pts.push(p);
+            };
+            const klass = antiReportClass();
+            // a class that answered nothing three times is not asked again: on
+            // this build the button has no instances at all, and asking is a
+            // walk of the whole scene every time
+            if (klass && antiReport.clsMisses < 3) {
                 try {
-                    const cols = Object.method("FindObjectsOfType").inflate(Collider).invoke();
-                    for (let i = 0; i < cols.length; i++) {
-                        try {
-                            const c = cols.get(i);
-                            const go = c.method("get_gameObject").invoke();
-                            if (!go || go.isNull())
-                                continue;
-                            const name = String(go.method("get_name").invoke() ?? "");
-                            if (/report/i.test(name))
-                                add(getTransform(go));
-                        }
-                        catch (_) { }
-                    }
+                    const all = Object.method("FindObjectsOfType").inflate(klass).invoke();
+                    if (!all.length)
+                        antiReport.clsMisses++;
+                    for (let i = 0; i < all.length; i++)
+                        push(antiReportPos(getTransform(all.get(i))));
                 }
-                catch (_) { }
+                catch (_) {
+                    antiReport.clsMisses = 3;
+                }
+            }
+            // the board object is kept while it lives: it is looked for again
+            // only when the handle in hand is dead, not on every scan
+            if (!pts.length) {
+                if (!liveUnity(antiReport.board)) {
+                    unhold(antiReport.board);
+                    antiReport.board = null;
+                    try {
+                        const base = klass || ScoreboardCls || GorillaReportButton;
+                        const sb = Object.method("FindObjectOfType")?.inflate(base)?.invoke();
+                        if (sb && !sb.isNull())
+                            antiReport.board = holdObj(sb);
+                    }
+                    catch (_) { }
+                }
+                push(antiReportPos(antiReport.board ? getTransform(antiReport.board) : null));
             }
             antiReport.points = pts;
             return pts.length;
@@ -2434,7 +2446,14 @@ Il2Cpp.perform(() => {
                     head = null;
                 }
             const t = getTransform(rig);
-            return { rig, t: t && !t.isNull() ? t : null, hands, head };
+            let up = null;
+            try {
+                const u = t && !t.isNull() ? t.method("get_up").invoke() : null;
+                if (u && !u.isNull())
+                    up = [u.field("x").value, u.field("y").value, u.field("z").value];
+            }
+            catch (_) { }
+            return { rig, t: t && !t.isNull() ? t : null, hands, head, up };
         }
         function antiReportRefresh() {
             const rigs = [];
@@ -2482,16 +2501,16 @@ Il2Cpp.perform(() => {
         // leave and the host kick read the same board and the same players.
         function antiReportWatch() {
             if (frameCount >= antiReport.nextScan) {
-                // while no board is found, it is looked for again every half
-                // second: a room is joined before it is fully built, and a
-                // watch that stopped looking never found the board at all
-                antiReport.nextScan = frameCount + (antiReport.points.length ? 120 : 30);
+                // the board is looked for every three seconds, not every half
+                // second: the scan is a walk of the whole scene, and doing it
+                // often is a hitch every time it runs
+                antiReport.nextScan = frameCount + 300;
                 console.log("[mods] anti report: " + antiReportScan() + " report button(s)");
             }
             if (!antiReport.points.length)
                 return false;
             if (frameCount >= antiReport.nextRigs) {
-                antiReport.nextRigs = frameCount + 20;
+                antiReport.nextRigs = frameCount + 45;
                 antiReportRefresh();
             }
             return true;
@@ -9179,6 +9198,14 @@ Il2Cpp.perform(() => {
             antiReport.nextScan = 0;
             antiReport.rigs = [];
             antiReport.nextRigs = 0;
+            // the board itself belonged to that room too: its handle goes with
+            // it, and the button class is looked for again in the next one
+            try {
+                unhold(antiReport.board);
+            }
+            catch (_) { }
+            antiReport.board = null;
+            antiReport.clsMisses = 0;
             // anything borrowed from the room that was just left goes with it,
             // so nothing from it is used in the next one
             tagLookUntil = 0;
