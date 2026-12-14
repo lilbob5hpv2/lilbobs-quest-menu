@@ -334,3 +334,10 @@ cloned, then its pooled projectile, and a ball of the client's only last.
 game's snowball leaves your right hand every 0.15 s, straight out of the palm
 along the hand with a little lift. No beam, no aim and no grab - it is not a
 gun any more.
+
+
+**The throw is looked for on the whole class, not just its own body.** A
+class's method list says nothing about the class it derives from, and a throw
+is as likely to sit on the throwable's base - so the search walks the class
+and its parents, keeps one argument (a velocity alone, the one that can be
+aimed) first, then two and three, and a throw that takes no velocity last.

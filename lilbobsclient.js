@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.15";
+const CLIENT_VERSION = "1.11.16";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3973,26 +3973,45 @@ Il2Cpp.perform(() => {
             if (snowball.throwCalls)
                 return snowball.throwCalls;
             const out = [];
+            // the class and every class it derives from: a throw is as likely
+            // to sit on the throwable's base as on the throwable itself, and
+            // a class's own method list says nothing about its parent's
             try {
-                for (const m of t.class.methods) {
-                    if (!/throw|launch|release/i.test(m.name))
-                        continue;
-                    if (m.parameterCount < 1 || m.parameterCount > 3)
-                        continue;
-                    let first = "";
-                    try {
-                        first = String(m.parameters[0].type.name);
+                let k = t.class;
+                for (let depth = 0; k && depth < 6; depth++) {
+                    for (const m of k.methods) {
+                        if (!/throw|launch|release/i.test(m.name))
+                            continue;
+                        if (m.parameterCount < 0 || m.parameterCount > 3)
+                            continue;
+                        if (m.parameterCount > 0) {
+                            let first = "";
+                            try {
+                                first = String(m.parameters[0].type.name);
+                            }
+                            catch (_) { }
+                            if (!/Vector3/.test(first))
+                                continue;
+                        }
+                        if (!out.some(o => o.name === m.name && o.parameterCount === m.parameterCount))
+                            out.push(m);
                     }
-                    catch (_) { }
-                    if (!/Vector3/.test(first))
-                        continue;
-                    out.push(m);
+                    try {
+                        k = k.parent;
+                    }
+                    catch (_) {
+                        k = null;
+                    }
                 }
             }
             catch (e) {
                 errOnce("snowball throw scan", e);
             }
-            out.sort((a, b) => a.parameterCount - b.parameterCount);
+            // one argument first: that is the velocity alone, which is the
+            // throw that can be aimed. The rest are tried after it, and a
+            // throw with no velocity at all is the last of them
+            const rank = (m) => m.parameterCount === 1 ? 0 : m.parameterCount === 2 ? 1 : m.parameterCount === 3 ? 2 : 3;
+            out.sort((a, b) => rank(a) - rank(b));
             snowball.throwCalls = out;
             console.log("[Lilbobs] snowball throw: " + (out.length
                 ? out.map(m => m.name + "/" + m.parameterCount).join(", ")
@@ -4006,8 +4025,10 @@ Il2Cpp.perform(() => {
                         m.invoke(vel);
                     else if (m.parameterCount === 2)
                         m.invoke(vel, false);
-                    else
+                    else if (m.parameterCount === 3)
                         m.invoke(vel, false, false);
+                    else
+                        m.invoke();
                     return m;
                 }
                 catch (_) { }
