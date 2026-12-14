@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.32";
+const CLIENT_VERSION = "1.11.33";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -7759,22 +7759,20 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Spam",
                 isTogglable: true,
-                toolTip: "Hold the right trigger: the game's own snowball leaves your right hand every 0.15 s, straight out of the palm, and the game's own throw event is sent - so the whole room sees it.",
+                toolTip: "Hold the right trigger: a snowball is picked up into your right hand, the way grabbing one off the ground does it, and the game's own throw sends it when you let go - so everyone in the room sees it.",
                 method: () => {
-                    if (!rightTrigger || time < snowball.spamNext)
+                    if (!rightTrigger)
                         return;
-                    snowball.spamNext = time + snowball.spamEvery;
+                    // the game's own pickup, not a throw of ours: the snowball
+                    // in the hand is switched on with the game's own call, the
+                    // same one grabbing one from the ground makes. The release
+                    // is the game's own throw, which the game sends - that is
+                    // the server-sided snowball, and it needs no host.
                     try {
-                        const h = rightHandTransform;
-                        const p = posOf(h);
-                        if (!p)
+                        const t = snowballOnHand(false) ?? snowballOnHand(true);
+                        if (!t)
                             return;
-                        const from = [p.field("x").value, p.field("y").value, p.field("z").value];
-                        // out of the palm, along the hand, with a little lift:
-                        // the throw is the hand's, not a gun's
-                        const f = h.method("get_forward").invoke();
-                        snowballThrow(from, [f.field("x").value * snowball.power,
-                            f.field("y").value * snowball.power + 3.0, f.field("z").value * snowball.power]);
+                        snowballShow(t, true);
                     }
                     catch (e) {
                         errOnce("snowball spam", e);

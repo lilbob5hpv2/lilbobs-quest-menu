@@ -536,3 +536,15 @@ invisible. That is exactly "I pull the trigger and nothing happens".
 (`GetComponentsInChildren<Renderer>()`), and both clones go through it - the
 one taken from the hand and the one found by name. Nothing of the game's is
 called to do it: it is the same kind of call the menu already uses.
+
+
+**Snowball Spam is the game's own pickup now.** Holding the right trigger
+switches the snowball in your hand on with the game's own call - the same one
+grabbing a snowball off the ground makes - so it is in your hand like a
+picked-up one. Letting go is the game's own throw: the game sends it, so it is
+server-sided and everyone in the room sees it, with no host and nothing built
+by this client.
+
+That is the one route to a real server-sided snowball that exists in this game:
+the player throws it. A throw this client makes cannot be server-sided, and
+the game's own event for it is the thing that took your app down.
