@@ -114,4 +114,16 @@ Iron Man, Noclip Iron Man, Gravity: Low, Ender Pearl, Disconnect.
 Anything a tab can do, this one can: the list is read after every tab is
 built, and a name that no tab carries is simply skipped.
 
+**Ender Pearl is a throw now, and it does not lag.** Turn it on, **hold
+grip**: a pearl sits in your right hand. **Swing your arm and let go**: it is
+thrown the way you swung, and you are carried with it (2-25 m, one throw a
+second). One ball is made once and moved to the hand every frame - a new
+sphere per frame was the lag - and no swing worth the name falls back to where
+you look.
+
+**Cosmetics: one more line and I can name the field.** **Cosmetics Fields**
+prints every field the game's controller has, with how many items each one
+holds - `unlockedCosmetics(312) allCosmetics(312) …`. Paste that line: it
+names the field the unlocked list is really in, and I stop guessing at it.
+
 Load it in Frida, then press the menu button as usual.

@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.10.1";
+const CLIENT_VERSION = "1.10.2";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3796,6 +3796,95 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs] scale: " + e);
             }
         }
+        // ---- ender pearl ------------------------------------------------------
+        // Held: one ball, made once and moved to the right hand every frame -
+        // nothing is allocated while you hold it, which is the lag a new sphere
+        // per frame would be. Thrown: the hand's own swing is the direction,
+        // and the game's own teleport carries you after it - like a snowball
+        // leaving the hand.
+        const pearl = { on: false, ball: null, held: false, next: 0, trail: [] };
+        function pearlBall() {
+            if (pearl.ball && liveUnity(pearl.ball))
+                return pearl.ball;
+            pearl.ball = null;
+            try {
+                const go = createObject(zeroVector, identityQuaternion, [0.12, 0.12, 0.12], 0, [1.0, 0.6, 0.1, 1.0]);
+                if (go && !go.isNull()) {
+                    pearl.ball = holdObj(go);
+                    go.method("SetActive", 1).invoke(false);
+                    console.log("[Lilbobs] ender pearl: ball made once");
+                }
+            }
+            catch (e) {
+                console.log("[Lilbobs] ender pearl: " + e);
+            }
+            return pearl.ball;
+        }
+        function pearlTick() {
+            if (!pearl.on)
+                return;
+            const ball = pearlBall();
+            if (!ball)
+                return;
+            let hand = null;
+            try {
+                hand = posOf(rightHandTransform);
+            }
+            catch (_) { }
+            if (!hand || hand.isNull())
+                return;
+            const now = Date.now();
+            const h = [hand.field("x").value, hand.field("y").value, hand.field("z").value];
+            if (rightGrab) {
+                if (!pearl.held) {
+                    pearl.held = true;
+                    pearl.trail = [];
+                    ball.method("SetActive", 1).invoke(true);
+                }
+                try {
+                    getTransform(ball).method("set_position").invoke(h);
+                }
+                catch (_) { }
+                // the last quarter second of the hand, for the swing
+                pearl.trail.push([now, h[0], h[1], h[2]]);
+                while (pearl.trail.length > 2 && now - pearl.trail[0][0] > 250)
+                    pearl.trail.shift();
+                return;
+            }
+            if (!pearl.held)
+                return;
+            pearl.held = false;
+            ball.method("SetActive", 1).invoke(false);
+            if (now < pearl.next)
+                return;
+            pearl.next = now + 1000;
+            // the swing: from where the hand was a moment ago to where it is
+            let d = [0, 0, 0], swing = 0;
+            if (pearl.trail.length) {
+                const p = pearl.trail[0];
+                d = [h[0] - p[1], h[1] - p[2], h[2] - p[3]];
+                swing = Math.hypot(d[0], d[1], d[2]);
+            }
+            pearl.trail = [];
+            if (swing < 0.15) {
+                // no swing worth the name: the pearl goes where you look
+                try {
+                    const f = getTransform(headCollider).method("get_forward").invoke();
+                    d = [f.field("x").value, f.field("y").value, f.field("z").value];
+                    swing = 3;
+                }
+                catch (_) { }
+            }
+            const len = Math.hypot(d[0], d[1], d[2]) || 1;
+            const dist = Math.max(2, Math.min(25, swing * 2));
+            try {
+                teleportPlayer([h[0] + d[0] / len * dist, h[1] + d[1] / len * dist, h[2] + d[2] / len * dist]);
+                sendNotification("Ender Pearl: thrown " + dist.toFixed(1) + "m", false, 2);
+            }
+            catch (e) {
+                console.log("[Lilbobs] ender pearl: " + e);
+            }
+        }
         class ButtonInfo {
             constructor(config) {
                 this.buttonText = config.buttonText;
@@ -4376,20 +4465,22 @@ Il2Cpp.perform(() => {
             }),
             new ButtonInfo({
                 buttonText: "Ender Pearl",
-                isTogglable: false,
-                toolTip: "Teleports you three metres where you look, through the game's own teleport. One press.",
+                isTogglable: true,
+                toolTip: "Hold grip: a pearl sits in your right hand. Swing your arm and let go: it is thrown the way you swung, and you are carried with it. One throw a second.",
+                enableMethod: () => {
+                    pearl.on = true;
+                    pearl.trail = [];
+                    sendNotification(pearlBall() ? "Ender Pearl on - hold grip" : "Ender Pearl on - no ball", false, 4);
+                },
+                disableMethod: () => {
+                    pearl.on = false;
+                    pearl.trail = [];
+                    if (pearl.ball && liveUnity(pearl.ball))
+                        pearl.ball.method("SetActive").invoke(false);
+                    sendNotification("Ender Pearl off");
+                },
                 method: () => {
-                    try {
-                        const f = getTransform(headCollider).method("get_forward").invoke();
-                        const p = posOf(headCollider);
-                        teleportPlayer([p.field("x").value + f.field("x").value * 3,
-                            p.field("y").value + f.field("y").value * 3,
-                            p.field("z").value + f.field("z").value * 3]);
-                        sendNotification("Ender Pearl", false, 2);
-                    }
-                    catch (e) {
-                        console.log("[Lilbobs] ender pearl: " + e);
-                    }
+                    pearlTick();
                 },
             }),
             new ButtonInfo({
@@ -5328,6 +5419,31 @@ Il2Cpp.perform(() => {
                         ", " + (allCosmetics.on ? "on" : "off") +
                         (allCosmeticsSaved() ? ", saved" : ", not saved");
                 },
+                // every field the game's controller has, with how many items it
+                // holds: this is what names the field the unlocked list is in,
+                // instead of guessing at its name
+                fields: () => {
+                    const cc = cosmeticsController();
+                    if (!cc)
+                        return CosmeticsControllerClass ? "no instance" : "no class";
+                    let out = "";
+                    try {
+                        for (const f of CosmeticsControllerClass.fields) {
+                            let n = "";
+                            try {
+                                const v = cc.field(f.name).value;
+                                if (v && !v.isNull() && v.method("get_Count", 0))
+                                    n = "(" + v.method("get_Count", 0).invoke() + ")";
+                            }
+                            catch (_) { }
+                            out += (out ? " " : "") + f.name + n;
+                        }
+                    }
+                    catch (e) {
+                        out += "fields: " + e;
+                    }
+                    return out || "no fields";
+                },
             };
         })(),
         // ---- full cosmetic catalogue (all standard GT cosmetic IDs) --------
@@ -5344,6 +5460,16 @@ Il2Cpp.perform(() => {
                 sendNotification("All cosmetics off");
             },
             method: () => { },
+        }),
+        new ButtonInfo({
+            buttonText: "Cosmetics Fields",
+            isTogglable: false,
+            toolTip: "Says every field the game's cosmetics controller has, and how many items each one holds. That line names the field this build keeps the unlocked list in, instead of guessing at its name.",
+            method: () => {
+                const msg = globalThis.__allCosmetics.fields();
+                console.log("[Lilbobs] cosmetics fields: " + msg);
+                sendNotification(msg.slice(0, 220), false, 12);
+            },
         }),
         new ButtonInfo({
             buttonText: "All Cosmetics Info",
