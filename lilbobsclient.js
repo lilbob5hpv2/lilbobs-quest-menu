@@ -1,5 +1,31 @@
 // ---- on-device logs -----------------------------------------------------------
-// What v1.6.2 fixes (the build before this one passed syntax and lint and still
+// What v1.6.3 fixes (the soundboard crashed the app on play, and hitched the
+// game doing it):
+//
+//   1. The crash. Playing a sound read the whole file, decoded every sample, ran
+//      a levelling pass over all of them, read them all back into JS again to
+//      resample them for the voice channel, and copied them into a second clip -
+//      five full-size buffers of the same track alive at once, on top of the
+//      clip's own. A three-minute wav asked for well over a hundred megabytes in
+//      one frame, and the app was killed for it. There is one buffer now: the
+//      clip's own array, filled a block at a time. Everything else is read one
+//      block at a time, resampled on the way in, and dropped. A track is capped
+//      at 30 seconds and 4 million samples, which is what a soundboard sound is.
+//   2. The lag. The same work ran inside the game's own LateUpdate: millions of
+//      samples converted, levelled and resampled before the frame could end, so
+//      the game froze for a second or more every time a sound was pressed. It is
+//      a job now - 128k samples a frame, a few milliseconds - and the frame after
+//      the press is normal. A 30-second track is loaded in about half a second
+//      without a visible hitch.
+//   3. The microphone route no longer reads the whole clip back to resample it:
+//      the mono track at the mike clip's own rate is built while the file is
+//      being decoded, from the samples already in hand.
+//   4. The voice clip is filled the same way, block by block, from the clip's own
+//      array: no GetData readback, no second Float32Array the size of the track.
+//   5. A stop, a new track or a failed block drops the job and destroys the clip
+//      it was filling, instead of leaving it to the GC.
+//
+// What v1.6.2 fixes (the build before that one passed syntax and lint and still
 // had every one of these, which is why the menu looked fine and nothing in it
 // worked):
 //
@@ -39,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.2";
+const CLIENT_VERSION = "1.6.3";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -5669,18 +5695,6 @@ Il2Cpp.perform(() => {
                     wavLib.fclose(fp);
             }
         }
-        function wavReadFile(path) {
-            // The header is read first, so a whole track is never held in memory:
-            // only the part that is played is read. Holding the file, a float
-            // array four times its size, and a copy of each sample in JS at once
-            // is what a long track ran the headset out of memory on.
-            const head = wavReadBytes(path, 0, 4096);
-            const info = wavHeader(head);
-            const full = info.frames * info.channels * info.bytesPer;
-            const need = info.dataStart + full;
-            const bytes = need <= head.length ? head : wavReadBytes(path, 0, need);
-            return { bytes, info };
-        }
         function wavHeader(bytes) {
             const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
             const tag = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
@@ -5716,10 +5730,10 @@ Il2Cpp.perform(() => {
                 throw new Error("bad sample rate");
             const bytesPer = Math.max(1, bits >> 3);
             let frames = Math.floor(dataLen / (bytesPer * ch));
-            // a minute is plenty for one sound, and it keeps the samples (four
-            // bytes each) and the read that produced them from growing without
-            // limit on a headset
-            const maxFrames = rate * 60;
+            // a sound is not a whole song, and this is what keeps the samples
+            // (four bytes each, in the clip's own array) inside what the headset
+            // will hand out
+            const maxFrames = Math.min(rate * SOUND_MAX_SECONDS, Math.floor(SOUND_MAX_SAMPLES / ch));
             if (frames > maxFrames)
                 frames = maxFrames;
             if (!frames)
@@ -5755,117 +5769,444 @@ Il2Cpp.perform(() => {
         function soundboardGain(peak, volume) {
             return soundboardNorm(peak) * (volume === undefined ? soundboard.volume : volume);
         }
-        // Rescales the samples already in the engine array, a million at a time.
-        // The bend is written out in the loop rather than called: this runs over
-        // every sample of the track, and a call per sample is what made the menu
-        // hitch when a track was loaded.
-        function soundboardApplyGain(made, total, gain) {
-            const CHUNK = 1 << 20;
-            const tanh = Math.tanh ? Math.tanh : soundboardTanh;
-            const bend = gain > 1;
-            let done = 0;
-            while (done < total) {
-                const n = Math.min(CHUNK, total - done);
-                const at = made.base.add(done * 4);
-                const raw = at.readByteArray(n * 4);
-                // the samples cannot be read back on this build: the track is left
-                // exactly as it was decoded rather than played at half a level
-                if (!raw)
-                    return false;
-                const view = new Float32Array(raw, 0, n);
-                for (let i = 0; i < n; i++) {
-                    let v = view[i] * gain;
-                    if (bend) {
-                        const a = v < 0 ? -v : v;
-                        if (a > 0.7) {
-                            const shaped = 0.7 + 0.3 * tanh((a - 0.7) / 0.3);
-                            v = v < 0 ? -shaped : shaped;
-                        }
-                    }
-                    view[i] = v;
+        // ---- decoding a track, one block a frame ------------------------------
+        // A whole file used to be read, decoded, levelled, resampled and copied
+        // into the game's own array inside the game's own frame: four full copies
+        // of the track alive at once, seconds of frozen game, and on a longer
+        // file the app killed for the memory it asked for. It is a job now: one
+        // block of samples a frame, straight into the clip's own array, and
+        // nothing bigger than that block held in JS on the way.
+        const SOUND_MAX_SECONDS = 30;
+        // Whatever the rate, one track holds at most this many samples: at four
+        // bytes a sample, this is the ceiling on what pressing a sound can ask
+        // the app for.
+        const SOUND_MAX_SAMPLES = 4000000;
+        // Samples a frame: a few milliseconds of work at this size, so a track
+        // loads without a hitch in the game.
+        const WAV_BLOCK = 1 << 17;
+        const soundJob = {
+            phase: "", local: false, name: "", path: "", info: null,
+            clip: null, arr: null, base: null, frames: 0, channels: 1, total: 0, pos: 0,
+            peak: 0, sumSq: 0, rms: 0, gain: 1, seconds: 0, tmp: null,
+            wantVoice: false, wantMono: false,
+            voice: null, voiceArr: null, voiceClipRef: null, voiceRate: 0,
+            mono: null, monoRate: 0, monoGain: 1,
+        };
+        // The mono track built while it decoded, kept past the job so the
+        // microphone route - which may only be picked up frames later - does not
+        // read the whole track back a second time.
+        let soundPrepared = null;
+        function soundJobClear() {
+            soundJob.phase = "";
+            soundJob.local = false;
+            soundJob.name = "";
+            soundJob.path = "";
+            soundJob.info = null;
+            soundJob.clip = null;
+            soundJob.arr = null;
+            soundJob.base = null;
+            soundJob.voice = null;
+            soundJob.voiceArr = null;
+            soundJob.voiceClipRef = null;
+            soundJob.mono = null;
+            soundJob.frames = 0;
+            soundJob.total = 0;
+            soundJob.pos = 0;
+            soundJob.tmp = null;
+        }
+        // A job that is stopped or replaced lets go of everything it was holding:
+        // the clip goes back, since nothing plays it, and the samples it was being
+        // filled from are unpinned.
+        function soundJobCancel() {
+            const job = soundJob;
+            if (job.clip) {
+                if (soundboard.clip && job.clip.handle.equals(soundboard.clip.handle))
+                    soundboard.clip = null;
+                try {
+                    Destroy(job.clip);
                 }
-                at.writeByteArray(raw);
-                done += n;
+                catch (_) { }
             }
-            return true;
+            if (soundboard.voiceClip) {
+                unhold(soundboard.voiceClip);
+                soundboard.voiceClip = null;
+                soundboard.voiceClipKey = "";
+            }
+            if (soundboard.trackClip && job.clip && soundboard.trackClip.handle.equals(job.clip.handle)) {
+                unhold(soundboard.trackClip);
+                soundboard.trackClip = null;
+                soundboard.track = null;
+            }
+            soundPrepared = null;
+            soundJobClear();
+        }
+        // Start decoding a wav into its own clip, one block per frame. A file
+        // that is not a wav answers false, so another loader still gets tried.
+        function soundWavStart(path, name, local) {
+            if (!path || !wavLibReady())
+                return false;
+            let info = null;
+            try {
+                info = wavHeader(wavReadBytes(path, 0, 4096));
+            }
+            catch (_) {
+                return false;   // not a RIFF/WAVE file: another route may carry it
+            }
+            const clipCls = soundboardFindClass("UnityEngine.AudioClip");
+            if (!clipCls || !soundboardCanCreateClip()) {
+                soundboard.lastError = "this build cannot make an AudioClip";
+                return false;
+            }
+            soundJobCancel();
+            const ch = Math.max(1, info.channels);
+            const size = soundboard.size > 0 ? soundboard.size : 0;
+            let frames = info.frames;
+            if (size > info.dataStart)
+                frames = Math.min(frames, Math.floor((size - info.dataStart) / (info.bytesPer * ch)));
+            frames = Math.min(frames, Math.floor(SOUND_MAX_SAMPLES / ch));
+            if (frames <= 0) {
+                soundboard.lastError = "no samples";
+                return false;
+            }
+            try {
+                const clip = clipCls.method("Create", 5)
+                    .invoke(Il2Cpp.string(name), frames, info.channels, info.rate, false);
+                if (!clip || clip.isNull())
+                    throw new Error("AudioClip.Create returned null");
+                const made = soundboardFloatArray(frames * info.channels);
+                const job = soundJob;
+                job.phase = "decode";
+                job.local = !!local;
+                job.name = name;
+                job.path = path;
+                job.info = info;
+                job.clip = clip;
+                job.arr = made.arr;
+                job.base = made.base;
+                job.frames = frames;
+                job.channels = info.channels;
+                job.total = frames * info.channels;
+                job.pos = 0;
+                job.peak = 0;
+                job.sumSq = 0;
+                job.gain = 1;
+                job.seconds = frames / info.rate;
+                job.wantVoice = !local && soundboard.server;
+                job.wantMono = micRoute.on && !soundboard.server;
+                soundboard.clip = clip;
+                soundboard.status = "loading " + name;
+                console.log("[soundboard] decode: " + name + " " + job.seconds.toFixed(1) + "s, " +
+                    frames + " x" + info.channels + " at " + info.rate + " Hz, " +
+                    Math.ceil(job.total / WAV_BLOCK) + " blocks");
+                return true;
+            }
+            catch (e) {
+                soundboard.lastError = "decode: " + e;
+                console.log("[soundboard] decode start: " + e);
+                soundJobCancel();
+                return false;
+            }
+        }
+        // Decode one block: convert the file's samples straight into the clip's
+        // float array, tracking peak and loudness as they go. NaN, Inf and
+        // out-of-range samples, legal in a float wav, become silence instead of a
+        // bad frame in the mixer.
+        function soundDecodeBlock() {
+            const job = soundJob, info = job.info, ch = job.channels;
+            const left = job.total - job.pos;
+            if (left <= 0)
+                return true;
+            let n = Math.min(WAV_BLOCK, left);
+            if (n < left)
+                n -= n % ch;                // a block never splits a frame
+            if (n <= 0) { job.pos = job.total; return true; }
+            const firstFrame = job.pos / ch;
+            const bytesPerFrame = info.bytesPer * ch;
+            const bytes = wavReadBytes(job.path, info.dataStart + firstFrame * bytesPerFrame,
+                (n / ch) * bytesPerFrame);
+            const got = Math.floor(bytes.length / bytesPerFrame);
+            if (got <= 0) { job.pos = job.total; return true; }
+            if (got * ch < n)
+                n = got * ch;
+            if (!job.tmp)
+                job.tmp = new Float32Array(WAV_BLOCK + 8);
+            const tmp = job.tmp;
+            let peak = job.peak, sumSq = job.sumSq;
+            const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const i16 = info.bits === 16 ? new Int16Array(bytes.buffer, bytes.byteOffset, n) : null;
+            const u8 = info.bits === 8 ? new Uint8Array(bytes.buffer, bytes.byteOffset, n) : null;
+            for (let i = 0; i < n; i++) {
+                let v;
+                if (i16)
+                    v = i16[i] / 32768;
+                else if (u8)
+                    v = (u8[i] - 128) / 128;
+                else if (info.format === 3 && info.bits === 32)
+                    v = dv.getFloat32(i * info.bytesPer, true);
+                else if (info.bits === 24) {
+                    const o = i * 3;
+                    let t = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
+                    if (t & 0x800000)
+                        t |= -16777216;
+                    v = t / 8388608;
+                }
+                else if (info.bits === 32)
+                    v = dv.getInt32(i * 4, true) / 2147483648;
+                else if (info.bits === 16)
+                    v = dv.getInt16(i * 2, true) / 32768;
+                else
+                    throw new Error("unsupported " + info.bits + "-bit wav");
+                const kept = Number.isFinite(v) ? (v < -1 ? -1 : v > 1 ? 1 : v) : 0;
+                tmp[i] = kept;
+                const mag = kept < 0 ? -kept : kept;
+                if (mag > peak)
+                    peak = mag;
+                sumSq += kept * kept;
+            }
+            job.base.add(job.pos * 4).writeByteArray(tmp.buffer.slice(0, n * 4));
+            job.peak = peak;
+            job.sumSq = sumSq;
+            job.pos += n;
+            return job.pos >= job.total;
+        }
+        // Level the track: one block a frame, in place. The bend is applied as it
+        // goes, so no second pass over the track.
+        function soundGainBlock() {
+            const job = soundJob;
+            const left = job.total - job.pos;
+            if (left <= 0)
+                return true;
+            const n = Math.min(WAV_BLOCK, left);
+            const raw = job.base.add(job.pos * 4).readByteArray(n * 4);
+            if (!raw)
+                return true;
+            const view = new Float32Array(raw, 0, Math.min(n, raw.byteLength / 4));
+            const gain = job.gain, bend = gain > 1.001;
+            for (let i = 0; i < view.length; i++) {
+                let v = view[i] * gain;
+                if (bend) {
+                    const a = v < 0 ? -v : v;
+                    if (a > 0.7) {
+                        const shaped = 0.7 + 0.3 * soundboardTanh((a - 0.7) / 0.3);
+                        v = v < 0 ? -shaped : shaped;
+                    }
+                }
+                view[i] = v;
+            }
+            job.base.add(job.pos * 4).writeByteArray(raw);
+            job.pos += n;
+            return job.pos >= job.total;
+        }
+        // Resample one block of the track to dstRate, mixed to mono. Dest is
+        // written interleaved into a clip array, or into a JS array when the
+        // microphone route just wants samples. Reading the source range the block
+        // needs in one go, interpolating between the samples around each
+        // destination: no whole-track copy at any point.
+        function soundResampleBlock(dest, rate, gain) {
+            const job = soundJob, srcCh = job.channels, sf = job.frames, srcRate = job.info.rate;
+            const left = dest.frames - dest.pos;
+            if (left <= 0)
+                return true;
+            const n = Math.min(WAV_BLOCK, left);
+            const ratio = srcRate / rate;
+            const p0 = dest.pos * ratio;
+            const p1 = (dest.pos + n - 1) * ratio + 1;
+            const a = Math.max(0, Math.min(sf - 1, Math.floor(p0)));
+            const b = Math.max(a + 1, Math.min(sf, Math.ceil(p1) + 1));
+            const count = b - a;
+            const raw = job.base.add(a * srcCh * 4).readByteArray(count * srcCh * 4);
+            if (!raw)
+                return true;
+            const src = new Float32Array(raw, 0, Math.min(count * srcCh, raw.byteLength / 4));
+            const have = Math.max(1, Math.floor(src.length / srcCh));
+            const out = dest.out || new Float32Array(n * dest.channels);
+            const bend = gain > 1.001;
+            for (let i = 0; i < n; i++) {
+                const p = (dest.pos + i) * ratio - a;
+                const i0 = Math.max(0, Math.min(have - 1, Math.floor(p)));
+                const i1 = i0 + 1 < have ? i0 + 1 : have - 1;
+                const f = Math.max(0, Math.min(1, p - i0));
+                let v = 0;
+                if (srcCh === 1)
+                    v = src[i0] + (src[i1] - src[i0]) * f;
+                else
+                    for (let c = 0; c < srcCh; c++)
+                        v += src[i0 * srcCh + c] + (src[i1 * srcCh + c] - src[i0 * srcCh + c]) * f;
+                if (srcCh > 1)
+                    v /= srcCh;
+                v = micRouteShape(v * gain);
+                const at = (dest.pos + i) * dest.channels;
+                for (let c = 0; c < dest.channels; c++)
+                    out[at + c] = v;
+            }
+            if (dest.base)
+                dest.base.add(dest.pos * dest.channels * 4).writeByteArray(out.buffer.slice(0, n * dest.channels * 4));
+            dest.pos += n;
+            return dest.pos >= dest.frames;
+        }
+        // The clip sent through Photon is built at the game's own voice format in
+        // the same block-by-block way: one copy of the track, no readback of it
+        // into JS, and no second copy of it.
+        function soundVoiceBegin() {
+            const job = soundJob;
+            try {
+                const rec = soundboardRecorder();
+                const fmt = rec ? voiceFormat(rec) : null;
+                if (!fmt)
+                    return false;
+                if (fmt.rate === job.info.rate && fmt.channels === job.channels)
+                    return false;      // already in that format, nothing to build
+                const frames = Math.max(1, Math.floor(job.frames * fmt.rate / job.info.rate));
+                const clipCls = soundboardFindClass("UnityEngine.AudioClip");
+                if (!clipCls)
+                    return false;
+                const clip = clipCls.method("Create", 5)
+                    .invoke(Il2Cpp.string("lilbobs_voice"), frames, fmt.channels, fmt.rate, false);
+                if (!clip || clip.isNull())
+                    return false;
+                const made = soundboardFloatArray(frames * fmt.channels);
+                // the earlier one is let go first, or every track played leaves a
+                // clip pinned for the rest of the session
+                unhold(soundboard.voiceClip);
+                soundboard.voiceClip = holdObj(clip);
+                const t = soundboard.track;
+                soundboard.voiceClipKey = (t ? t.id : 0) + ":" + fmt.rate + "x" + fmt.channels;
+                job.voice = { base: made.base, frames, channels: fmt.channels, pos: 0 };
+                job.voiceArr = made.arr;
+                job.voiceClipRef = clip;
+                job.voiceRate = fmt.rate;
+                // the same lift the microphone route gets: a track levelled to its
+                // peaks can still sit under speech on average, and the voice channel
+                // is judged on average level
+                let gain = MIC_VOICE_GAIN;
+                if (job.rms > 0.0001 && job.rms < MIC_RMS)
+                    gain = Math.min(MIC_GAIN_MAX, MIC_RMS / job.rms) * MIC_VOICE_GAIN;
+                job.voiceGain = gain;
+                console.log("[soundboard] voice: " + frames + " frames x" + fmt.channels + " at " + fmt.rate +
+                    " Hz, level x" + gain.toFixed(2) + " (" + Math.ceil(frames / WAV_BLOCK) + " blocks)");
+                return true;
+            }
+            catch (e) {
+                console.log("[soundboard] voice: " + e);
+                return false;
+            }
+        }
+        // Build the mono track at the microphone clip's own rate while it decodes,
+        // so the mic route never reads the whole clip back.
+        function soundMonoBegin() {
+            const job = soundJob;
+            const target = micRouteTarget();
+            if (!target)
+                return false;
+            try {
+                const rate = Number(target.method("get_frequency").invoke());
+                if (!rate)
+                    return false;
+                const frames = Math.max(1, Math.floor(job.frames * rate / job.info.rate));
+                let gain = MIC_VOICE_GAIN;
+                if (job.rms > 0.0001 && job.rms < MIC_RMS)
+                    gain = Math.min(MIC_GAIN_MAX, MIC_RMS / job.rms) * MIC_VOICE_GAIN;
+                job.mono = { out: new Float32Array(frames), frames, channels: 1, pos: 0 };
+                job.monoRate = rate;
+                job.monoGain = gain;
+                return true;
+            }
+            catch (_) { return false; }
+        }
+        // Drive the job one block at a time, over as many frames as it needs.
+        function soundJobRun() {
+            const job = soundJob;
+            switch (job.phase) {
+            case "decode": {
+                if (soundDecodeBlock()) {
+                    job.rms = job.frames > 0 ? Math.sqrt(job.sumSq / Math.max(1, job.total)) : 0;
+                    soundboard.track = { id: ++soundboardTrackSerial, clip: holdObj(job.clip), path: job.path, name: job.name, gain: 1, peak: job.peak, total: job.total };
+                    soundboard.trackClip = soundboard.track.clip;
+                    job.pos = 0;
+                    job.phase = Math.abs(job.gain - 1) < 0.005 ? "voice0" : "gain0";
+                }
+                return;
+            }
+            case "gain0": {
+                job.gain = soundboardGain(job.peak, soundboard.volume);
+                soundboard.track.gain = job.gain;
+                job.pos = 0;
+                job.phase = "gain";
+                return;
+            }
+            case "gain": {
+                if (soundGainBlock()) {
+                    job.pos = 0;
+                    job.phase = "voice0";
+                }
+                return;
+            }
+            case "voice0": {
+                if (!job.wantVoice || !soundVoiceBegin())
+                    job.phase = "mono0";
+                else
+                    job.phase = "voice";
+                return;
+            }
+            case "voice": {
+                if (soundResampleBlock(job.voice, job.voiceRate, job.voiceGain)) {
+                    try {
+                        job.voiceClipRef.method("SetData", 2).invoke(job.voiceArr, 0);
+                    }
+                    catch (_) { }
+                    job.pos = 0;
+                    job.phase = "mono0";
+                }
+                return;
+            }
+            case "mono0": {
+                if (!job.wantMono || !soundMonoBegin())
+                    job.phase = "route";
+                else
+                    job.phase = "mono";
+                return;
+            }
+            case "mono": {
+                if (soundResampleBlock(job.mono, job.monoRate, job.monoGain)) {
+                    soundPrepared = { rate: job.monoRate, out: job.mono.out, gain: job.monoGain, rms: job.rms };
+                    job.mono = null;
+                    job.phase = "route";
+                }
+                return;
+            }
+            case "route": {
+                const clip = job.clip;
+                const seconds = job.seconds;
+                const local = job.local;
+                try {
+                    clip.method("SetData", 2).invoke(job.arr, 0);
+                }
+                catch (_) { }
+                // the clip holds its own copy now, so the samples it was filled
+                // from go straight away rather than waiting on the GC
+                job.arr = null;
+                job.voiceArr = null;
+                soundJobClear();
+                if (local) {
+                    const ok = soundboardLocally(clip);
+                    console.log("[soundboard] local: " + soundboard.name + " " + seconds.toFixed(1) + "s " + (ok ? "started" : "failed"));
+                    if (!ok)
+                        sendNotification("Loaded " + soundboard.name + " but no local sound - see log", false, 6);
+                }
+                else {
+                    const heard = soundboardRoute(clip, seconds);
+                    console.log("[soundboard] route: " + soundboard.name + " " + seconds.toFixed(1) + "s " + (heard ? "started" : "failed"));
+                    if (!heard)
+                        sendNotification("Loaded " + soundboard.name + " but nothing played it - see log", false, 6);
+                }
+                return;
+            }
+            }
         }
         // volume is the setting the samples are levelled at, into is an existing
         // clip to fill again (used when the volume is changed while it plays).
         function wavClip(read, name, volume, into) {
-            const info = read.info;
-            const bytes = read.bytes;
-            const clipCls = soundboardFindClass("UnityEngine.AudioClip");
-            if (!clipCls)
-                throw new Error("no AudioClip in this build");
-            // the clip is made for what is really there, so a truncated read or
-            // a declared length past the end cannot ask for more than exists
-            const have = Math.floor((bytes.length - info.dataStart) / (info.bytesPer * info.channels));
-            const frames = Math.max(0, Math.min(info.frames, have));
-            if (!frames)
-                throw new Error("no samples");
-            const total = frames * info.channels;
-            const clip = into || clipCls.method("Create", 5)
-                .invoke(Il2Cpp.string(name), frames, info.channels, info.rate, false);
-            if (!clip || clip.isNull())
-                throw new Error("AudioClip.Create returned null");
-            const made = soundboardFloatArray(total);
-            // filled a million samples at a time, straight into the engine array,
-            // from a typed-array view where the samples allow one
-            const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            const i16 = info.bits === 16 && (info.dataStart & 1) === 0
-                ? new Int16Array(bytes.buffer, bytes.byteOffset + info.dataStart, total) : null;
-            const u8 = info.bits === 8
-                ? new Uint8Array(bytes.buffer, bytes.byteOffset + info.dataStart, total) : null;
-            const CHUNK = 1 << 20;
-            const tmp = new Float32Array(Math.min(CHUNK, total));
-            let done = 0, peak = 0;
-            while (done < total) {
-                const n = Math.min(CHUNK, total - done);
-                for (let i = 0; i < n; i++) {
-                    const s = done + i;
-                    let v;
-                    if (i16)
-                        v = i16[s] / 32768;
-                    else if (u8)
-                        v = (u8[s] - 128) / 128;
-                    else {
-                        const o = info.dataStart + s * info.bytesPer;
-                        if (info.format === 3 && info.bits === 32)
-                            v = dv.getFloat32(o, true);
-                        else if (info.bits === 16)
-                            v = dv.getInt16(o, true) / 32768;
-                        else if (info.bits === 24) {
-                            let t = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
-                            if (t & 0x800000)
-                                t |= -16777216;
-                            v = t / 8388608;
-                        }
-                        else if (info.bits === 32)
-                            v = dv.getInt32(o, true) / 2147483648;
-                        else
-                            throw new Error("unsupported " + info.bits + "-bit wav");
-                    }
-                    // float WAV files are allowed to hold NaN, Inf and out-of-range
-                    // samples; a sample Unity cannot handle leaves the audio mixer
-                    // running a bad frame, which shows up as silence or a crash
-                    const kept = Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
-                    const mag = kept < 0 ? -kept : kept;
-                    if (mag > peak)
-                        peak = mag;
-                    tmp[i] = kept;
-                }
-                made.base.add(done * 4).writeByteArray(tmp.buffer.slice(0, n * 4));
-                done += n;
-            }
-            // the level is put into the samples here, once, so nothing has to
-            // touch them again while the track plays
-            let gain = soundboardGain(peak, volume);
-            if (gain !== 1 && !soundboardApplyGain(made, total, gain))
-                gain = 1;
-            clip.method("SetData", 2).invoke(made.arr, 0);
-            console.log("[soundboard] clip made: " + name + " " + (frames / info.rate).toFixed(1) + "s, " +
-                frames + " samples, peak " + peak.toFixed(2) + ", level x" + gain.toFixed(2));
-            return { clip, seconds: frames / info.rate, gain, peak, frames, total };
+            throw new Error("wavClip is gone - decode through soundWavStart");
         }
         function soundboardHandlerRequest(url, type) {
             // the string overload, falling back to whichever one-argument Get
@@ -5904,39 +6245,11 @@ Il2Cpp.perform(() => {
             }
             return www;
         }
+        // A wav is decoded here, one block a frame, by the job above: nothing is
+        // read or decoded synchronously, so pressing a sound does not freeze the
+        // game. Anything that is not a wav falls through to an engine decoder.
         function soundboardStartWav() {
-            try {
-                const read = wavReadFile(soundboard.path);
-                const made = wavClip(read, soundboard.name);
-                soundboard.clip = made.clip;
-                // kept so the volume buttons can put a new level into the samples
-                // of a track that is already playing: the clip is filled again
-                // rather than replaced, so the voice route keeps reading it
-                soundboard.track = { id: ++soundboardTrackSerial, clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
-                soundboard.trackClip = soundboard.track.clip;
-                console.log("[soundboard] wav decoded here: " + made.seconds.toFixed(1) + "s at x" + made.gain.toFixed(2));
-                const localOk = soundboardRoute(made.clip, made.seconds);
-                // the user has no way to know whether it played at all unless
-                // this is said out loud in the menu
-                sendNotification(localOk
-                    ? "Heard: " + soundboard.name + " (" + Math.round(made.gain * 100) + "%)"
-                    : "Loaded " + soundboard.name + " but no local sound - see log", false, 6);
-                return true;
-            }
-            catch (e) {
-                // decided by the header, not the name: a wav under any name, or a
-                // name with a stray character on the end, still decodes
-                const notWav = String(e).includes("not a RIFF/WAVE");
-                soundboard.lastError = notWav
-                    ? "this build has no mp3/ogg decoder - convert it to .wav"
-                    : "wav: " + e;
-                soundboard.status = "can't load " + soundboard.name;
-                console.log("[soundboard] wav: " + e);
-                sendNotification(notWav
-                    ? "This build plays .wav only - convert " + soundboard.name
-                    : "Can't load " + soundboard.name + " - " + e, false, 10);
-                return false;
-            }
+            return soundWavStart(soundboard.path, soundboard.name);
         }
         // Ask the build for the clip. A container it cannot decode comes back as
         // an error, so the next AudioType for that extension is tried instead.
@@ -6068,6 +6381,11 @@ Il2Cpp.perform(() => {
             soundboard.size = size;
             const ext = file.path.slice(file.path.lastIndexOf(".") + 1).toLowerCase();
             soundboard.types = (SOUND_TYPES[ext] ?? [13, 20, 14]).slice();
+            // a wav is decoded here, one block a frame: pressing a sound no longer
+            // freezes the game while the whole track is read, decoded and levelled
+            // in one go. Anything else goes to whichever decoder this build kept.
+            if (soundWavStart(file.path, file.name))
+                return;
             if (!soundboardStart())
                 sendNotification("Can't load " + file.name + (soundboard.lastError ? " - " + soundboard.lastError : "") +
                     " [loader " + soundboardProbe().kind + "]", false, 10);
@@ -6075,6 +6393,20 @@ Il2Cpp.perform(() => {
         // The request finishes on Unity's side, so this runs every frame until
         // it is done rather than blocking.
         function soundboardPoll() {
+            if (soundJob.phase)
+                try {
+                    soundJobRun();
+                }
+                catch (e) {
+                    // a block that will not decode is not retried: the track is
+                    // dropped and the reason is said out loud
+                    console.log("[soundboard] decode: " + e);
+                    soundboard.lastError = String(e);
+                    soundboard.status = "can't load " + soundboard.name;
+                    const name = soundboard.name;
+                    soundJobCancel();
+                    sendNotification("Can't load " + name + " - " + e, false, 10);
+                }
             if (soundboard.until)
                 try {
                     soundboardWatch();
@@ -6298,16 +6630,6 @@ Il2Cpp.perform(() => {
             micRoute.clip = null;
             micRoute.nextAt = 0;
             try {
-                const srcChannels = Math.max(1, Number(clip.method("get_channels").invoke()));
-                const srcRate = Number(clip.method("get_frequency").invoke());
-                const total = Number(clip.method("get_samples").invoke()) * srcChannels;
-                if (!total) {
-                    soundboard.lastError = "track has no samples";
-                    return false;
-                }
-                const { arr, base } = soundboardFloatArray(total);
-                clip.method("GetData", 2).invoke(arr, 0);
-                const src = new Float32Array(base.readByteArray(total * 4));
                 const target = micRouteTarget();
                 if (!target) {
                     soundboard.lastError = "no microphone clip yet";
@@ -6321,7 +6643,27 @@ Il2Cpp.perform(() => {
                     soundboard.lastError = "microphone clip has no format";
                     return false;
                 }
-                const built = micRouteBuild(src, srcChannels, srcRate, rate);
+                // the track was resampled while it decoded: the readback of the whole
+                // clip into JS, and the second copy of it, are only for a track that
+                // did not come through the job
+                const prepared = soundPrepared && soundPrepared.rate === rate ? soundPrepared : null;
+                let built;
+                if (prepared)
+                    built = { out: prepared.out, gain: prepared.gain, rms: prepared.rms };
+                else {
+                    const srcChannels = Math.max(1, Number(clip.method("get_channels").invoke()));
+                    const srcRate = Number(clip.method("get_frequency").invoke());
+                    const total = Number(clip.method("get_samples").invoke()) * srcChannels;
+                    if (!total) {
+                        soundboard.lastError = "track has no samples";
+                        return false;
+                    }
+                    const { arr, base } = soundboardFloatArray(total);
+                    clip.method("GetData", 2).invoke(arr, 0);
+                    const src = new Float32Array(base.readByteArray(total * 4));
+                    built = micRouteBuild(src, srcChannels, srcRate, rate);
+                    unhold(arr);
+                }
                 micRoute.count = count;
                 micRoute.channels = channels;
                 micRoute.rate = rate;
@@ -6338,7 +6680,7 @@ Il2Cpp.perform(() => {
                 micRoute.on = true;
                 micRoute.frame = 0;
                 console.log("[soundboard] mic route: clip " + count + " x" + channels + " at " + rate +
-                    " Hz, track " + built.out.length + " samples at " + srcRate + " Hz, level x" + built.gain.toFixed(2) +
+                    " Hz, track " + built.out.length + " samples, level x" + built.gain.toFixed(2) +
                     " (rms " + built.rms.toFixed(3) + ")");
                 sendNotification("Mic route: " + soundboard.name + " (level x" + built.gain.toFixed(2) + ")", false, 4);
                 return true;
@@ -6906,6 +7248,9 @@ Il2Cpp.perform(() => {
             }
         }
         function soundboardStop(keepMic) {
+            // a track that is still decoding never plays: its clip and the samples
+            // it was being filled from are let go here rather than left to the GC
+            soundJobCancel();
             try {
                 if (liveUnity(soundboard.audio))
                     soundboard.audio.method("Stop", 0).invoke();
@@ -7139,22 +7484,11 @@ Il2Cpp.perform(() => {
                         sendNotification(ok ? "Local sound: playing" : "Local sound: failed (see log)", false, 6);
                         return;
                     }
-                    // no decoded clip in hand (the web routes): decode a wav here
-                    // and play only locally
-                    try {
-                        const read = wavReadFile(soundboard.path);
-                        const made = wavClip(read, soundboard.name);
-                        // remembered like a normal play, so the volume buttons act
-                        // on what is being heard here too
-                        soundboard.track = { id: ++soundboardTrackSerial, clip: holdObj(made.clip), path: soundboard.path, name: soundboard.name, gain: made.gain, peak: made.peak, total: made.total };
-                        soundboard.trackClip = soundboard.track.clip;
-                        const ok = soundboardLocally(made.clip);
-                        sendNotification(ok ? "Local sound: playing at " + Math.round(made.gain * 100) + "%" : "Local sound: failed (see log)", false, 6);
-                    }
-                    catch (e) {
-                        console.log("[soundboard] local test: " + e);
-                        sendNotification("Local test failed: " + e, false, 6);
-                    }
+                    // no decoded clip in hand (the web routes): decode it here, in
+                    // blocks over the next frames, and play only locally
+                    soundboardStop(true);
+                    const started = soundWavStart(soundboard.path, soundboard.name, true);
+                    sendNotification(started ? "Local test: loading " + soundboard.name : "Local test: not decodable here - see log", false, 6);
                 },
             }),
             new ButtonInfo({
