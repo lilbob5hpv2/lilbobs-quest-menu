@@ -318,3 +318,19 @@ freed. That is a native crash, not an error this script can catch. Now:
   waits two seconds for the next room's scoreboard instead of reading the old
   one on the first frame - which is the "every other lobby" crash,
 - nothing is read at all while the game is leaving or building a room.
+
+
+**Snowballs are the game's own throw now, not a copy of ours.** A throw calls
+the game's **own throw method** on the snowball in your hand - the method the
+game runs when one leaves it, found by name and by a velocity as its first
+parameter (`Throw`, `Launch` or `Release`, with one to three arguments). The
+game sends that throw itself, so it is **server-sided**: everyone in the room
+sees it, and it is the game's snowball, not a sphere of the client's.
+**Snowballs Info** prints `throw <name>/<args>` - the method it found, or
+`NONE` when this build answers none of them; then the game's snowball is
+cloned, then its pooled projectile, and a ball of the client's only last.
+
+**Snowball Spam is a throw from the palm.** Hold the right trigger and the
+game's snowball leaves your right hand every 0.15 s, straight out of the palm
+along the hand with a little lift. No beam, no aim and no grab - it is not a
+gun any more.

@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.14";
+const CLIENT_VERSION = "1.11.15";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3794,6 +3794,7 @@ Il2Cpp.perform(() => {
         const snowball = {
             throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
             hash: null, made: 0, own: 0, last: [], balls: [], sized: {}, funFrame: -1, spamNext: 0,
+            throwCalls: null, gameThrows: 0,
             on: false, next: 0, said: "",
         };
         function snowballThrowableClass() {
@@ -3963,13 +3964,73 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return null;
         }
-        // One snowball, thrown, and it is the game's own: the snowball the rig
-        // holds for that hand is cloned, so what flies is that mesh - not a
-        // sphere of the client's. The clone is carried by hand from frame to
-        // frame (snowballBallsTick), which flies it with no rigidbody and no
-        // pool at all. The game's pooled projectile is tried next, and a white
-        // ball of the client's is the last resort, so a gun is never dead.
+        // The game's own throw, called on the snowball in your hand: the
+        // method the game runs when one leaves the hand - found by its name and
+        // by a velocity as its first parameter. It is the game's own call, so
+        // the game sends the throw itself: everyone in the room sees that
+        // snowball, and nothing is hand-built on the wire.
+        function snowballThrowCalls(t) {
+            if (snowball.throwCalls)
+                return snowball.throwCalls;
+            const out = [];
+            try {
+                for (const m of t.class.methods) {
+                    if (!/throw|launch|release/i.test(m.name))
+                        continue;
+                    if (m.parameterCount < 1 || m.parameterCount > 3)
+                        continue;
+                    let first = "";
+                    try {
+                        first = String(m.parameters[0].type.name);
+                    }
+                    catch (_) { }
+                    if (!/Vector3/.test(first))
+                        continue;
+                    out.push(m);
+                }
+            }
+            catch (e) {
+                errOnce("snowball throw scan", e);
+            }
+            out.sort((a, b) => a.parameterCount - b.parameterCount);
+            snowball.throwCalls = out;
+            console.log("[Lilbobs] snowball throw: " + (out.length
+                ? out.map(m => m.name + "/" + m.parameterCount).join(", ")
+                : "none in this build"));
+            return out;
+        }
+        function snowballGameOwnThrow(t, vel) {
+            for (const m of snowballThrowCalls(t)) {
+                try {
+                    if (m.parameterCount === 1)
+                        m.invoke(vel);
+                    else if (m.parameterCount === 2)
+                        m.invoke(vel, false);
+                    else
+                        m.invoke(vel, false, false);
+                    return m;
+                }
+                catch (_) { }
+            }
+            return null;
+        }
+        // One snowball, thrown: the game's own throw first, which is the one
+        // the server relays and every client renders - a real snowball, not a
+        // copy of the client's. The game's snowball is cloned when this build
+        // has no such call, the pooled projectile after that, and a ball of the
+        // client's only when there is nothing of the game's to throw at all.
         function snowballThrow(pos, vel) {
+            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            if (t) {
+                // the snowball has to be the one in the hand for the game's
+                // own throw: it is switched on first, then thrown
+                snowballShow(t, true);
+                if (snowballGameOwnThrow(t, vel)) {
+                    snowball.made++;
+                    snowball.gameThrows++;
+                    return true;
+                }
+            }
             if (snowballClone(pos, vel))
                 return true;
             if (snowballGameThrow(pos, vel))
@@ -4136,12 +4197,11 @@ Il2Cpp.perform(() => {
         }
         function snowballsInfo() {
             const r = snowballOnHand(false), l = snowballOnHand(true);
+            const calls = r ? snowballThrowCalls(r) : [];
             return "right " + (r ? "snowball" : "none") + ", left " + (l ? "snowball" : "none") +
+                ", throw " + (calls.length ? calls.map(m => m.name + "/" + m.parameterCount).join("+") : "NONE") +
                 ", class " + (snowballThrowableClass() ? "yes" : "NO") +
-                ", growing " + (snowballGrowingClass() ? "yes" : "NO") +
-                ", maker " + (snowballMakerOn(false) ? "yes" : "NO") +
-                ", pool " + (snowballPoolClass() && snowballProjectileClass() ? "yes" : "NO") +
-                ", own " + snowball.own;
+                ", game " + snowball.gameThrows + ", own " + snowball.own;
         }
         function snowballAim() {
             try {
@@ -7195,30 +7255,22 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Spam",
                 isTogglable: true,
-                toolTip: "Hold the right trigger: the game's own snowball is thrown from your right hand every 0.15 s while you hold it, where you aim.",
+                toolTip: "Hold the right trigger: the game's own snowball leaves your right hand every 0.15 s, straight out of the palm. No beam and no aim - a throw from the hand, so everyone in the room sees it.",
                 method: () => {
                     if (!rightTrigger || time < snowball.spamNext)
                         return;
                     snowball.spamNext = time + 0.15;
                     try {
-                        const p = posOf(rightHandTransform);
+                        const h = rightHandTransform;
+                        const p = posOf(h);
                         if (!p)
                             return;
                         const from = [p.field("x").value, p.field("y").value, p.field("z").value];
-                        // where the beam points, or straight down the hand
-                        let to = null;
-                        try {
-                            const q = renderGun()?.ray?.method("get_point").invoke();
-                            if (q && !q.isNull())
-                                to = [q.field("x").value, q.field("y").value, q.field("z").value];
-                        }
-                        catch (_) { }
-                        if (!to) {
-                            const f = rightHandTransform.method("get_forward").invoke();
-                            to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
-                                from[2] + f.field("z").value * 10];
-                        }
-                        snowballThrow(from, snowballDirFrom(from, to, 20));
+                        // out of the palm, along the hand, with a little lift:
+                        // the throw is the hand's, not a gun's
+                        const f = h.method("get_forward").invoke();
+                        snowballThrow(from, [f.field("x").value * 18,
+                            f.field("y").value * 18 + 3.0, f.field("z").value * 18]);
                     }
                     catch (e) {
                         errOnce("snowball spam", e);
