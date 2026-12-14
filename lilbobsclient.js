@@ -36,6 +36,10 @@
 //
 // The .ts beside this file is the older TypeScript source (v23) and is not what
 // ships. This .js file is the client.
+//
+// The release workflow reads this one line to name the tag and the release, so a
+// build can only ship under the number it says it is.
+const CLIENT_VERSION = "1.6.2";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.

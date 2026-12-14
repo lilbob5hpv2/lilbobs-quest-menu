@@ -1,0 +1,85 @@
+name: release
+
+# Cuts a GitHub release with lilbobsclient.js attached, named by the version at
+# the top of the file (CLIENT_VERSION), so the download page can never say one
+# number and the client another.
+#
+# It only publishes when the commit message carries [release], so ordinary
+# pushes to the branch build and test without putting a release out.
+on:
+  push:
+    branches: [main, fix/mods-and-syntax]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # the version is the file's own, not a number typed into this workflow
+      - name: Read the version
+        id: v
+        run: |
+          version=$(sed -n 's/^const CLIENT_VERSION = "\(.*\)";$/\1/p' lilbobsclient.js)
+          if [ -z "$version" ]; then
+            echo "lilbobsclient.js has no CLIENT_VERSION line" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "v$version"
+
+      # a second [release] push of an unchanged version must not fail the build
+      - name: Is that version already out?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.v.outputs.version }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v${{ steps.v.outputs.version }} is already published, nothing to do"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Notes
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          cat > notes.md <<'EOF'
+          The mods run. Download `lilbobsclient.js` below and load it with Frida.
+
+          Fixed in this build:
+
+          - Every mod was dead when the menu loaded before the game had built its
+            player object: the per-frame hook was resolved once, found nothing, and
+            never installed. It now attaches as soon as the class answers and never
+            twice. This is why the menu looked fine and nothing in it worked.
+          - A stripped or renamed class no longer takes the whole mods half down with
+            an empty menu behind it.
+          - Every right-hand gun fires again. The trigger threw on the first pull:
+            the math calls had no overload count, the raycast result was walked with
+            `for...of` (an Il2Cpp array does not answer it) and a null hand was
+            dereferenced. The left-hand gun got the same treatment.
+          - The four ESP mods share one 150 ms rig list instead of scanning the whole
+            scene each on their own counter, two of which ran every frame and reset
+            each other's timing.
+          - Vibrate All fires again (its cooldown test was inverted).
+          - Ghost Monkey, the name tags and the soundboard's tab lookup no longer
+            dereference objects a lobby change can free.
+          - `allRigList()` returns an empty list instead of null.
+          EOF
+
+      - name: Publish
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ steps.v.outputs.version }}" lilbobsclient.js \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "lilbobs quest menu v${{ steps.v.outputs.version }}" \
+            --notes-file notes.md
