@@ -1,42 +1,36 @@
-The Tag Gun stops storming the network, the Kick Gun and Crash All go
-through a real host-first kick queue, and a rig that hid its net player is
-found again. Download `lilbobsclient.js` below and load it with Frida.
+The report watch asks every class this build keeps a board on, drops the panel
+that sits on you, and reaches twice as far. Download `lilbobsclient.js` below
+and load it with Frida.
 
-**Fixed: the Tag Gun lag.** Every tag moved your networked rig under the
-target and then flushed **every networked view three times** (`RunViewUpdate`)
-with `SendAllOutgoingCommands` two or three more times around it - and the gun
-repeats twice a second while the trigger is held. That is the lag. Now a tag on
-someone **already within tag range moves nothing and flushes nothing**; a far
-target is the only case that moves the rig, and that flushes once each way.
-**Tag All** tags **one player a frame** instead of all of them in one frame.
+**Why Board Watch and Anti Report did nothing.** The watch was reduced to
+asking **one** class for the board - `GorillaReportButton` - and on your build
+that class has no instances, so no anchor was ever found and nothing could
+fire. The single point your old log showed came from the walk over every
+report class, and that walk was removed when the lag was fixed.
 
-**Fixed: the Tag Gun finding nobody.** Two guns bailed out when the beam hit
-nothing (`if (!ray) return`) before the aim was ever read, so a beam that hit
-a wall instead of a player did nothing. Both now read the beam's own line, and
-the net player behind a rig is found a third way: its view's actor number,
-then `NetworkSystem.GetPlayer`, for a build that renamed the creator field.
+Now:
 
-**The aim is wider, and it reads the fields this build has.** The hands are
-read from the rig's `leftHandTransform` / `rightHandTransform` as well as its
-`leftHand` / `rightHand` VRMap (the punch mod in the old menu reads the
-transform, so this build keeps it), the head from `head` / `headTransform`,
-and the rig itself is lifted to head height as one more point. The beam's
-reach is **0.9 m** instead of 0.5 - a beam on the head is about half a metre
-from the chest, and half a metre could not call that a hit.
+- every class this build could carry a board on is asked: the button, the
+  scoreboard, `GorillaScoreboardTotalUpdater`, `GorillaMetaReport`, and every
+  class with "scoreboard" or "report" in its name - resolved **once**,
+- an object of one of them within a metre of **your own head or hands** is
+  dropped: that is a panel on you, not a board in the room, and watching it
+  is why the old point fired at random,
+- a class that answers nothing twice is skipped, and every tenth scan all of
+  them are asked again, so a board that appears once the room fills up is
+  still found,
+- the reach is **twice what it was**: hands 1.0 m, head 1.2 m, chest 1.6 m.
+  The chest is the rig lifted 1.25 m, so a player standing at the board is
+  inside it.
 
-**Fixed: the Kick Gun and Crash All.** Both now go through **one kick queue**:
+**The log now names the anchor.** Each class that has objects says
+`[mods] anti report: NAME -> N object(s)` once, and each scan says
+`[mods] anti report: N report button(s), first at x, y, z`. Report Watch Info
+shows the same. If it says `0 button(s)`, that line is what tells me the board
+is not a `GorillaReportButton` object on your build - paste those two lines.
 
-- the host is asked for every frame until it lands (`SetMasterClient`, which
-  PUN only answers while you are *not* the master),
-- then one player is closed every 250 ms, ten seconds of grace,
-- the log names each one: `Kick: NAME closed, N left`, or `Kick: NAME refused`.
-
-Crash All used to try every player in one frame without asking for the host at
-all - which is why it reported `closed 0` every time. The Kick Gun used to
-give up after 5 s with one message; it now says what happened per player.
-
-**Still in:** the beam aim for all fourteen guns, the report watch that no
-longer walks the scene, the forced kick-out at the board, the anti-ban host
-lockdown, the no-clip fly, the one-shot Spoof ID and the soundboard fixes.
+**Everything else is in:** the forced kick-out, the host-first kick queue, the
+beam aim, the Tag Gun's one-flush tagging, the no-clip fly, the soundboard
+fixes.
 
 Load it in Frida, then press the menu button as usual.

@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.7";
+const CLIENT_VERSION = "1.7.8";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2342,18 +2342,17 @@ Il2Cpp.perform(() => {
             on: false,
             stay: false,     // armed again after a leave, or switched off (Board Watch)
             chest: 1.25,     // how far up the rig's own up axis the chest is
-            reachBody: 1.1,  // chest to button: standing at the board
-            reachHand: 0.6,  // hand to button: pressing it
-            reachHead: 0.75, // head to button: leaning over it
+            reachBody: 1.6,  // chest to button: standing at the board
+            reachHand: 1.0,  // hand to button: pressing it
+            reachHead: 1.2,  // head to button: leaning over it
             points: [],      // [x, y, z] of every report button this room has
             nextScan: 0,     // frameCount the buttons are found again on
             rigs: [],        // { t, hands, head } for every other player
             nextRigs: 0,     // frameCount those are looked up again on
             lastFire: 0,     // when the last leave was made, so it stays one leave
             armedAt: 0,      // when the watch was armed, so a restart keeps it
-            cls: undefined,  // the report button class, resolved once
-            clsMisses: 0,    // how many scans it answered nothing in
-            board: null,     // the board object, kept while it lives
+            classes: null,   // every board / report class, resolved once
+            misses: {},      // per class: how many scans it answered nothing in
         };
         function antiReportPos(t) {
             if (!t)
@@ -2399,87 +2398,103 @@ Il2Cpp.perform(() => {
                 return null;
             }
         }
-        // The report button class, resolved once. Walking every assembly for a
-        // class named for a report was done on every scan, and on a build where
-        // the button has no instances that walk found nothing and the scan ran
-        // again half a second later - which is the lag.
-        function antiReportClass() {
-            if (antiReport.cls !== undefined)
-                return antiReport.cls;
-            let found = GorillaReportButton || ScoreboardCls || null;
-            if (!found) {
+        // Every class this build could carry a report button or a board on,
+        // resolved once: the button itself, the scoreboard, the scoreboard
+        // updater, the meta report panel, and any class this build names a
+        // report or a scoreboard on. The walk over every assembly happens
+        // here, once - doing it on every scan is what made the watch lag.
+        function antiReportClasses() {
+            if (antiReport.classes)
+                return antiReport.classes;
+            const list = [];
+            const add = (k) => {
+                if (!k || list.includes(k))
+                    return;
+                list.push(k);
+            };
+            add(GorillaReportButton);
+            add(ScoreboardCls);
+            for (const name of ["GorillaScoreboardTotalUpdater", "GorillaScoreboard", "GorillaScoreBoard",
+                "GorillaMetaReport", "GorillaPlayerScoreboardLine", "GorillaScoreboardLine"]) {
                 try {
-                    for (const a of Il2Cpp.domain.assemblies) {
-                        let list = null;
-                        try {
-                            list = a.image.classes;
-                        }
-                        catch (_) { }
-                        if (!list)
-                            continue;
-                        for (const k of list)
-                            if (/report ?button/i.test(k.name)) {
-                                found = k;
-                                break;
-                            }
-                        if (found)
-                            break;
-                    }
+                    add(cls(AssemblyCSharp, name));
                 }
                 catch (_) { }
             }
-            antiReport.cls = found;
-            console.log("[mods] anti report class: " + (found ? found.name : "none") + " (resolved once)");
-            return found;
+            try {
+                for (const a of Il2Cpp.domain.assemblies) {
+                    let classes = null;
+                    try {
+                        classes = a.image.classes;
+                    }
+                    catch (_) { }
+                    if (!classes)
+                        continue;
+                    for (const k of classes)
+                        if (/score ?board|report/i.test(k.name))
+                            add(k);
+                }
+            }
+            catch (_) { }
+            antiReport.classes = list;
+            console.log("[mods] anti report: " + list.length + " class(es) to ask - " +
+                list.map(k => k.name).slice(0, 10).join(", "));
+            return list;
         }
-        // Every report button in the room. Three whole-scene walks used to be
-        // done here - every class in every assembly, every MeshCollider, then
-        // the scene again for the button - and that is what made the watch lag.
-        // The class is resolved once now, and the board object is kept while
-        // it lives: the board does not move.
+        // Every report button in the room. The classes are resolved once, and
+        // a class that answers nothing twice is not asked again - on this
+        // build the button has no instances at all, and asking is a walk of
+        // the whole scene each time. An object of one of these classes that
+        // sits within a metre of your own head or hands is a panel on you,
+        // not a board in the room, and it is dropped: that is why an anchor
+        // on your wrist was being watched instead of the board.
         function antiReportScan() {
             const pts = [];
+            const mine = [];
+            for (const t of [headCollider ? getTransform(headCollider) : null, leftHandTransform, rightHandTransform]) {
+                const p = antiReportPos(t);
+                if (p)
+                    mine.push(p);
+            }
+            const onMe = (p) => {
+                for (const m of mine) {
+                    const dx = p[0] - m[0], dy = p[1] - m[1], dz = p[2] - m[2];
+                    if (dx * dx + dy * dy + dz * dz < 1.44)
+                        return true;
+                }
+                return false;
+            };
             const push = (p) => {
-                if (!p)
+                if (!p || onMe(p))
                     return;
                 for (const q of pts)
-                    if (Math.abs(q[0] - p[0]) < 0.03 && Math.abs(q[1] - p[1]) < 0.03 && Math.abs(q[2] - p[2]) < 0.03)
+                    if (Math.abs(q[0] - p[0]) < 0.05 && Math.abs(q[1] - p[1]) < 0.05 && Math.abs(q[2] - p[2]) < 0.05)
                         return;
                 pts.push(p);
             };
-            const klass = antiReportClass();
-            // a class that answered nothing three times is not asked again: on
-            // this build the button has no instances at all, and asking is a
-            // walk of the whole scene every time
-            if (klass && antiReport.clsMisses < 3) {
+            for (const klass of antiReportClasses()) {
+                const name = klass.name;
+                if ((antiReport.misses[name] || 0) >= 2)
+                    continue;
                 try {
                     const all = Object.method("FindObjectsOfType").inflate(klass).invoke();
                     if (!all.length)
-                        antiReport.clsMisses++;
+                        antiReport.misses[name] = (antiReport.misses[name] || 0) + 1;
+                    else if (!antiReport.misses["seen:" + name]) {
+                        antiReport.misses["seen:" + name] = 1;
+                        console.log("[mods] anti report: " + name + " -> " + all.length + " object(s)");
+                    }
                     for (let i = 0; i < all.length; i++)
                         push(antiReportPos(getTransform(all.get(i))));
                 }
                 catch (_) {
-                    antiReport.clsMisses = 3;
+                    antiReport.misses[name] = 2;
                 }
-            }
-            // the board object is kept while it lives: it is looked for again
-            // only when the handle in hand is dead, not on every scan
-            if (!pts.length) {
-                if (!liveUnity(antiReport.board)) {
-                    unhold(antiReport.board);
-                    antiReport.board = null;
-                    try {
-                        const base = klass || ScoreboardCls || GorillaReportButton;
-                        const sb = Object.method("FindObjectOfType")?.inflate(base)?.invoke();
-                        if (sb && !sb.isNull())
-                            antiReport.board = holdObj(sb);
-                    }
-                    catch (_) { }
-                }
-                push(antiReportPos(antiReport.board ? getTransform(antiReport.board) : null));
             }
             antiReport.points = pts;
+            if (pts.length)
+                console.log("[mods] anti report: " + pts.length + " board point(s), first at " +
+                    pts[0].map(v => v.toFixed(1)).join(", "));
             return pts.length;
         }
         // The transforms a report is pressed from: both hands, the head, and
@@ -2603,10 +2618,15 @@ Il2Cpp.perform(() => {
         // leave and the host kick read the same board and the same players.
         function antiReportWatch() {
             if (frameCount >= antiReport.nextScan) {
-                // the board is looked for every three seconds, not every half
-                // second: the scan is a walk of the whole scene, and doing it
-                // often is a hitch every time it runs
+                // the board is looked for every three seconds: the scan asks
+                // one class at a time and keeps what answered, so this is one
+                // walk of the scene, not ten
                 antiReport.nextScan = frameCount + 300;
+                // every tenth scan every class is asked again, so a board that
+                // only appears once the room fills up is still found
+                antiReport.scans = (antiReport.scans || 0) + 1;
+                if (antiReport.scans % 10 === 0)
+                    antiReport.misses = {};
                 console.log("[mods] anti report: " + antiReportScan() + " report button(s)");
             }
             if (!antiReport.points.length)
@@ -2820,7 +2840,9 @@ Il2Cpp.perform(() => {
                     best = d;
             }
             const mode = antiReport.on && lockdown.on ? "leave + host kick" : antiReport.on ? "leave" : "host kick";
-            const msg = mode + ", " + antiReport.points.length + " button(s), " + antiReport.rigs.length + " player(s)" +
+            const msg = mode + ", " + antiReport.points.length + " button(s)" +
+                (antiReport.points.length ? " at " + antiReport.points[0].map(v => v.toFixed(1)).join(", ") : "") +
+                ", " + antiReport.rigs.length + " player(s)" +
                 (best < 1e9 ? ", nearest " + best.toFixed(2) + "m" : ", nobody near") +
                 (lockdown.on ? (hostIsMaster() ? ", host" : ", not host") : "");
             console.log("[mods] anti report: " + msg);
@@ -9315,14 +9337,9 @@ Il2Cpp.perform(() => {
             antiReport.nextScan = 0;
             antiReport.rigs = [];
             antiReport.nextRigs = 0;
-            // the board itself belonged to that room too: its handle goes with
-            // it, and the button class is looked for again in the next one
-            try {
-                unhold(antiReport.board);
-            }
-            catch (_) { }
-            antiReport.board = null;
-            antiReport.clsMisses = 0;
+            // each class is asked again in the next room: the board there may
+            // be the one this room did not carry
+            antiReport.misses = {};
             // anything borrowed from the room that was just left goes with it,
             // so nothing from it is used in the next one
             tagLookUntil = 0;
