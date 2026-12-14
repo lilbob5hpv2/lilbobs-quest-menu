@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.34";
+const CLIENT_VERSION = "1.11.35";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4276,22 +4276,12 @@ Il2Cpp.perform(() => {
             sendNotification("Snowball power: " + snowball.power, false, 4);
             console.log("[Lilbobs] snowballs: power " + snowball.power);
         }
-        // One snowball, thrown. The game's own throw is tried first, called on
-        // the snowball in the hand: that is the call that sends the throw the
-        // whole room renders. It is bound to the snowball itself now - a call
-        // taken off the class has no instance behind it and the bridge refuses
-        // to invoke one, which is why the game's own throw never ran before.
-        // A build that answers none of that keeps the clone, then our ball.
+        // One snowball, thrown: the game's own snowball cloned, its renderers
+        // switched on, with a body and a velocity. Nothing on the rig is
+        // touched here - no pickup call, no throwable switched on - so the
+        // game keeps its own snowball in the hand and a pickup still works
+        // after a minute of throwing.
         function snowballThrow(pos, vel) {
-            const t = snowballOnHand(false) ?? snowballOnHand(true);
-            if (t) {
-                snowballShow(t, true);
-                if (snowballGameOwnThrow(t, vel)) {
-                    snowball.made++;
-                    snowball.gameThrows++;
-                    return true;
-                }
-            }
             if (snowballTemplateThrow(pos, vel))
                 return true;
             if (snowballClone(pos, vel))
@@ -7779,32 +7769,20 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Spam",
                 isTogglable: true,
-                toolTip: "Hold the right trigger: a snowball is picked up into your right hand, the way grabbing one off the ground does it, and another leaves it every Snowball Rate at Snowball Power while you hold - the game's own throw when it answers, the clone when it does not.",
+                toolTip: "Hold the right trigger: a snowball is picked up into your right hand, the way grabbing one off the ground does it, and the game throws it when you let go - so the whole room sees it.",
                 method: () => {
-                    if (!rightTrigger || time < snowball.spamNext)
+                    if (!rightTrigger)
                         return;
-                    snowball.spamNext = time + snowball.spamEvery;
-                    // the game's own pickup, not a throw of ours: the snowball
-                    // in the hand is switched on with the game's own call, the
-                    // same one grabbing one from the ground makes
+                    // the game's own pickup, and nothing else: the snowball in
+                    // the hand is switched on with the game's own call, the
+                    // same one grabbing one from the ground makes. The release
+                    // is the game's own throw, which the game sends - the
+                    // server-sided snowball, and nothing this client makes.
                     try {
                         const t = snowballOnHand(false) ?? snowballOnHand(true);
                         if (!t)
                             return;
                         snowballShow(t, true);
-                    }
-                    catch (_) { }
-                    // and one leaves the palm, at the rate and the power the
-                    // menu shows: that is what those two buttons set
-                    try {
-                        const h = rightHandTransform;
-                        const p = posOf(h);
-                        if (!p)
-                            return;
-                        const from = [p.field("x").value, p.field("y").value, p.field("z").value];
-                        const f = h.method("get_forward").invoke();
-                        snowballThrow(from, [f.field("x").value * snowball.power,
-                            f.field("y").value * snowball.power + 3.0, f.field("z").value * snowball.power]);
                     }
                     catch (e) {
                         errOnce("snowball spam", e);

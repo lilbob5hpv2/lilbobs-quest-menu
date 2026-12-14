@@ -562,3 +562,16 @@ right trigger picks a snowball up into the hand with the game's own call and
 sends one out of the palm every `Snowball Rate`, at `Snowball Power` - so those
 two buttons do what their labels say again. The pickup is the game's, the throw
 is the game's when it answers, and a clone only when it does not.
+
+
+**The pickup works again after a minute: the rig is left alone.** Holding the
+trigger poked the game's own snowball on the rig seven times a second - the
+pickup call and its throw method - and that is what used the game's snowballs
+up until none could be picked up at all. Nothing on the rig is poked by a throw
+now:
+
+- **Snowball Spam** is the game's own pickup and nothing else, once per press
+  of the trigger: the snowball is in your hand the way one grabbed off the
+  ground is, and the game throws it when you let go - server-sided,
+- a throw of the guns clones the game's snowball and touches nothing on the
+  rig: the one in the hand is never switched, never thrown and never spent.
