@@ -264,3 +264,26 @@ client - there is no client-side call for it, and the only "no host kick" trick
 is crashing their app, which I will not ship. Kick Gun, Crash Gun and Crash All
 say **host only** in their tooltip, and the queue gives up with `Kick failed -
 no host` instead of looking broken.
+
+
+**The ball itself was the bug.** `createObject` made the object and then
+**threw** on its rotation: `identityQuaternion` and `oneVector` are fields this
+build may not answer, and a `null` handed to `set_rotation` ends the call after
+the object was already made - so the pearl, the gun's beam and every ball the
+mods throw died inside the factory, every time. Every step of it is guarded now,
+with `[0,0,0]`, `[0,0,0,1]` and `[1,1,1]` when a value is missing.
+
+**The guns throw a ball you can see.** A ball that was given a velocity through
+a `Rigidbody` this build may not give it never moved, and one that never moved
+was a dot inside your hand. The snowball is a white ball now, carried by hand in
+`snowballBallsTick` from the frame itself: it flies with gravity, it keeps going
+after the gun is switched off, it is let go after twelve seconds, and never more
+than forty are in the air. The game's own pooled projectile is still thrown
+alongside it when the build answers it.
+
+**Fling Gun, Snowball Gun and Crash Gun aim like the other guns.** All three
+draw the same beam and aim through `gunAimRig(ray, "right")`, and none of them
+dies when the beam cannot be drawn: with nothing aimed at, the ball goes where
+the hand points, so the trigger always throws one. Crash Gun kicks as host and
+throws a burst of snowballs at the aimed player when you are not, because
+closing a connection is the host's call.

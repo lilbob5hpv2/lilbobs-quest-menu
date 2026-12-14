@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.11";
+const CLIENT_VERSION = "1.11.12";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3452,29 +3452,54 @@ Il2Cpp.perform(() => {
             const material = Material.new();
             return Material.method("CreateWithShader").invoke(material, shader);
         }
-        function createObject(pos = zeroVector, rot = identityQuaternion, scale = oneVector, primitiveType = 3, colorArr = [1, 1, 1, 1], parent = null) {
-            const obj = GameObject.method("CreatePrimitive").invoke(primitiveType);
-            const renderer = getComponent(obj, Renderer);
-            if (colorArr[3] == 0) {
-                renderer.method("set_enabled").invoke(false);
+        // One object, and never a throw: a value this build does not answer,
+        // or a setter it answers differently, leaves the object that was made
+        // rather than ending the mod that asked for it. A primitive that was
+        // made and then thrown away on its rotation is what kept the pearl,
+        // the gun's beam and every ball the mods throw from ever showing.
+        function createObject(pos = null, rot = null, scale = null, primitiveType = 3, colorArr = [1, 1, 1, 1], parent = null) {
+            let obj = null;
+            try {
+                obj = GameObject.method("CreatePrimitive").invoke(primitiveType);
             }
-            else {
-                const material = renderer.method("get_material").invoke();
-                // a build that has no GorillaTag/UberShader keeps the
-                // primitive's own shader: setting one that was not found
-                // leaves the material with no shader at all, and a ball with
-                // no shader is a ball nobody sees
-                if (UberShader)
-                    material.method("set_shader").invoke(UberShader);
-                material.method("set_color").invoke(colorArr);
+            catch (e) {
+                errOnce("create object", e);
             }
-            const transform = getTransform(obj);
-            if (parent != null) {
-                transform.method("SetParent", 2).invoke(parent, false);
+            if (!obj || obj.isNull())
+                return null;
+            try {
+                const renderer = getComponent(obj, Renderer);
+                if (renderer && !renderer.isNull()) {
+                    if (colorArr[3] == 0) {
+                        renderer.method("set_enabled", 1).invoke(false);
+                    }
+                    else {
+                        const material = renderer.method("get_material").invoke();
+                        // a build that has no GorillaTag/UberShader keeps the
+                        // primitive's own shader: setting one that was not
+                        // found leaves the material with no shader at all, and
+                        // a ball with no shader is a ball nobody sees
+                        if (UberShader)
+                            material.method("set_shader").invoke(UberShader);
+                        material.method("set_color").invoke(colorArr);
+                    }
+                }
             }
-            transform.method("set_position").invoke(pos);
-            transform.method("set_rotation").invoke(rot);
-            transform.method("set_localScale").invoke(scale);
+            catch (e) {
+                errOnce("create object colour", e);
+            }
+            try {
+                const transform = getTransform(obj);
+                if (parent != null) {
+                    transform.method("SetParent", 2).invoke(parent, false);
+                }
+                transform.method("set_position").invoke(pos ?? zeroVector ?? [0, 0, 0]);
+                transform.method("set_rotation").invoke(rot ?? identityQuaternion ?? [0, 0, 0, 1]);
+                transform.method("set_localScale").invoke(scale ?? oneVector ?? [1, 1, 1]);
+            }
+            catch (e) {
+                errOnce("create object place", e);
+            }
             return obj;
         }
         function sendNotification(text = "", _reload = true, _clear = 5) {
@@ -3731,7 +3756,7 @@ Il2Cpp.perform(() => {
         // snowball button had nothing to clone.
         const snowball = {
             throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
-            hash: null, made: 0, own: 0, last: [], sized: {}, funFrame: -1,
+            hash: null, made: 0, own: 0, last: [], balls: [], sized: {}, funFrame: -1,
             on: false, next: 0, said: "",
         };
         function snowballThrowableClass() {
@@ -3901,75 +3926,119 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return null;
         }
-        // One snowball, thrown: the game's own pool makes its projectile and
-        // the projectile launches itself - position, velocity, owner, two
-        // switches, index, scale, override the colour, white. A build with
-        // none of that throws a ball of the client's own instead, so a
-        // snowball button is never dead.
+        // One snowball, thrown, and always seen: a white ball of the client's
+        // own, carried by hand from frame to frame (snowballBallsTick), so a
+        // build that answers no rigidbody still throws a ball that flies.
+        // The game's own pooled projectile is thrown as well when it works,
+        // and nothing is lost when it does not.
         function snowballThrow(pos, vel) {
+            let threw = snowballOwn(pos, vel);
+            if (snowballGameThrow(pos, vel))
+                threw = true;
+            return threw;
+        }
+        // The game's own pool makes its projectile and the projectile launches
+        // itself - position, velocity, owner, two switches, index, scale,
+        // override the colour, white.
+        function snowballGameThrow(pos, vel) {
             const t = snowballOnHand(false) ?? snowballOnHand(true);
             const pools = snowballPoolClass();
             const projCls = snowballProjectileClass();
-            if (t && pools && projCls) {
-                try {
-                    if (snowball.hash === null)
-                        snowball.hash = snowballHash(t);
-                    if (!snowball.hash) {
-                        errOnce("snowball hash", "the throwable has no projectile hash");
-                    }
-                    else {
-                        // the call is looked for before a projectile is made:
-                        // one that was made and left unlaunched would sit at
-                        // the world's origin
-                        let launch = null;
-                        try {
-                            launch = projCls.tryMethod("Launch", 9);
-                        }
-                        catch (_) { }
-                        const pool = launch ? snowballStatic(pools, "instance", "get_instance") : null;
-                        const go = pool ? pool.method("Instantiate", 2).invoke(snowball.hash, true) : null;
-                        const p = go && !go.isNull()
-                            ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
-                        if (launch && p && !p.isNull()) {
-                            launch.invoke(pos, vel, null, false, false, snowball.made,
-                                snowballFun.big ? 4 : 1, true, [255, 255, 255, 255]);
-                            snowball.made++;
-                            return true;
-                        }
-                        errOnce("snowball launch", launch ? "the pool made no projectile" : "no Launch in this build");
-                    }
-                }
-                catch (e) {
-                    errOnce("snowball launch", e);
-                }
-            }
-            else if (!t) {
+            if (!t) {
                 errOnce("snowball hand", "no snowball on the hands in this build");
+                return false;
             }
-            return snowballOwn(pos, vel);
+            if (!pools || !projCls)
+                return false;
+            try {
+                if (snowball.hash === null)
+                    snowball.hash = snowballHash(t);
+                if (!snowball.hash) {
+                    errOnce("snowball hash", "the throwable has no projectile hash");
+                    return false;
+                }
+                // the call is looked for before a projectile is made: one that
+                // was made and left unlaunched would sit at the world's origin
+                let launch = null;
+                try {
+                    launch = projCls.tryMethod("Launch", 9);
+                }
+                catch (_) { }
+                const pool = launch ? snowballStatic(pools, "instance", "get_instance") : null;
+                const go = pool ? pool.method("Instantiate", 2).invoke(snowball.hash, true) : null;
+                const p = go && !go.isNull()
+                    ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
+                if (launch && p && !p.isNull()) {
+                    launch.invoke(pos, vel, null, false, false, snowball.made,
+                        snowballFun.big ? 4 : 1, true, [255, 255, 255, 255]);
+                    snowball.made++;
+                    return true;
+                }
+                errOnce("snowball launch", launch ? "the pool made no projectile" : "no Launch in this build");
+            }
+            catch (e) {
+                errOnce("snowball launch", e);
+            }
+            return false;
         }
-        // The client's own ball, when the build has no projectile: white, with
-        // its own body, thrown at the same velocity. Only you see it, where
-        // the game's own snowball is seen by everyone.
+        // The client's own snowball: a white ball, carried by hand every
+        // frame, with gravity on the way. Only you see it, where the game's
+        // own snowball is seen by everyone.
         function snowballOwn(pos, vel) {
             try {
-                const s = snowballFun.big ? 0.24 : 0.11;
-                const go = createObject(pos, identityQuaternion, [s, s, s], 0, [1, 1, 1, 1]);
+                const s = snowballFun.big ? 0.24 : 0.13;
+                const go = createObject(pos, [0, 0, 0, 1], [s, s, s], 0, [1, 1, 1, 1]);
                 if (!go || go.isNull())
                     return false;
-                const rb = getComponent(go, Rigidbody);
-                if (rb && !rb.isNull()) {
-                    rb.method("set_velocity").invoke(vel);
-                    rb.method("set_angularVelocity").invoke(
-                        [(Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6]);
-                }
-                snowball.last.push([go, time + 12]);
+                snowball.balls.push({
+                    go, x: pos[0], y: pos[1], z: pos[2],
+                    vx: vel[0], vy: vel[1], vz: vel[2], until: time + 12,
+                });
                 snowball.own++;
                 return true;
             }
             catch (e) {
                 errOnce("snowball own", e);
                 return false;
+            }
+        }
+        // The balls the client threw are carried here, every frame, whatever
+        // else is on: this runs from the frame itself, so a ball in the air
+        // keeps going after the gun is switched off. Twelve seconds each.
+        function snowballBallsTick() {
+            if (!snowball.balls.length)
+                return;
+            const dt = deltaTime > 0 ? Math.min(deltaTime, 0.1) : 0.016;
+            // never more than forty in the air, so a spam cannot pile them up
+            while (snowball.balls.length > 40) {
+                const old = snowball.balls.shift();
+                if (old && liveUnity(old.go))
+                    try {
+                        Destroy(old.go);
+                    }
+                    catch (_) { }
+            }
+            for (let i = snowball.balls.length - 1; i >= 0; i--) {
+                const b = snowball.balls[i];
+                if (time > b.until || !liveUnity(b.go)) {
+                    if (liveUnity(b.go))
+                        try {
+                            Destroy(b.go);
+                        }
+                        catch (_) { }
+                    snowball.balls.splice(i, 1);
+                    continue;
+                }
+                b.vy -= 9.81 * dt;
+                b.x += b.vx * dt;
+                b.y += b.vy * dt;
+                b.z += b.vz * dt;
+                try {
+                    getTransform(b.go).method("set_position").invoke([b.x, b.y, b.z]);
+                    getTransform(b.go).method("set_localScale").invoke([snowballFun.big ? 0.24 : 0.13,
+                        snowballFun.big ? 0.24 : 0.13, snowballFun.big ? 0.24 : 0.13]);
+                }
+                catch (_) { }
             }
         }
         // The client's balls are let go after twelve seconds, and never more
@@ -5375,24 +5444,41 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Crash Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim the beam at a player, pull the trigger: their connection is closed through the kick queue (host first, one player at a time). Only the host can close a connection - the log says which step answered.",
+                toolTip: "Hold grab, aim at a player, pull the trigger. As host it closes their connection through the kick queue; without the host it throws a burst of snowballs at them, because closing a connection is the host's call.",
                 method: () => {
-                    if (!rightGrab)
+                    if (!rightGrab || !rightTrigger || time < crashGunNext)
                         return;
-                    const gunData = renderGun();
-                    if (!rightTrigger || !gunData || !gunData.ray)
-                        return;
-                    if (time < crashGunNext)
-                        return;
-                    const target = gunAimRig(gunData.ray);
-                    if (!target) {
-                        console.log("[Lilbobs Client] Crash Gun: no player on the beam");
-                        return;
-                    }
                     crashGunNext = time + 0.5;
-                    const name = kickQueueAdd(target);
-                    console.log("[Lilbobs Client] Crash Gun: " + (name || "player") + " queued, host first");
-                    sendNotification("Crash: " + (name || "player"), false, 3);
+                    let ray = null;
+                    try {
+                        ray = renderGun()?.ray ?? null;
+                    }
+                    catch (_) { }
+                    try {
+                        const target = gunAimRig(ray, "right");
+                        if (!target || target.handle.isNull() || playerIsLocal(target))
+                            return;
+                        if (hostIsMaster()) {
+                            const name = kickQueueAdd(target);
+                            console.log("[Lilbobs Client] Crash Gun: " + (name || "player") + " queued");
+                            sendNotification("Crash: " + (name || "player"), false, 3);
+                            return;
+                        }
+                        // no host: what a client can do to another player is
+                        // the game's own snowball, so the gun throws a burst
+                        const mine = posOf(headCollider) ?? posOf(GorillaTagger);
+                        const theirs = posOf(target);
+                        if (!mine || !theirs)
+                            return;
+                        const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
+                        const to = [theirs.field("x").value, theirs.field("y").value + 0.4, theirs.field("z").value];
+                        for (let i = 0; i < 4; i++)
+                            snowballThrow(from, snowballDirFrom(from, to, 20 + i * 2));
+                        sendNotification("Crash Gun: a burst of snowballs (no host)", false, 3);
+                    }
+                    catch (e) {
+                        errOnce("crash gun", e);
+                    }
                 },
             }),
             new ButtonInfo({
@@ -6349,25 +6435,39 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Fling Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim at a player, pull the trigger: the game's own snowball is thrown at them from your chest. Seen by you - a throw that moves them has to be raised on the game's networked event, which this client does not send.",
+                toolTip: "Hold grab, aim at a player, pull the trigger: a snowball is thrown at them from your chest. With nothing aimed at, it goes where you look, so the trigger always throws one.",
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < tagGunDelay)
                         return;
-                    tagGunDelay = time + 0.35;
+                    tagGunDelay = time + 0.3;
+                    // the beam the other guns draw: a build that will not
+                    // draw it leaves the aim to the hand, never the gun dead
+                    let ray = null;
+                    try {
+                        ray = renderGun()?.ray ?? null;
+                    }
+                    catch (_) { }
                     try {
                         // a remote rig has no body of its own here - its
                         // transform is written from the network - so a force on
                         // it was never applied to anything. What knocks a
                         // player around in this game is a snowball.
-                        const target = gunAimRig(renderGun()?.ray);
-                        if (!target || target.handle.isNull() || playerIsLocal(target))
-                            return;
                         const mine = posOf(headCollider) ?? posOf(GorillaTagger);
-                        const theirs = posOf(target);
-                        if (!mine || !theirs)
+                        if (!mine)
                             return;
                         const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
-                        const to = [theirs.field("x").value, theirs.field("y").value + 0.4, theirs.field("z").value];
+                        const target = gunAimRig(ray, "right");
+                        let to = null;
+                        if (target && !target.handle.isNull() && !playerIsLocal(target)) {
+                            const theirs = posOf(target);
+                            if (theirs)
+                                to = [theirs.field("x").value, theirs.field("y").value + 0.4, theirs.field("z").value];
+                        }
+                        if (!to) {
+                            const f = getTransform(headCollider).method("get_forward").invoke();
+                            to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
+                                from[2] + f.field("z").value * 10];
+                        }
                         snowballThrow(from, snowballDirFrom(from, to, 22));
                     }
                     catch (e) {
@@ -7055,18 +7155,39 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Gun",
                 isTogglable: true,
-                toolTip: "Hold grab with the right hand and pull the trigger: a snowball is thrown from that hand where you aim. The game's own projectile, seen by you.",
+                toolTip: "Hold grab with the right hand and pull the trigger: a snowball is thrown from that hand where you aim, and it flies. With no beam, it goes where the hand points.",
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < snowball.next)
                         return;
                     snowball.next = time + 0.3;
-                    const aim = snowballAim();
+                    // the same beam the other guns draw, and the same hammer:
+                    // a throw that cannot be aimed still goes somewhere
+                    let ray = null;
                     try {
-                        const p = posOf(rightHandTransform);
-                        const from = [p.field("x").value, p.field("y").value, p.field("z").value];
-                        snowballThrow(from, aim ? snowballDirFrom(from, aim, 18) : [0, 6, 0]);
+                        ray = renderGun()?.ray ?? null;
                     }
                     catch (_) { }
+                    try {
+                        const p = posOf(rightHandTransform);
+                        if (!p)
+                            return;
+                        const from = [p.field("x").value, p.field("y").value, p.field("z").value];
+                        let to = null;
+                        if (ray && !ray.isNull()) {
+                            const q = ray.method("get_point").invoke();
+                            if (q && !q.isNull())
+                                to = [q.field("x").value, q.field("y").value, q.field("z").value];
+                        }
+                        if (!to) {
+                            const f = rightHandTransform.method("get_forward").invoke();
+                            to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
+                                from[2] + f.field("z").value * 10];
+                        }
+                        snowballThrow(from, snowballDirFrom(from, to, 18));
+                    }
+                    catch (e) {
+                        errOnce("snowball gun", e);
+                    }
                 },
             }),
             new ButtonInfo({
@@ -10481,6 +10602,15 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("anti report", e);
+            }
+            // the balls the snowball mods threw: they are carried here, every
+            // frame, so a ball in the air keeps going after its gun is off
+            globalThis.__step = "snowballs";
+            try {
+                snowballBallsTick();
+            }
+            catch (e) {
+                errOnce("snowballs", e);
             }
             globalThis.__step = "tag look";
             try {
