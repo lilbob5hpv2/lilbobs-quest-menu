@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.1";
+const CLIENT_VERSION = "1.7.2";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1014,6 +1014,64 @@ Il2Cpp.perform(() => {
         function getComponentInParent(obj, type) {
             return boundGeneric(obj, "GetComponentInParent", 0, type).invoke();
         }
+        // The player a beam is on. The collider the ray hit is asked for its
+        // rig first. When that answers nothing - a player's own colliders are
+        // not under their VRRig on this build, so the hit is a hand or a head
+        // that belongs to nothing the rig can be found from - the beam's own
+        // line is used instead, and the nearest head or hand to it is taken.
+        // Without that, every gun that aims at a player said "not aimed at a
+        // remote player" while it was pointed straight at one.
+        function gunAimRig(ray, hand) {
+            try {
+                if (ray) {
+                    const hitRig = gunAimRig(ray);
+                    if (hitRig && !hitRig.handle.isNull() && !playerIsLocal(hitRig))
+                        return hitRig;
+                }
+            }
+            catch (_) { }
+            let o = null, d = null;
+            try {
+                const t = hand === "left" ? leftHandTransform : rightHandTransform;
+                o = fingerPos(t) ?? posOf(t);
+                d = t.method("get_forward").invoke();
+            }
+            catch (_) { }
+            if (!o || !d)
+                return null;
+            const ox = o.field("x").value, oy = o.field("y").value, oz = o.field("z").value;
+            const dx = d.field("x").value, dy = d.field("y").value, dz = d.field("z").value;
+            const len = Math.hypot(dx, dy, dz) || 1;
+            const ux = dx / len, uy = dy / len, uz = dz / len;
+            let best = null, bestD = 0.5;
+            try {
+                const all = allRigList();
+                for (let i = 0; i < all.length; i++) {
+                    const rig = all.get(i);
+                    if (!rig || rig.isNull() || playerIsLocal(rig))
+                        continue;
+                    const t = antiReportRigTargets(rig);
+                    const pts = t.head ? [t.head].concat(t.hands) : t.hands;
+                    for (const h of pts) {
+                        const p = antiReportPos(h);
+                        if (!p)
+                            continue;
+                        const vx = p[0] - ox, vy = p[1] - oy, vz = p[2] - oz;
+                        const along = vx * ux + vy * uy + vz * uz;
+                        if (along <= 0 || along > 100)
+                            continue;
+                        const px = vx - ux * along, py = vy - uy * along, pz = vz - uz * along;
+                        const dist = Math.sqrt(px * px + py * py + pz * pz);
+                        if (dist < bestD) {
+                            bestD = dist;
+                            best = rig;
+                        }
+                    }
+                }
+            }
+            catch (_) { }
+            return best;
+        }
         function addComponent(obj, type) {
             return boundGeneric(obj, "AddComponent", 1, type).invoke();
         }
@@ -1185,6 +1243,9 @@ Il2Cpp.perform(() => {
         // finished loading
         const PhotonView = clsAny(PhotonUnityNetworking, "Photon.Pun.PhotonView");
         let kickGunPrevTrigger = false;
+        // one rename a second at most: the Spoof ID button is a one-shot now,
+        // and this keeps a re-press from renaming twice in the same moment
+        let spoofIdNext = 0;
         // The rig's own PhotonView, read off the field the game keeps it in, then
         // through GetComponent as the fallback.
         function rigPhotonView(rig) {
@@ -2156,10 +2217,21 @@ Il2Cpp.perform(() => {
             catch (e) {
                 console.log("[mods] anti report SendReport: " + e);
             }
-            // also keep the panel from opening on this client
+            // also keep the panel from opening on this client. Only the class
+            // that actually carries the call is hooked: asking every class
+            // with "report" in its name used to fill the log with one error
+            // per miss, which is what the ten "can't hook PressedReportButton"
+            // lines in the log were.
             try {
                 for (const k of ((AssemblyCSharp && AssemblyCSharp.classes) ?? [])) {
                     if (!/report/i.test(k.name))
+                        continue;
+                    let has = null;
+                    try {
+                        has = k.tryMethod("PressedReportButton", 0);
+                    }
+                    catch (_) { }
+                    if (!has)
                         continue;
                     if (safetyHook("report", k, "PressedReportButton", 0, () => undefined))
                         hooked++;
@@ -3856,7 +3928,7 @@ Il2Cpp.perform(() => {
                         if (!ray)
                             return;
                         if (rightTrigger) {
-                            const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const gunTarget = gunAimRig(ray);
                             if (gunTarget && !gunTarget.handle.isNull() && time > idGunDelay) {
                                 if (!playerIsLocal(gunTarget)) {
                                     idGunDelay = time + 0.5;
@@ -3942,7 +4014,7 @@ Il2Cpp.perform(() => {
                         if (!ray)
                             return;
                         if (rightTrigger) {
-                            const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const gunTarget = gunAimRig(ray);
                             if (gunTarget && !gunTarget.handle.isNull() && time > tagGunDelay) {
                                 if (!playerIsLocal(gunTarget)) {
                                     tagGunDelay = time + 0.5;
@@ -4288,16 +4360,12 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && !kickGunPrevTrigger) {
                         kickGunPrevTrigger = true;
                         try {
-                            if (ray == null) {
-                                console.log("[Lilbobs Client] Kick Gun: no surface hit.");
-                                return;
-                            }
-                            const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
-                            if (gunTarget && !gunTarget.handle.isNull() && !playerIsLocal(gunTarget)) {
+                            const gunTarget = gunAimRig(ray);
+                            if (gunTarget) {
                                 kickGunAim(gunTarget);
                             }
                             else {
-                                console.log("[Lilbobs Client] Kick Gun: not aimed at a remote player.");
+                                console.log("[Lilbobs Client] Kick Gun: no player on the beam (" + (ray ? "the hit is not a rig" : "nothing hit") + ")");
                             }
                         }
                         catch (e) {
@@ -4331,8 +4399,15 @@ Il2Cpp.perform(() => {
             }),
             new ButtonInfo({
                 buttonText: "Spoof ID",
-                toolTip: "Randomizes your in-game name/identity. Does not change your PlayFab account - that isn't something a client-side mod can spoof.",
+                isTogglable: false,
+                toolTip: "Randomizes your in-game name once. Does not change your PlayFab account - that isn't something a client-side mod can spoof.",
                 method: () => {
+                    // once, not every frame: this was registered as a toggle,
+                    // so switching it on renamed the player on every frame of
+                    // the session and the log filled with it
+                    if (time < spoofIdNext)
+                        return;
+                    spoofIdNext = time + 1.0;
                     const id = "Player" + Math.floor(Math.random() * 999999);
                     setPlayerName(id);
                     console.log("[Lilbobs Client] Spoofed name to '" + id + "'.");
@@ -4712,7 +4787,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 0.5;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 const gm = Object.method("FindObjectOfType")?.inflate(GameMode)?.invoke();
                                 if (gm == null)
@@ -4759,7 +4834,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 0.3;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target))
                                 reportTagRig(target);
                         }
@@ -4873,7 +4948,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 1.0;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target))
                                 gameModeApply("freeze", target);
                         }
@@ -4920,7 +4995,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 0.5;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 const rb = target.method("GetComponent", 1).inflate(Rigidbody).invoke();
                                 if (rb && !rb.handle.isNull())
@@ -4963,7 +5038,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 1.0;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target))
                                 gameModeApply("slow", target);
                         }
@@ -5267,7 +5342,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 1.0;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 const au = target.method("GetComponent", 1).inflate(AudioSource).invoke();
                                 if (au && !au.handle.isNull())
@@ -5345,7 +5420,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 0.5;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 getTransform(GorillaTagger).method("set_position").invoke(posOf(target));
                             }
@@ -5391,7 +5466,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 0.5;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 const myPos = posOf(GorillaTagger);
                                 const head = target.field("headMesh").value ?? target.field("head").value;
@@ -5440,7 +5515,7 @@ Il2Cpp.perform(() => {
                     const ray = gunData.ray;
                     if (rightTrigger) {
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 const pv = target.method("GetComponent", 1).inflate(PhotonView).invoke();
                                 if (pv)
@@ -5489,7 +5564,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 0.5;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 const creator = target.method("get_Creator").invoke();
                                 const randPos = [Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1];
@@ -5545,7 +5620,7 @@ Il2Cpp.perform(() => {
                     if (rightTrigger && time > tagGunDelay) {
                         tagGunDelay = time + 2.0;
                         try {
-                            const target = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
+                            const target = gunAimRig(ray);
                             if (target && !target.handle.isNull() && !playerIsLocal(target)) {
                                 const player = target.method("get_Creator").invoke();
                                 PhotonNetwork.method("ReportPlayer", 1)?.invoke(player);
