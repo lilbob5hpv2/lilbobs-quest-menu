@@ -16,6 +16,14 @@ a wall instead of a player did nothing. Both now read the beam's own line, and
 the net player behind a rig is found a third way: its view's actor number,
 then `NetworkSystem.GetPlayer`, for a build that renamed the creator field.
 
+**The aim is wider, and it reads the fields this build has.** The hands are
+read from the rig's `leftHandTransform` / `rightHandTransform` as well as its
+`leftHand` / `rightHand` VRMap (the punch mod in the old menu reads the
+transform, so this build keeps it), the head from `head` / `headTransform`,
+and the rig itself is lifted to head height as one more point. The beam's
+reach is **0.9 m** instead of 0.5 - a beam on the head is about half a metre
+from the chest, and half a metre could not call that a hit.
+
 **Fixed: the Kick Gun and Crash All.** Both now go through **one kick queue**:
 
 - the host is asked for every frame until it lands (`SetMasterClient`, which

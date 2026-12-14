@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.6";
+const CLIENT_VERSION = "1.7.7";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1043,7 +1043,11 @@ Il2Cpp.perform(() => {
             const dx = d.field("x").value, dy = d.field("y").value, dz = d.field("z").value;
             const len = Math.hypot(dx, dy, dz) || 1;
             const ux = dx / len, uy = dy / len, uz = dz / len;
-            let best = null, bestD = 0.5;
+            // 0.9 m: a beam on the head is about half a metre from the chest,
+            // and half a metre was too tight to call that a hit. Anything a
+            // rig has - a hand, the head, the chest, the rig itself - inside
+            // this of the beam counts.
+            let best = null, bestD = 0.9;
             try {
                 const all = allRigList();
                 for (let i = 0; i < all.length; i++) {
@@ -1051,11 +1055,22 @@ Il2Cpp.perform(() => {
                     if (!rig || rig.isNull() || playerIsLocal(rig))
                         continue;
                     const t = antiReportRigTargets(rig);
-                    const pts = t.head ? [t.head].concat(t.hands) : t.hands;
-                    for (const h of pts) {
+                    const pts = [];
+                    const chest = antiReportChest(t);
+                    if (chest)
+                        pts.push(chest);
+                    for (const h of t.hands) {
                         const p = antiReportPos(h);
-                        if (!p)
-                            continue;
+                        if (p)
+                            pts.push(p);
+                    }
+                    const head = antiReportPos(t.head);
+                    if (head)
+                        pts.push(head);
+                    const body = antiReportPos(t.t);
+                    if (body)
+                        pts.push([body[0], body[1] + 1.4, body[2]]);
+                    for (const p of pts) {
                         const vx = p[0] - ox, vy = p[1] - oy, vz = p[2] - oz;
                         const along = vx * ux + vy * uy + vz * uz;
                         if (along <= 0 || along > 100)
@@ -2483,6 +2498,18 @@ Il2Cpp.perform(() => {
                 catch (_) { }
                 if (!t || t.isNull()) {
                     t = null;
+                    // the transform itself, which is what this build keeps:
+                    // the punch mod reads rightHandTransform off the rig, so
+                    // the same field is tried here before the property
+                    try {
+                        t = rig.field(name + "Transform").value;
+                    }
+                    catch (_) {
+                        t = null;
+                    }
+                }
+                if (!t || t.isNull()) {
+                    t = null;
                     try {
                         t = rig.method("get_" + name, 0).invoke();
                     }
@@ -2494,13 +2521,26 @@ Il2Cpp.perform(() => {
                     hands.push(t);
             }
             let head = null;
-            try {
-                const map = rig.field("head").value;
-                if (map && !map.isNull())
-                    head = map.field("rigTarget").value;
+            for (const name of ["head", "headTransform"]) {
+                try {
+                    const map = rig.field(name).value;
+                    if (!map || map.isNull())
+                        continue;
+                    // a VRMap carries the transform on rigTarget, a plain
+                    // transform is the transform
+                    let t = null;
+                    try {
+                        t = map.field("rigTarget").value;
+                    }
+                    catch (_) { }
+                    head = t && !t.isNull() ? t : map;
+                    if (head && !head.isNull())
+                        break;
+                    head = null;
+                }
+                catch (_) { }
             }
-            catch (_) { }
-            if (!head || head.isNull())
+            if (!head)
                 try {
                     head = rig.method("get_head", 0).invoke();
                 }
