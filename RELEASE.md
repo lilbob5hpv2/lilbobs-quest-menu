@@ -445,3 +445,10 @@ thrown at the velocity of the throw - its own mesh, not a sphere of ours.
 A ball with a body of the game's own is flown by the game's physics and the
 hand flight leaves it alone; one without is carried by hand as before. Both are
 let go after twelve seconds, and never more than forty are in the air.
+
+
+**Snowballs Info names the template.** The line now carries
+`template yes` or `template NONE`: that is the game's own snowball, found by
+its object name in everything the game has loaded. `yes` means the real
+snowball is there to clone, `NONE` means this build loads none under that
+name - and then the line's `own N` is what you are seeing instead.
