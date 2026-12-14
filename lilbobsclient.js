@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.6";
+const CLIENT_VERSION = "1.11.7";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3712,107 +3712,268 @@ Il2Cpp.perform(() => {
             noclip.detectOrig = undefined;
         }
         // ---- snowballs --------------------------------------------------------
-        // The winter map's snowballs are the game's own throwables. Nothing is
-        // guessed: the class is read by name out of the assembly, and the
-        // prefab is an object of it in the room - a map without snowballs
-        // answers none, and the buttons say so instead of throwing.
-        const snowball = { cls: undefined, prefab: null, on: false, next: 0, made: 0, last: [] };
-        function snowballClass() {
-            if (snowball.cls !== undefined)
-                return snowball.cls;
-            let found = null;
-            for (const name of ["SnowballThrowable", "Snowball", "GorillaThrowable"]) {
-                found = clsAny(AssemblyCSharp, name);
-                if (found)
-                    break;
-            }
-            snowball.cls = found;
-            console.log("[Lilbobs] snowball class: " + (found ? found.name : "none in this build"));
-            return found;
+        // The game's own throwables are read where the game keeps them: the
+        // snowball in each hand is on the local rig's body dock, and each
+        // hand's maker holds its own copies. A throw is the game's own pooled
+        // projectile, launched by its own Launch - client-sided, so it is seen
+        // here and needs no host. That is what the old code missed: it cloned a
+        // snowball found by FindObjectsOfType, and a snowball is switched off
+        // until one is picked up, so that list is always empty and every
+        // snowball button had nothing to clone.
+        const snowball = {
+            throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
+            hash: null, made: 0, own: 0, last: [], sized: {}, funFrame: -1,
+            on: false, next: 0, said: "",
+        };
+        function snowballThrowableClass() {
+            if (snowball.throwable === undefined)
+                snowball.throwable = clsAny(AssemblyCSharp, "SnowballThrowable");
+            return snowball.throwable;
         }
-        function snowballPrefab() {
-            if (snowball.prefab && liveUnity(snowball.prefab))
-                return snowball.prefab;
-            snowball.prefab = null;
-            const c = snowballClass();
-            if (!c)
-                return null;
+        function snowballGrowingClass() {
+            if (snowball.growing === undefined)
+                snowball.growing = clsAny(AssemblyCSharp, "GrowingSnowballThrowable");
+            return snowball.growing;
+        }
+        function snowballPoolClass() {
+            if (snowball.pools === undefined)
+                snowball.pools = clsAny(AssemblyCSharp, "ObjectPools");
+            return snowball.pools;
+        }
+        function snowballProjectileClass() {
+            if (snowball.proj === undefined)
+                snowball.proj = clsAny(AssemblyCSharp, "SlingshotProjectile");
+            return snowball.proj;
+        }
+        function snowballIsGrowing(t) {
             try {
-                const all = Object.method("FindObjectsOfType").inflate(c).invoke();
-                for (let i = 0; i < all.length; i++) {
-                    const o = all.get(i);
-                    if (o && !o.isNull()) {
-                        snowball.prefab = holdObj(o);
-                        console.log("[Lilbobs] snowball prefab: " + all.length + " in the room");
-                        break;
-                    }
-                }
+                return /growing/i.test(String(t.class.name));
+            }
+            catch (_) {
+                return false;
+            }
+        }
+        // A static field or property, whichever this build has it as.
+        function snowballStatic(klass, field, getter) {
+            try {
+                const v = klass.field(field).value;
+                if (v && !v.isNull())
+                    return v;
             }
             catch (_) { }
-            return snowball.prefab;
-        }
-        // One snowball at a place, thrown at a velocity: the prefab's object is
-        // cloned, and the clone's own launch is used when this build has one,
-        // with its rigidbody as the fallback.
-        function snowballThrow(pos, vel) {
-            const prefab = snowballPrefab();
-            if (!prefab)
-                return false;
             try {
-                const go = prefab.method("get_gameObject").invoke();
-                if (!go || go.isNull())
-                    return false;
-                const made = Object.method("Instantiate", 1).invoke(go);
-                if (!made || made.isNull())
-                    return false;
-                getTransform(made).method("set_position").invoke(pos);
-                // the clone's own throwable is launched, when this build has
-                // a call for it - the call sits on the component, not on the
-                // object, and a throw with 3 arguments is tried before one
-                // with a single velocity
-                let launched = false;
-                try {
-                    const comp = made.method("GetComponent", 1).inflate(snowball.cls).invoke();
-                    if (comp && !comp.isNull()) {
-                        for (const argc of [3, 1]) {
-                            try {
-                                const m = comp.method("Launch", argc);
-                                if (!m)
-                                    continue;
-                                if (argc === 3)
-                                    m.invoke(vel, false, true);
-                                else
-                                    m.invoke(vel);
-                                launched = true;
-                                break;
-                            }
-                            catch (_) { }
+                const v = klass.method(getter, 0).invoke();
+                if (v && !v.isNull())
+                    return v;
+            }
+            catch (_) { }
+            return null;
+        }
+        // The maker on one hand: the game's own, one per hand.
+        function snowballMakerOn(left) {
+            const k = clsAny(AssemblyCSharp, "SnowballMaker");
+            if (!k)
+                return null;
+            return snowballStatic(k, left ? "leftHandInstance" : "rightHandInstance",
+                left ? "get_leftHandInstance" : "get_rightHandInstance");
+        }
+        // The snowball this hand holds: the rig's own throwable, then the
+        // maker's copies. The dock hands back the throwable's object, so its
+        // component is read off it.
+        function snowballOnHand(left) {
+            try {
+                const rig = LocalRig;
+                if (rig && !rig.handle.isNull()) {
+                    const dock = rig.field("myBodyDockPositions").value;
+                    if (dock && !dock.isNull()) {
+                        const go = dock.method(left ? "GetLeftHandThrowable" : "GetRightHandThrowable", 0).invoke();
+                        const c = snowballThrowableClass();
+                        if (go && !go.isNull() && c) {
+                            const t = go.method("GetComponent", 1).inflate(c).invoke();
+                            if (t && !t.isNull())
+                                return t;
                         }
                     }
                 }
-                catch (_) { }
-                if (!launched) {
-                    const rb = made.method("GetComponent", 1).inflate(Rigidbody).invoke();
-                    if (rb && !rb.isNull())
-                        rb.method("set_velocity").invoke(vel);
+            }
+            catch (e) {
+                errOnce("snowball dock", e);
+            }
+            const maker = snowballMakerOn(left);
+            if (!maker)
+                return null;
+            try {
+                const list = maker.field("snowballs").value;
+                if (!list || list.isNull())
+                    return null;
+                const n = Number(list.length);
+                for (let i = 0; i < n; i++) {
+                    const s = list.get(i);
+                    if (s && !s.isNull())
+                        return s;
                 }
-                // the oldest are let go, so a spam cannot pile them up until
-                // the map runs out of memory
-                snowball.last.push(made);
-                while (snowball.last.length > 24) {
-                    const old = snowball.last.shift();
-                    try {
-                        Destroy(old);
+            }
+            catch (e) {
+                errOnce("snowball maker", e);
+            }
+            return null;
+        }
+        // The game's own call that leaves a snowball on: it is off until one
+        // is picked up, which is what the winter map does when you grab one.
+        function snowballShow(t, on) {
+            if (!t || t.isNull())
+                return false;
+            try {
+                t.method("SetSnowballActiveLocal", 1).invoke(!!on);
+                return true;
+            }
+            catch (_) { }
+            try {
+                t.method("SetSnowballActive", 1).invoke(!!on);
+                return true;
+            }
+            catch (_) { }
+            return false;
+        }
+        function snowballMaxSize(t) {
+            try {
+                return Number(t.field("MaxSizeLevel").value);
+            }
+            catch (_) { }
+            try {
+                return Number(t.method("get_MaxSizeLevel", 0).invoke());
+            }
+            catch (_) { }
+            return 0;
+        }
+        // The growing snowball's own size, by its own level: 0 is the small
+        // one, and the largest the build has is the big one. Setting the size
+        // sends one, so a size is set once, not on every frame.
+        function snowballSize(t, big) {
+            if (!t || t.isNull())
+                return;
+            let key = "";
+            try {
+                key = String(t.handle);
+            }
+            catch (_) {
+                return;
+            }
+            if (snowball.sized[key] === big)
+                return;
+            snowball.sized[key] = big;
+            try {
+                t.method("SetSizeLevelAuthority", 1).invoke(big ? snowballMaxSize(t) : 0);
+            }
+            catch (e) {
+                errOnce("snowball size", e);
+            }
+        }
+        function snowballHash(t) {
+            try {
+                return Number(t.field("ProjectileHash").value);
+            }
+            catch (_) { }
+            try {
+                return Number(t.method("get_ProjectileHash", 0).invoke());
+            }
+            catch (_) { }
+            return null;
+        }
+        // One snowball, thrown: the game's own pool makes its projectile and
+        // the projectile launches itself - position, velocity, owner, two
+        // switches, index, scale, override the colour, white. A build with
+        // none of that throws a ball of the client's own instead, so a
+        // snowball button is never dead.
+        function snowballThrow(pos, vel) {
+            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            const pools = snowballPoolClass();
+            const projCls = snowballProjectileClass();
+            if (t && pools && projCls) {
+                try {
+                    if (snowball.hash === null)
+                        snowball.hash = snowballHash(t);
+                    if (!snowball.hash) {
+                        errOnce("snowball hash", "the throwable has no projectile hash");
                     }
-                    catch (_) { }
+                    else {
+                        // the call is looked for before a projectile is made:
+                        // one that was made and left unlaunched would sit at
+                        // the world's origin
+                        let launch = null;
+                        try {
+                            launch = projCls.tryMethod("Launch", 9);
+                        }
+                        catch (_) { }
+                        const pool = launch ? snowballStatic(pools, "instance", "get_instance") : null;
+                        const go = pool ? pool.method("Instantiate", 2).invoke(snowball.hash, true) : null;
+                        const p = go && !go.isNull()
+                            ? go.method("GetComponent", 1).inflate(projCls).invoke() : null;
+                        if (launch && p && !p.isNull()) {
+                            launch.invoke(pos, vel, null, false, false, snowball.made,
+                                snowballFun.big ? 4 : 1, true, [255, 255, 255, 255]);
+                            snowball.made++;
+                            return true;
+                        }
+                        errOnce("snowball launch", launch ? "the pool made no projectile" : "no Launch in this build");
+                    }
                 }
-                snowball.made++;
+                catch (e) {
+                    errOnce("snowball launch", e);
+                }
+            }
+            else if (!t) {
+                errOnce("snowball hand", "no snowball on the hands in this build");
+            }
+            return snowballOwn(pos, vel);
+        }
+        // The client's own ball, when the build has no projectile: white, with
+        // its own body, thrown at the same velocity. Only you see it, where
+        // the game's own snowball is seen by everyone.
+        function snowballOwn(pos, vel) {
+            try {
+                const s = snowballFun.big ? 0.24 : 0.11;
+                const go = createObject(pos, identityQuaternion, [s, s, s], 0, [1, 1, 1, 1]);
+                if (!go || go.isNull())
+                    return false;
+                const rb = getComponent(go, Rigidbody);
+                if (rb && !rb.isNull()) {
+                    rb.method("set_velocity").invoke(vel);
+                    rb.method("set_angularVelocity").invoke(
+                        [(Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6]);
+                }
+                snowball.last.push([go, time + 12]);
+                snowball.own++;
                 return true;
             }
             catch (e) {
-                console.log("[Lilbobs] snowball: " + e);
+                errOnce("snowball own", e);
                 return false;
             }
+        }
+        // The client's balls are let go after twelve seconds, and never more
+        // than thirty are kept, so a spam cannot pile them up.
+        function snowballClean() {
+            while (snowball.last.length) {
+                const one = snowball.last[0];
+                if (time < one[1] && snowball.last.length <= 30)
+                    break;
+                snowball.last.shift();
+                if (liveUnity(one[0]))
+                    try {
+                        Destroy(one[0]);
+                    }
+                    catch (_) { }
+            }
+        }
+        function snowballsInfo() {
+            const r = snowballOnHand(false), l = snowballOnHand(true);
+            return "right " + (r ? "snowball" : "none") + ", left " + (l ? "snowball" : "none") +
+                ", class " + (snowballThrowableClass() ? "yes" : "NO") +
+                ", growing " + (snowballGrowingClass() ? "yes" : "NO") +
+                ", maker " + (snowballMakerOn(false) ? "yes" : "NO") +
+                ", pool " + (snowballPoolClass() && snowballProjectileClass() ? "yes" : "NO") +
+                ", own " + snowball.own;
         }
         function snowballAim() {
             try {
@@ -3966,139 +4127,40 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs] ender pearl: " + e);
             }
         }
-        // ---- snowballs, ported from Hamburbur's own source --------------------
-        // Snowballs Everywhere: the game's own maker leaves the snowball off
-        // and only switches it on when a snowball is picked up from the map.
-        // Hamburbur patches SnowballMaker.PostTick and calls
-        // SetSnowballActiveLocal(true) with the snowball at the hand, so one is
-        // held ready while you grab. Big Snowballs enlarges the growing
-        // snowball with GrowingSnowballThrowable.IncreaseSize(5) as it is
-        // created. Both are the game's own calls, so nothing needs the host.
-        const snowballFun = { on: false, big: false, maker: false, grow: false, said: false };
-        function snowballEquipGrab(left) {
-            try {
-                const eq = clsAny(AssemblyCSharp, "EquipmentInteractor");
-                const inst = eq ? eq.field("instance").value : null;
-                if (!inst || inst.isNull())
-                    return false;
-                return !!inst.field(left ? "isLeftGrabbing" : "isRightGrabbing").value;
-            }
-            catch (_) {
-                return false;
-            }
-        }
-        function snowballFunHooks(on) {
-            if (!on)
+        // ---- snowballs in the hand --------------------------------------------
+        // Snowballs Everywhere: the game's own throwable is switched on while
+        // that hand grabs - its own SetSnowballActiveLocal, the same call the
+        // winter map makes when a snowball is picked up from it - so it is held
+        // ready and thrown by the game itself. Big Snowballs is that same
+        // throwable at the largest size the build has, by its own size level.
+        // Both are the game's own calls, so nothing needs the host.
+        const snowballFun = { on: false, big: false };
+        function snowballFunTick() {
+            if (!snowballFun.on && !snowballFun.big)
                 return;
-            if (!snowballFun.maker) {
-                const maker = clsAny(AssemblyCSharp, "SnowballMaker");
-                const m = maker ? maker.tryMethod("PostTick", 0) : null;
-                if (!m) {
-                    console.log("[Lilbobs] snowballs: no SnowballMaker.PostTick in this build");
+            // both buttons run this, and one frame does it once
+            if (snowball.funFrame === frameCount)
+                return;
+            snowball.funFrame = frameCount;
+            snowballClean();
+            for (const left of [true, false]) {
+                const t = snowballOnHand(left);
+                if (!t)
+                    continue;
+                if (snowballFun.big && snowballIsGrowing(t))
+                    snowballSize(t, true);
+                if (!snowballFun.on || !(left ? leftGrab : rightGrab))
+                    continue;
+                if (!snowballShow(t, true)) {
+                    errOnce("snowballs everywhere", "the throwable has no call to switch it on");
+                    continue;
                 }
-                else {
-                    try {
-                        Interceptor.attach(m.virtualAddress, {
-                            onEnter(args) {
-                                if (!snowballFun.on)
-                                    return;
-                                try {
-                                    const self = args[0];
-                                    const list = self.field("snowballs").value;
-                                    if (!list || list.isNull())
-                                        return;
-                                    const left = !!self.field("isLeftHand").value;
-                                    if (!snowballEquipGrab(left))
-                                        return;
-                                    let hand = null;
-                                    try {
-                                        hand = self.field("handTransform").value;
-                                    }
-                                    catch (_) { }
-                                    // snowballs is an ARRAY on this build
-                                    // (SnowballThrowable[]), not a List: Get(i)
-                                    // is a List call, and it threw on every
-                                    // frame, which is why nothing happened
-                                    const n = Number(list.length);
-                                    for (let i = 0; i < n; i++) {
-                                        const s = list.get(i);
-                                        if (!s || s.isNull())
-                                            continue;
-                                        const go = s.method("get_gameObject").invoke();
-                                        if (!go || go.isNull() || !go.method("get_activeSelf").invoke())
-                                            continue;
-                                        s.method("SetSnowballActiveLocal", 1).invoke(true);
-                                        if (hand && !hand.isNull()) {
-                                            getTransform(s).method("set_position").invoke(hand.method("get_position").invoke());
-                                            getTransform(s).method("set_rotation").invoke(hand.method("get_rotation").invoke());
-                                        }
-                                        if (!snowballFun.said) {
-                                            snowballFun.said = true;
-                                            console.log("[Lilbobs] snowballs: in hand (" + n + " in the maker)");
-                                            sendNotification("Snowballs Everywhere: in hand", false, 2);
-                                        }
-                                        break;
-                                    }
-                                }
-                                catch (_) { }
-                            },
-                        });
-                        snowballFun.maker = true;
-                        console.log("[Lilbobs] snowballs: SnowballMaker.PostTick hooked");
-                    }
-                    catch (e) {
-                        console.log("[Lilbobs] snowballs: " + e);
-                    }
+                if (snowball.said !== "in hand") {
+                    snowball.said = "in hand";
+                    console.log("[Lilbobs] snowballs everywhere: in hand");
+                    sendNotification("Snowballs Everywhere: in hand", false, 2);
                 }
             }
-            if (!snowballFun.grow) {
-                const grow = clsAny(AssemblyCSharp, "GrowingSnowballThrowable");
-                const m = grow ? grow.tryMethod("OnEnable", 0) : null;
-                if (!m) {
-                    console.log("[Lilbobs] big snowballs: no GrowingSnowballThrowable.OnEnable in this build");
-                }
-                else {
-                    try {
-                        let inst = null;
-                        Interceptor.attach(m.virtualAddress, {
-                            onEnter(args) {
-                                inst = args[0];
-                            },
-                            onLeave() {
-                                if (!snowballFun.big || !inst)
-                                    return;
-                                try {
-                                    inst.method("IncreaseSize", 1).invoke(5);
-                                }
-                                catch (_) { }
-                            },
-                        });
-                        snowballFun.grow = true;
-                        console.log("[Lilbobs] big snowballs: GrowingSnowballThrowable.OnEnable hooked");
-                    }
-                    catch (e) {
-                        console.log("[Lilbobs] big snowballs: " + e);
-                    }
-                }
-            }
-        }
-        function snowballsInfo() {
-            const maker = clsAny(AssemblyCSharp, "SnowballMaker");
-            const grow = clsAny(AssemblyCSharp, "GrowingSnowballThrowable");
-            const throwable = clsAny(AssemblyCSharp, "SnowballThrowable");
-            let instances = 0;
-            try {
-                if (maker) {
-                    const all = Object.method("FindObjectsOfType").inflate(maker).invoke();
-                    instances = all ? all.length : 0;
-                }
-            }
-            catch (_) { }
-            return (maker ? maker.name : "NO maker") + ", " +
-                (grow ? grow.name : "NO growing") + ", " +
-                (throwable ? throwable.name : "NO throwable") +
-                ", " + instances + " maker(s) here" +
-                (snowballFun.maker ? ", hooked" : ", not hooked");
         }
         class ButtonInfo {
             constructor(config) {
@@ -6940,12 +7002,11 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Crotch Spam",
                 isTogglable: true,
-                toolTip: "Throws the map's own snowballs from your crotch, up and forward, while this is on. Only a map that has snowballs has them.",
+                toolTip: "Throws a snowball from your crotch, up and forward, every 0.3 s while this is on: the game's own projectile, seen by you.",
                 enableMethod: () => {
                     snowball.on = true;
                     snowball.next = 0;
-                    const prefab = snowballPrefab();
-                    sendNotification(prefab ? "Snowball spam on" : "Snowball spam on - no snowballs in this map", prefab ? 4 : 8);
+                    sendNotification("Snowball spam on", false, 4);
                 },
                 disableMethod: () => {
                     snowball.on = false;
@@ -6967,7 +7028,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Gun",
                 isTogglable: true,
-                toolTip: "Hold grab with the right hand and pull the trigger: a snowball is thrown from that hand where you aim. Only a map that has snowballs has them.",
+                toolTip: "Hold grab with the right hand and pull the trigger: a snowball is thrown from that hand where you aim. The game's own projectile, seen by you.",
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < snowball.next)
                         return;
@@ -6984,7 +7045,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowballs Info",
                 isTogglable: false,
-                toolTip: "Says whether the game's own snowball classes were found, how many makers are in the room, and whether the hooks are in. That line names what a snowball mod is missing.",
+                toolTip: "Says whether the game's snowball in each hand, its growing size, its maker and its projectile pool were found. That line names what a snowball mod is missing.",
                 method: () => {
                     const msg = snowballsInfo();
                     console.log("[Lilbobs] snowballs info: " + msg);
@@ -6994,32 +7055,45 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowballs Everywhere",
                 isTogglable: true,
-                toolTip: "One of the map's own snowballs is held in your hand while you grab - from Hamburbur: the game's own SetSnowballActiveLocal at the hand. A map without snowballs has none.",
+                toolTip: "The game's own snowball is held in your hand while you grab - its own SetSnowballActiveLocal, the call the winter map makes - and the game throws it when you let go.",
                 enableMethod: () => {
                     snowballFun.on = true;
-                    snowballFunHooks(true);
+                    snowball.said = "";
                     sendNotification("Snowballs Everywhere on", false, 4);
                 },
                 disableMethod: () => {
                     snowballFun.on = false;
                     sendNotification("Snowballs Everywhere off");
                 },
-                method: () => { },
+                method: () => {
+                    snowballFunTick();
+                },
             }),
             new ButtonInfo({
                 buttonText: "Big Snowballs",
                 isTogglable: true,
-                toolTip: "The growing snowball is big the moment it is picked up - from Hamburbur: GrowingSnowballThrowable.IncreaseSize(5).",
+                toolTip: "The growing snowball is at the largest size the build has - its own size level - and one thrown by a snowball mod is four times the size.",
                 enableMethod: () => {
                     snowballFun.big = true;
-                    snowballFunHooks(true);
+                    for (const left of [true, false]) {
+                        const t = snowballOnHand(left);
+                        if (t && snowballIsGrowing(t))
+                            snowballSize(t, true);
+                    }
                     sendNotification("Big Snowballs on", false, 4);
                 },
                 disableMethod: () => {
                     snowballFun.big = false;
+                    for (const left of [true, false]) {
+                        const t = snowballOnHand(left);
+                        if (t && snowballIsGrowing(t))
+                            snowballSize(t, false);
+                    }
                     sendNotification("Big Snowballs off");
                 },
-                method: () => { },
+                method: () => {
+                    snowballFunTick();
+                },
             }),
             new ButtonInfo({
                 buttonText: "Hoverboard Spam",

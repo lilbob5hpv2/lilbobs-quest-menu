@@ -185,3 +185,29 @@ says `[Lilbobs] ender pearl: ball made once, no collider`.
 
 Download **`Lilbobsclient.js`** below and load it with Frida, then press the
 menu button as usual.
+
+
+**Fixed: every snowball mod, on the game's real calls.** The snowball in your
+hand is not a prefab in the scene. It is the throwable the game keeps for each
+hand, and it is switched **off** until one is picked up - which is why
+`FindObjectsOfType` always answered none, and the old clone had nothing to
+clone. It is read where the game keeps it now:
+
+- `VRRig.LocalRig.myBodyDockPositions.GetRightHandThrowable()` (the left
+  hand's own for the left), then `SnowballMaker.rightHandInstance.snowballs`,
+- a throw is the game's own projectile: `ObjectPools.instance.Instantiate` of
+  the throwable's `ProjectileHash`, then `SlingshotProjectile.Launch` -
+  client-sided, so it needs no host, and it is seen by you,
+- when the build has no such pool, a white ball of the client's own is thrown
+  at the same velocity, so **Snowball Gun** and **Snowball Crotch Spam** always
+  throw something,
+- **Snowballs Everywhere** switches that hand's throwable on with the game's
+  own `SetSnowballActiveLocal(true)` while you grab, and the game throws it
+  when you let go,
+- **Big Snowballs** sets the growing snowball to the largest level the build
+  has (`SetSizeLevelAuthority(GetValidSizeLevel(MaxSizeLevel))`), and one the
+  mods throw is four times the size.
+
+**Snowballs Info** prints `right snowball, left snowball, class, growing,
+maker, pool, own N`: the two hands first, then every class a throw needs. A
+`none` in that line names exactly what is missing in that build.

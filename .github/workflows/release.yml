@@ -56,6 +56,12 @@ jobs:
             exit 1
           fi
 
+      # the file is checked before anything is published: v1.8.5 shipped with a
+      # syntax error in it, and this is the check that would have stopped it
+      - name: Check the file parses
+        if: steps.check.outputs.exists == 'false'
+        run: node --check lilbobsclient.js
+
       - name: Publish
         if: steps.check.outputs.exists == 'false'
         env:
