@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.39";
+const CLIENT_VERSION = "1.11.40";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4320,20 +4320,20 @@ Il2Cpp.perform(() => {
         // touched here - no pickup call, no throwable switched on - so the
         // game keeps its own snowball in the hand and a pickup still works
         // after a minute of throwing.
+        // Entirely the game's own throw, and nothing of the client's. A clone is
+        // not a server-sided snowball: it is this client's alone, so it is not
+        // thrown at all when the game's own throw answers nothing. The Info
+        // line says which - `game N` climbing is the real one going out, and
+        // `throw NONE` means this build has no throw method to send.
         function snowballThrow(pos, vel) {
-            let threw = snowballTemplateThrow(pos, vel);
-            if (!threw)
-                threw = snowballClone(pos, vel);
-            if (!threw)
-                threw = snowballOwn(pos, vel);
-            // and the game's own throw goes out beside the clone: that is the
-            // one the whole room renders, and it is tried on the snowball in
-            // the hand - the clone is what you see when this build answers
-            // none of that, and neither one stops the other
             const t = snowballOnHand(false) ?? snowballOnHand(true);
-            if (t && snowballGameOwnThrow(t, vel))
+            if (!t)
+                return false;
+            if (snowballGameOwnThrow(t, vel)) {
                 snowball.gameThrows++;
-            return threw;
+                return true;
+            }
+            return false;
         }
         // The renderers the game switched off on the original are switched off
         // on the clone as well, and a clone whose renderers are off is a

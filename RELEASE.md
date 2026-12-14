@@ -626,3 +626,18 @@ one the whole room renders - so a throw is server-sided when this build answers
 that call, and the clone is what you see when it does not. Neither stops the
 other, which is why nothing went out before: the game's call used to decide
 whether a ball was thrown at all.
+
+
+**Entirely server-sided: nothing of the client's is thrown any more.** A throw
+is the game's own throw on the snowball in your hand, and **only** that. The
+clone and the client's own ball are off that path: a clone is this client's
+alone, so it is not a server-sided snowball, and it is no longer thrown when
+the game's own throw answers nothing.
+
+That leaves one honest outcome, and the Info line names it: `game N` climbing
+means the throws are the game's own and the room renders them; `throw NONE`
+means this build has no throw method for me to call, and then **nothing** is
+thrown - which is the truth rather than a white ball of mine.
+
+The grip's pickup is still the game's own call, so letting go is still a real
+throw by the game even when it answers no method.
