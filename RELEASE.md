@@ -1,3 +1,36 @@
+**v1.11.44 - the throw is the game's real flow, read from its decompiled
+source.** I found a public decompile of Assembly-CSharp
+(`git.hamburbur.org/ZlothY/Assembly-CSharp`, `SnowballThrowable.cs`) and read
+what the game actually does when a snowball is thrown. Three things were
+wrong in every build before this one:
+
+1. **`RoomSystem.SendLaunchProjectile` was never called.** That is the
+   server-sided send - the event every other client rebuilds the throw from.
+   Nothing before this build sent it, which is why the room saw none of the
+   throws. It is called now, with the game's own arguments:
+   position, velocity, hand (`RoomSystem.ProjectileSource.RightHand`),
+   projectile count, randomizeColor, and the colour's r/g/b/a.
+2. **`Launch` was called with the arguments in a guessed order**, so the call
+   threw every time and the route never ran. The arguments are matched by
+   their own types now, in the order the method declares them - position,
+   velocity, `NetworkSystem.Instance.LocalPlayer`, blue/orange, scale,
+   shouldOverrideColor, colour, projectile count.
+3. **The pool was given a hash**, but the game instantiates the throwable's
+   own `projectilePrefab` **object**. It is read off the snowball in your
+   hand now, and the pool's prefab overload is asked for by type.
+
+The full flow, verbatim from the game: pool `Instantiate(prefab)` ->
+`SlingshotProjectile` -> `ProjectileTracker.AddAndIncrementLocalProjectile`
+(the count) -> `Launch(...)` -> **`RoomSystem.SendLaunchProjectile(...)`** ->
+`SetSnowballActiveLocal(false)`. Every step is the game's own call, so the
+throw is server-sided: the room is told, and it rebuilds that snowball.
+
+Every snowball mod goes through this - Snowball Spam, Snowballs Everywhere,
+Crotch Spam, Snowball Gun, Big Snowballs, the crash and fling guns. If your
+build is missing one of the calls, the log names it
+(`no RoomSystem.SendLaunchProjectile`, `no NetworkSystem.Instance.LocalPlayer`,
+`the tracker gave no count`) instead of throwing a projectile only you see.
+
 **v1.11.43 - the spam launches them forwards.** Snowball Spam did two separate
 things before: it picked a snowball up into your right hand once per press,
 and then waited for the game to throw it when you let go - which meant the

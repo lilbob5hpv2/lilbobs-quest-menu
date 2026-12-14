@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.43";
+const CLIENT_VERSION = "1.11.44";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4062,17 +4062,6 @@ Il2Cpp.perform(() => {
                 errOnce("snowball size", e);
             }
         }
-        function snowballHash(t) {
-            try {
-                return Number(t.field("ProjectileHash").value);
-            }
-            catch (_) { }
-            try {
-                return Number(t.method("get_ProjectileHash", 0).invoke());
-            }
-            catch (_) { }
-            return null;
-        }
         // The game's own throw, called on the snowball in your hand: the
         // method the game runs when one leaves the hand - found by its name and
         // by a velocity as its first parameter. It is the game's own call, so
@@ -4310,35 +4299,6 @@ Il2Cpp.perform(() => {
             snowball.missed++;
             return false;
         }
-        // A null pointer, not JS null: a native call that wants a pointer
-        // rejects a JS null outright, and the call never happens.
-        const SNOWBALL_NULL = (() => {
-            try {
-                // through globalThis, so the lint pass is not handed a name
-                // it does not know: ptr is Frida's, not this file's
-                return globalThis.ptr(0);
-            }
-            catch (_) {
-                return null;
-            }
-        })();
-        // The pool has more than one `Instantiate` that takes two arguments -
-        // one for an object prefab and one for a prefab hash - and picking by
-        // the count alone hands the hash to the one that wants a pointer. The
-        // hash's own overload is asked for by its parameter types first.
-        function snowballPoolMake(pool, hash, activate) {
-            let m = null;
-            try {
-                m = pool.method("Instantiate", 2).overload("System.Int32", "System.Boolean");
-            }
-            catch (_) { }
-            if (!m)
-                try {
-                    m = pool.method("Instantiate", 2);
-                }
-                catch (_) { }
-            return m ? m.invoke(hash, activate) : null;
-        }
         // The game's own snowball, found by the name its object carries. A
         // name is on the object whatever its class is called, and the game's
         // loaded set holds the prefabs that are switched off too - so this
@@ -4432,6 +4392,110 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return snowball.tracker;
         }
+        // The game's own throw, as its own code does it - read from the
+        // decompiled SnowballThrowable.PerformSnowballThrowAuthority flow:
+        //
+        //   ObjectPools.instance.Instantiate(throwable.projectilePrefab)
+        //   -> GetComponent<SlingshotProjectile>()
+        //   -> ProjectileTracker.AddAndIncrementLocalProjectile(p, velocity,
+        //      location, scale)  -> the projectile's count
+        //   -> p.Launch(position, velocity, NetworkSystem.Instance.LocalPlayer,
+        //      blue, orange, scale, shouldOverrideColor, colour, count)
+        //   -> RoomSystem.SendLaunchProjectile(position, velocity, hand, count,
+        //      randomizeColor, r, g, b, a)   <- the send the room receives
+        //   -> SetSnowballActiveLocal(false)
+        //
+        // SendLaunchProjectile is the server-sided half: it is the event every
+        // other client rebuilds the throw from. It was never called before,
+        // which is why the room saw none of these throws.
+        function snowballLocalPlayer() {
+            try {
+                const ns = clsAny(AssemblyCSharp, "NetworkSystem")
+                    ?? findClassEndingWith("NetworkSystem");
+                if (!ns)
+                    return null;
+                const inst = snowballStatic(ns, "Instance", "get_Instance");
+                if (!inst)
+                    return null;
+                try {
+                    const p = inst.field("LocalPlayer").value;
+                    if (p && !p.isNull())
+                        return p;
+                }
+                catch (_) { }
+                const p = inst.method("get_LocalPlayer", 0).invoke();
+                return p && !p.isNull() ? p : null;
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        function snowballProjectileSource(left) {
+            try {
+                const k = clsAny(AssemblyCSharp, "RoomSystem")
+                    ?? findClassEndingWith("RoomSystem");
+                if (!k)
+                    return null;
+                // ProjectileSource is a nested enum: its values are static
+                // fields on the nested class, found by the end of its name
+                let src = null;
+                try {
+                    src = clsAny(AssemblyCSharp, "RoomSystem.ProjectileSource");
+                }
+                catch (_) { }
+                if (!src)
+                    try {
+                        src = k.nested("ProjectileSource");
+                    }
+                    catch (_) { }
+                if (!src)
+                    return null;
+                const v = Number(src.field(left ? "LeftHand" : "RightHand").value);
+                return Number.isFinite(v) ? v : null;
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        function snowballThrowColour(t, left) {
+            try {
+                const c = LocalRig.method("GetThrowableProjectileColor", 1).invoke(!!left);
+                if (c && !c.isNull())
+                    return c;
+            }
+            catch (_) { }
+            return null;
+        }
+        // Launch's parameters are matched by their own types, in the order the
+        // method declares them: the named call in the decompile does not show
+        // the declaration order, and a wrong order is a call that throws.
+        function snowballLaunchArgs(launch, pos, vel, player, scale, colour, randomColour, count) {
+            const bools = [false, false, !!randomColour];
+            const args = [];
+            let vec = 0;
+            for (const prm of launch.parameters) {
+                let ty = "";
+                try {
+                    ty = String(prm.type.name);
+                }
+                catch (_) { }
+                if (/Vector3/.test(ty))
+                    args.push(vec++ === 0 ? pos : vel);
+                else if (/Int32|Byte/.test(ty))
+                    args.push(count);
+                else if (/Single/.test(ty))
+                    args.push(scale);
+                else if (/Color/.test(ty))
+                    args.push(colour);
+                else if (/Player/.test(ty))
+                    args.push(player);
+                else if (/Boolean/.test(ty))
+                    args.push(bools.length ? bools.shift() : false);
+                else
+                    args.push(null);
+            }
+            return args;
+        }
         function snowballGameThrow(pos, vel) {
             const t = snowballOnHand(false) ?? snowballOnHand(true);
             const pools = snowballPoolClass();
@@ -4443,58 +4507,124 @@ Il2Cpp.perform(() => {
             if (!pools || !projCls)
                 return false;
             try {
-                if (snowball.hash === null)
-                    snowball.hash = snowballHash(t);
-                if (!snowball.hash) {
-                    errOnce("snowball hash", "the throwable has no projectile hash");
+                // the prefab is the throwable's own field: the game instantiates
+                // the prefab itself, not a hash of it
+                let prefab = null;
+                try {
+                    const f = t.tryField("projectilePrefab");
+                    prefab = f ? f.value : null;
+                }
+                catch (_) { }
+                if (!prefab || prefab.isNull())
+                    try {
+                        const go = t.method("get_gameObject").invoke();
+                        prefab = go;
+                    }
+                    catch (_) { }
+                if (!prefab || prefab.isNull()) {
+                    errOnce("snowball prefab", "the throwable has no projectilePrefab");
                     return false;
                 }
-                // the call is looked for before a projectile is made: one that
-                // was made and left unlaunched would sit at the world's origin
+                // the pool's one-argument overload takes the prefab object
+                const pool = snowballStatic(pools, "instance", "get_instance");
+                if (!pool) {
+                    errOnce("snowball pool", "no ObjectPools.instance in this build");
+                    return false;
+                }
+                let make = null;
+                try {
+                    make = pool.method("Instantiate", 1).overload("UnityEngine.GameObject");
+                }
+                catch (_) { }
+                if (!make)
+                    try {
+                        make = pool.method("Instantiate", 1).overload("GameObject");
+                    }
+                    catch (_) { }
+                if (!make)
+                    try {
+                        make = pool.method("Instantiate", 1);
+                    }
+                    catch (_) { }
+                const go = make ? make.invoke(prefab) : null;
+                const p = go && !go.isNull()
+                    ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
+                if (!p || p.isNull()) {
+                    errOnce("snowball launch", "the pool made no projectile");
+                    return false;
+                }
+                const scale = snowballFun.big ? 4 : 1;
+                // the tracker's count is the game's own, and it is what the
+                // room rebuilds the throw from
+                const m = snowballTrackerMethod();
+                let count = null;
+                if (m) {
+                    try {
+                        const n = Number(m.invoke(p, vel, pos, scale));
+                        if (Number.isFinite(n))
+                            count = n;
+                    }
+                    catch (e) {
+                        errOnce("snowball index", e);
+                    }
+                }
+                if (count === null) {
+                    errOnce("snowball index",
+                        "the tracker gave no count - the throw is dropped rather than sent into a slot the room already owns");
+                    return false;
+                }
+                const player = snowballLocalPlayer();
+                if (!player) {
+                    errOnce("snowball player", "no NetworkSystem.Instance.LocalPlayer in this build");
+                    return false;
+                }
+                let randomColour = false;
+                try {
+                    const f = t.tryField("randomizeColor");
+                    if (f)
+                        randomColour = !!f.value;
+                }
+                catch (_) { }
+                const colour = snowballThrowColour(t, false) ?? [255, 255, 255, 255];
+                // Launch, in its own declared order, matched by type
                 let launch = null;
                 try {
                     launch = projCls.tryMethod("Launch", 9);
                 }
                 catch (_) { }
-                const pool = launch ? snowballStatic(pools, "instance", "get_instance") : null;
-                const go = pool ? snowballPoolMake(pool, snowball.hash, true) : null;
-                const p = go && !go.isNull()
-                    ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
-                if (launch && p && !p.isNull()) {
-                    const scale = snowballFun.big ? 4 : 1;
-                    // the index is the game's own, and it is the whole throw:
-                    // the room rebuilds a throw into the pool slot that index
-                    // names, so a number made up here is a slot another throw
-                    // already owns - every throw then draws over the same one,
-                    // which is why the room saw one snowball however many went
-                    // out. No tracker index, no launch.
-                    const m = snowballTrackerMethod();
-                    let index = null;
-                    if (m) {
-                        try {
-                            const n = Number(m.invoke(p, vel, pos, scale));
-                            if (Number.isFinite(n))
-                                index = n;
-                        }
-                        catch (e) {
-                            errOnce("snowball index", e);
-                        }
-                    }
-                    if (index === null) {
-                        errOnce("snowball index",
-                            "the tracker gave no index - the throw is dropped rather than sent into a slot the room already owns");
-                        return false;
-                    }
-                    // the owner is a null pointer, not JS null: a null handed
-                    // to a native call that wants a pointer is rejected by
-                    // Frida itself, and the throw never happened - which is
-                    // why the game's own projectile never appeared
-                    launch.invoke(pos, vel, SNOWBALL_NULL, false, false, index,
-                        scale, true, [255, 255, 255, 255]);
-                    snowball.pool++;
-                    return true;
+                if (!launch) {
+                    errOnce("snowball launch", "no Launch in this build");
+                    return false;
                 }
-                errOnce("snowball launch", launch ? "the pool made no projectile" : "no Launch in this build");
+                launch.invoke.apply(launch, snowballLaunchArgs(launch, pos, vel, player,
+                    scale, colour, randomColour, count));
+                // the send the room receives - this is what makes the throw
+                // server-sided: without it the projectile exists here only
+                let sent = false;
+                try {
+                    const k = clsAny(AssemblyCSharp, "RoomSystem")
+                        ?? findClassEndingWith("RoomSystem");
+                    const send = k ? k.tryMethod("SendLaunchProjectile", 9) : null;
+                    if (send) {
+                        const src = snowballProjectileSource(false);
+                        const cr = colour && !colour.isNull ? Number(colour.field("r").value) : 255;
+                        const cg = colour && !colour.isNull ? Number(colour.field("g").value) : 255;
+                        const cb = colour && !colour.isNull ? Number(colour.field("b").value) : 255;
+                        const ca = colour && !colour.isNull ? Number(colour.field("a").value) : 255;
+                        send.invoke(pos, vel, src === null ? 0 : src, count, randomColour,
+                            cr, cg, cb, ca);
+                        sent = true;
+                    }
+                }
+                catch (e) {
+                    errOnce("snowball send", e);
+                }
+                if (!sent)
+                    errOnce("snowball send", "no RoomSystem.SendLaunchProjectile - the room is not told about this throw");
+                // the game deactivates the held snowball after its own throw
+                snowballShow(t, false);
+                snowball.pool++;
+                return true;
             }
             catch (e) {
                 errOnce("snowball launch", e);
