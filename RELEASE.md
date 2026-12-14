@@ -582,3 +582,9 @@ guarded the spam on the trigger but not on the press: the game's own pickup call
 ran on **every frame** the trigger was held - about seventy a second - and that
 is what used the game's snowballs up until none were left to pick up. It runs
 once when the trigger goes down, and not again until it is let go.
+
+
+**Everything leaves the right hand now.** The Fling Gun and the Crash Gun
+threw from your chest (`headCollider`) - a snowball from the wrong place, and
+not where the beam comes from. Both throw from the right hand now, which is
+where the Snowball Gun, the spam's pickup and the beam already were.

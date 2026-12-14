@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.36";
+const CLIENT_VERSION = "1.11.37";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -6102,7 +6102,10 @@ Il2Cpp.perform(() => {
                         }
                         // no host: what a client can do to another player is
                         // the game's own snowball, so the gun throws a burst
-                        const mine = posOf(headCollider) ?? posOf(GorillaTagger);
+                        // out of the right hand, which is where the guns aim
+                        // from: a throw from the chest is a snowball that
+                        // leaves from the wrong place
+                        const mine = posOf(rightHandTransform) ?? posOf(headCollider);
                         const theirs = posOf(target);
                         if (!mine || !theirs)
                             return;
@@ -7088,7 +7091,10 @@ Il2Cpp.perform(() => {
                         // transform is written from the network - so a force on
                         // it was never applied to anything. What knocks a
                         // player around in this game is a snowball.
-                        const mine = posOf(headCollider) ?? posOf(GorillaTagger);
+                        // out of the right hand, which is where the guns aim
+                        // from: a throw from the chest is a snowball that
+                        // leaves from the wrong place
+                        const mine = posOf(rightHandTransform) ?? posOf(headCollider);
                         if (!mine)
                             return;
                         const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
