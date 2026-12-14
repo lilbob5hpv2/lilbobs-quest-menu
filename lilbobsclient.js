@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.0";
+const CLIENT_VERSION = "1.8.1";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4685,13 +4685,14 @@ Il2Cpp.perform(() => {
             const count = all.method("get_Count", 0).invoke();
             const field = cosmeticsUnlockedField(cc);
             if (field) {
-                // the list as it was is kept for switching it off, and a new
-                // one is filled with everything
+                // the list as it was is kept for switching it off, and the one
+                // the instance keeps is filled with everything - the field is an
+                // instance field, not a static one
                 if (allCosmetics.saved === undefined)
                     allCosmetics.saved = holdObj(field.list);
                 let list = null;
                 try {
-                    list = CosmeticsControllerClass.field(field.name).value;
+                    list = cc.field(field.name).value;
                 }
                 catch (_) { }
                 if (list && !list.isNull()) {
