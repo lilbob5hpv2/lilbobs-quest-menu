@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.18";
+const CLIENT_VERSION = "1.11.19";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4069,19 +4069,23 @@ Il2Cpp.perform(() => {
                 (snowball.eventCode === null ? "none in this build" : snowball.eventCode));
             return snowball.eventCode;
         }
+        // A struct is boxed the way the colour RPC in this script already
+        // boxes a float: `new()` on a value type's class hands back a boxed
+        // instance, and its own fields are written into it. No bridge API
+        // beyond class / field / new is needed.
         function snowballBoxVector(p) {
-            const mem = Memory.alloc(12);
-            mem.writeFloat(p[0]);
-            mem.add(4).writeFloat(p[1]);
-            mem.add(8).writeFloat(p[2]);
-            return new Il2Cpp.ValueType(mem, Vector3.type).box();
+            const v = Vector3.new();
+            v.field("x").value = p[0];
+            v.field("y").value = p[1];
+            v.field("z").value = p[2];
+            return v;
         }
         function snowballBoxInt(v) {
             if (!snowballIntClass)
                 return v;
-            const mem = Memory.alloc(4);
-            mem.writeS32(v | 0);
-            return new Il2Cpp.ValueType(mem, snowballIntClass.type).box();
+            const i = snowballIntClass.new();
+            i.field("m_value").value = v | 0;
+            return i;
         }
         function snowballRaiseOptions() {
             if (snowball.raiseOptions !== undefined)

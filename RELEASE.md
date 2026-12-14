@@ -369,3 +369,10 @@ the static network class's call: the client handle this build resolves through
 `photonNet()` has no such method, and raising it there would have thrown every
 time. The send options are the game's own `SendOptions.SendReliable`, and the
 receivers are the whole room.
+
+
+**The values are boxed the way this script already boxes a float.** `new()` on a
+value type's class hands back a boxed instance, and its own fields are written
+into it - `Vector3.new()` with `x`/`y`/`z`, and `System.Int32.new()` with
+`m_value`. That is the same pattern the colour RPC has used all along, so no
+bridge API beyond class, field and new is asked for.
