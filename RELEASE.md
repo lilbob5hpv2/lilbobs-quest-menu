@@ -1,3 +1,24 @@
+**v1.11.42 - why the room saw one snowball, and the fix.** The room rebuilds a
+throw into the pool slot that its **index** names. The pool route launched
+with a made-up index whenever the game's tracker did not hand one back, so
+every throw drew over the same slot on their client - one snowball seen,
+however many went out. The tracker's index is **mandatory** now: no index, no
+launch, and the miss is counted and said (`snowball index: the tracker gave no
+index`) instead of a throw that shows the room one ball.
+
+Also:
+
+- the snowball's own throw is **re-armed after it answers** (`SetSnowballActiveLocal`
+  again, the way picking one up arms it) - a snowball that has just been thrown
+  sits in its thrown state, so the spam's next throw found one that answered
+  nothing: one throw, then silence;
+- the **first time each route answers, the log says which** (`snowball throw:
+  route 1/2/3`), so a run names its own route instead of a counter alone;
+- the **game's own tracker is hooked**: throw a snowball by hand once and the
+  log gets `snowball tracker: the game returned index N` - the real index
+  sequence every throw here has to match, three hits then one per ten seconds;
+- `Snowballs Info` now says `tracker yes/NONE` and `pool N` alongside the rest.
+
 **v1.11.41 - the throw is the game's own routes, and nothing else.** A throw
 now tries, in order, and every route is one the game itself sends, so every
 one of them is server-sided when it answers:

@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.41";
+const CLIENT_VERSION = "1.11.42";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3802,8 +3802,9 @@ Il2Cpp.perform(() => {
         // ball is this client's alone, and that is not what this menu throws.
         const snowball = {
             throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
-            hash: null, made: 0, sized: {}, funFrame: -1, spamNext: 0,
+            hash: null, made: 0, pool: 0, sized: {}, funFrame: -1, spamNext: 0,
             throwCalls: null, gameThrows: 0, server: 0, missed: 0, dumped: false,
+            routes: {}, tracker: undefined,
             eventCode: undefined,
             // the two the user sets: seconds between two throws, and metres a
             // second a thrown snowball leaves the hand with
@@ -4270,6 +4271,15 @@ Il2Cpp.perform(() => {
         // The Info line says which route went out - `server N` climbing is a
         // game route working, `throw NONE` plus `missed N` climbing means
         // this build answered none of them.
+        // Which route a throw went out on, said once into the log: the first
+        // time each answers is the interesting one, and after that the counters
+        // carry it.
+        function snowballRoute(n) {
+            if (snowball.routes[n])
+                return;
+            snowball.routes[n] = true;
+            console.log("[Lilbobs] snowball throw: route " + n + " answered");
+        }
         function snowballThrow(pos, vel) {
             const t = snowballOnHand(false) ?? snowballOnHand(true);
             if (t) {
@@ -4277,15 +4287,24 @@ Il2Cpp.perform(() => {
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.gameThrows++;
                     snowball.server++;
+                    snowballRoute(1);
+                    // thrown once, the snowball sits in its thrown state: it
+                    // is made live again here, so the next throw of a spam
+                    // finds an armed snowball instead of one that answers
+                    // nothing - which is one throw seen by the room, then
+                    // silence
+                    snowballShow(t, true);
                     return true;
                 }
             }
             if (snowballMakerThrow(vel)) {
                 snowball.server++;
+                snowballRoute(2);
                 return true;
             }
             if (snowballGameThrow(pos, vel)) {
                 snowball.server++;
+                snowballRoute(3);
                 return true;
             }
             snowball.missed++;
@@ -4399,6 +4418,20 @@ Il2Cpp.perform(() => {
         // The game's own pool makes its projectile and the projectile launches
         // itself - position, velocity, owner, two switches, index, scale,
         // override the colour, white.
+        // The game's own tracker, resolved once: it is what numbers a throw.
+        function snowballTrackerMethod() {
+            if (snowball.tracker !== undefined)
+                return snowball.tracker;
+            snowball.tracker = null;
+            try {
+                const k = clsAny(AssemblyCSharp, "ProjectileTracker")
+                    ?? findClassEndingWith("ProjectileTracker");
+                if (k)
+                    snowball.tracker = k.tryMethod("AddAndIncrementLocalProjectile", 4);
+            }
+            catch (_) { }
+            return snowball.tracker;
+        }
         function snowballGameThrow(pos, vel) {
             const t = snowballOnHand(false) ?? snowballOnHand(true);
             const pools = snowballPoolClass();
@@ -4429,23 +4462,28 @@ Il2Cpp.perform(() => {
                     ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
                 if (launch && p && !p.isNull()) {
                     const scale = snowballFun.big ? 4 : 1;
-                    // the index is the game's own: its tracker registers the
-                    // projectile and hands the number back, and a number made
-                    // up here is not one of its colours - a made-up index is
-                    // a launch that draws nothing
-                    let index = snowball.made;
-                    try {
-                        const tracker = clsAny(AssemblyCSharp, "ProjectileTracker")
-                            ?? findClassEndingWith("ProjectileTracker");
-                        const m = tracker ? tracker.tryMethod("AddAndIncrementLocalProjectile", 4) : null;
-                        if (m) {
+                    // the index is the game's own, and it is the whole throw:
+                    // the room rebuilds a throw into the pool slot that index
+                    // names, so a number made up here is a slot another throw
+                    // already owns - every throw then draws over the same one,
+                    // which is why the room saw one snowball however many went
+                    // out. No tracker index, no launch.
+                    const m = snowballTrackerMethod();
+                    let index = null;
+                    if (m) {
+                        try {
                             const n = Number(m.invoke(p, vel, pos, scale));
                             if (Number.isFinite(n))
                                 index = n;
                         }
+                        catch (e) {
+                            errOnce("snowball index", e);
+                        }
                     }
-                    catch (e) {
-                        errOnce("snowball index", e);
+                    if (index === null) {
+                        errOnce("snowball index",
+                            "the tracker gave no index - the throw is dropped rather than sent into a slot the room already owns");
+                        return false;
                     }
                     // the owner is a null pointer, not JS null: a null handed
                     // to a native call that wants a pointer is rejected by
@@ -4453,7 +4491,7 @@ Il2Cpp.perform(() => {
                     // why the game's own projectile never appeared
                     launch.invoke(pos, vel, SNOWBALL_NULL, false, false, index,
                         scale, true, [255, 255, 255, 255]);
-                    snowball.made++;
+                    snowball.pool++;
                     return true;
                 }
                 errOnce("snowball launch", launch ? "the pool made no projectile" : "no Launch in this build");
@@ -4463,6 +4501,32 @@ Il2Cpp.perform(() => {
             }
             return false;
         }
+        // The game's own tracker, watched once: when a snowball is thrown by
+        // hand, this logs the index the game itself returns - the ground truth
+        // every throw here has to match. Three hits, then one every ten
+        // seconds, so a spam cannot flood the log.
+        (() => {
+            try {
+                const m = snowballTrackerMethod();
+                if (!m)
+                    return;
+                let hits = 0, last = 0;
+                Interceptor.attach(m.virtualAddress, {
+                    onLeave(ret) {
+                        const now = Date.now();
+                        if (hits < 3 || now - last > 10000) {
+                            hits++;
+                            last = now;
+                            console.log("[Lilbobs] snowball tracker: the game returned index " + ret.toInt32());
+                        }
+                    },
+                });
+                console.log("[Lilbobs] snowball tracker: hooked");
+            }
+            catch (e) {
+                console.log("[Lilbobs] snowball tracker: not hooked: " + e);
+            }
+        })();
         // Every method the snowball's class (and its bases) really has, into
         // the log, once: this is the ground truth a throw scan is guessed
         // from, and one line of it ends the guessing - the throw that works
@@ -4497,8 +4561,10 @@ Il2Cpp.perform(() => {
             return "right " + (r ? "snowball" : "none") + ", left " + (l ? "snowball" : "none") +
                 ", throw " + (calls.length ? calls.map(c => c.name + "/" + c.argc).join("+") : "NONE") +
                 ", template " + (snowballTemplate(false) ? "yes" : "NONE") +
+                ", tracker " + (snowballTrackerMethod() ? "yes" : "NONE") +
                 ", server " + snowball.server +
                 ", game " + snowball.gameThrows +
+                ", pool " + snowball.pool +
                 ", missed " + snowball.missed +
                 ", event " + (snowball.eventCode === null ? "NONE" : snowball.eventCode);
         }
