@@ -376,3 +376,19 @@ value type's class hands back a boxed instance, and its own fields are written
 into it - `Vector3.new()` with `x`/`y`/`z`, and `System.Int32.new()` with
 `m_value`. That is the same pattern the colour RPC has used all along, so no
 bridge API beyond class, field and new is asked for.
+
+
+**Two settings you set from the menu: `Snowball Rate` and `Snowball Power`.**
+Both sit in **Fun** with the snowballs, cycle on a press, and show the value in
+use in their own label:
+
+- **Snowball Rate** - the seconds between two throws: 1, 0.5, 0.3, 0.2, 0.15,
+  0.1, 0.05, 0.02. One press changes Snowball Spam, Snowball Gun, Snowball
+  Crotch Spam, the Fling Gun and the Crash Gun together, because they all fire
+  on that interval,
+- **Snowball Power** - the speed a snowball leaves the hand with: 6, 10, 14,
+  18, 25, 35, 50. It is the velocity handed to the game's own throw, and the
+  crotch spam throws at half of it, since that one goes up as well as forward.
+
+The label reads `Snowball Rate: 0.15s` / `Snowball Power: 25`, and a
+notification repeats it, so the setting is readable without opening anything.

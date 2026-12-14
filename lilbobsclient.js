@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.19";
+const CLIENT_VERSION = "1.11.20";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3796,6 +3796,9 @@ Il2Cpp.perform(() => {
             hash: null, made: 0, own: 0, last: [], balls: [], sized: {}, funFrame: -1, spamNext: 0,
             throwCalls: null, gameThrows: 0,
             eventCode: undefined, raiseOptions: undefined, sendOptions: undefined, netThrows: 0,
+            // the two the user sets: seconds between two throws, and metres a
+            // second a thrown snowball leaves the hand with
+            spamEvery: 0.15, power: 18,
             on: false, next: 0, said: "",
         };
         function snowballThrowableClass() {
@@ -4159,6 +4162,44 @@ Il2Cpp.perform(() => {
                 errOnce("snowball networked", e);
                 return false;
             }
+        }
+        // ---- how fast they fire, and how hard they are thrown ----------------
+        // Two settings the menu itself shows: the seconds between two throws,
+        // and the speed a snowball leaves the hand with. Each is a button that
+        // cycles on press, and its own label carries the value in use, so what
+        // is set is readable without opening anything.
+        const SNOWBALL_RATES = [1, 0.5, 0.3, 0.2, 0.15, 0.1, 0.05, 0.02];
+        const SNOWBALL_POWERS = [6, 10, 14, 18, 25, 35, 50];
+        function snowballEntry(prefix) {
+            for (const tab of MOD_TABS)
+                for (const m of tab.mods)
+                    if (m.name === prefix || m.name.startsWith(prefix + ":"))
+                        return m;
+            return null;
+        }
+        function snowballLabel(prefix, label) {
+            const e = snowballEntry(prefix);
+            if (e)
+                e.name = label;
+        }
+        function snowballCycle(list, value, step) {
+            let i = list.indexOf(value);
+            if (i < 0)
+                i = 0;
+            i = (i + step + list.length) % list.length;
+            return list[i];
+        }
+        function snowballRateNext(step) {
+            snowball.spamEvery = snowballCycle(SNOWBALL_RATES, snowball.spamEvery, step);
+            snowballLabel("Snowball Rate", "Snowball Rate: " + snowball.spamEvery + "s");
+            sendNotification("Snowballs every " + snowball.spamEvery + "s", false, 4);
+            console.log("[Lilbobs] snowballs: every " + snowball.spamEvery + "s");
+        }
+        function snowballPowerNext(step) {
+            snowball.power = snowballCycle(SNOWBALL_POWERS, snowball.power, step);
+            snowballLabel("Snowball Power", "Snowball Power: " + snowball.power);
+            sendNotification("Snowball power: " + snowball.power, false, 4);
+            console.log("[Lilbobs] snowballs: power " + snowball.power);
         }
         // One snowball, thrown: the game's own event first, so it is a real
         // server-sided snowball that the whole room renders. The game's own
@@ -5737,7 +5778,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < crashGunNext)
                         return;
-                    crashGunNext = time + 0.5;
+                    crashGunNext = time + Math.max(snowball.spamEvery, 0.1);
                     let ray = null;
                     try {
                         ray = renderGun()?.ray ?? null;
@@ -5762,7 +5803,7 @@ Il2Cpp.perform(() => {
                         const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
                         const to = [theirs.field("x").value, theirs.field("y").value + 0.4, theirs.field("z").value];
                         for (let i = 0; i < 4; i++)
-                            snowballThrow(from, snowballDirFrom(from, to, 20 + i * 2));
+                            snowballThrow(from, snowballDirFrom(from, to, snowball.power + i));
                         sendNotification("Crash Gun: a burst of snowballs (no host)", false, 3);
                     }
                     catch (e) {
@@ -6728,7 +6769,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < tagGunDelay)
                         return;
-                    tagGunDelay = time + 0.3;
+                    tagGunDelay = time + snowball.spamEvery;
                     // the beam the other guns draw: a build that will not
                     // draw it leaves the aim to the hand, never the gun dead
                     let ray = null;
@@ -6757,7 +6798,7 @@ Il2Cpp.perform(() => {
                             to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
                                 from[2] + f.field("z").value * 10];
                         }
-                        snowballThrow(from, snowballDirFrom(from, to, 22));
+                        snowballThrow(from, snowballDirFrom(from, to, snowball.power));
                     }
                     catch (e) {
                         errOnce("fling gun", e);
@@ -7404,13 +7445,29 @@ Il2Cpp.perform(() => {
                 },
             }),
             new ButtonInfo({
+                buttonText: "Snowball Rate",
+                isTogglable: false,
+                toolTip: "Press to change how often a snowball is fired: 1, 0.5, 0.3, 0.2, 0.15, 0.1, 0.05, 0.02 s between two throws. Its label shows the one in use.",
+                method: () => {
+                    snowballRateNext(1);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Snowball Power",
+                isTogglable: false,
+                toolTip: "Press to change how fast a thrown snowball leaves the hand: 6, 10, 14, 18, 25, 35, 50. Its label shows the one in use.",
+                method: () => {
+                    snowballPowerNext(1);
+                },
+            }),
+            new ButtonInfo({
                 buttonText: "Snowball Spam",
                 isTogglable: true,
                 toolTip: "Hold the right trigger: the game's own snowball leaves your right hand every 0.15 s, straight out of the palm, and the game's own throw event is sent - so the whole room sees it.",
                 method: () => {
                     if (!rightTrigger || time < snowball.spamNext)
                         return;
-                    snowball.spamNext = time + 0.15;
+                    snowball.spamNext = time + snowball.spamEvery;
                     try {
                         const h = rightHandTransform;
                         const p = posOf(h);
@@ -7420,8 +7477,8 @@ Il2Cpp.perform(() => {
                         // out of the palm, along the hand, with a little lift:
                         // the throw is the hand's, not a gun's
                         const f = h.method("get_forward").invoke();
-                        snowballThrow(from, [f.field("x").value * 18,
-                            f.field("y").value * 18 + 3.0, f.field("z").value * 18]);
+                        snowballThrow(from, [f.field("x").value * snowball.power,
+                            f.field("y").value * snowball.power + 3.0, f.field("z").value * snowball.power]);
                     }
                     catch (e) {
                         errOnce("snowball spam", e);
@@ -7444,12 +7501,12 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (!snowball.on || time < snowball.next)
                         return;
-                    snowball.next = time + 0.3;
+                    snowball.next = time + snowball.spamEvery;
                     try {
                         const p = posOf(bodyCollider);
                         const f = getTransform(headCollider).method("get_forward").invoke();
                         snowballThrow([p.field("x").value, p.field("y").value + 0.5, p.field("z").value],
-                            [f.field("x").value * 8, 7.0, f.field("z").value * 8]);
+                            [f.field("x").value * snowball.power * 0.5, 7.0, f.field("z").value * snowball.power * 0.5]);
                     }
                     catch (_) { }
                 },
@@ -7461,7 +7518,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < snowball.next)
                         return;
-                    snowball.next = time + 0.3;
+                    snowball.next = time + snowball.spamEvery;
                     // the same beam the other guns draw, and the same hammer:
                     // a throw that cannot be aimed still goes somewhere
                     let ray = null;
@@ -7485,7 +7542,7 @@ Il2Cpp.perform(() => {
                             to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
                                 from[2] + f.field("z").value * 10];
                         }
-                        snowballThrow(from, snowballDirFrom(from, to, 18));
+                        snowballThrow(from, snowballDirFrom(from, to, snowball.power));
                     }
                     catch (e) {
                         errOnce("snowball gun", e);
@@ -10614,7 +10671,7 @@ Il2Cpp.perform(() => {
         // put in the tab it belongs in, so one switch is on in one place and
         // off in one place - a copy would leave two of them.
         const MOVED = [
-            ["Fun", ["Snowball Crotch Spam", "Snowball Gun", "Snowballs Info",
+            ["Fun", ["Snowball Rate", "Snowball Power", "Snowball Crotch Spam", "Snowball Gun", "Snowballs Info",
                 "Snowballs Everywhere", "Big Snowballs", "Snowball Spam"]],
             ["Troll", ["Fling Gun", "Crash Gun", "Kick Gun", "Kick Info", "Crash All"]],
         ];
