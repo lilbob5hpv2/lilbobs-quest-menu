@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.1";
+const CLIENT_VERSION = "1.8.2";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4576,8 +4576,9 @@ Il2Cpp.perform(() => {
             // running the menu will see each other's equipped cosmetics.
             // Anyone not running the menu sees nothing unusual.
             // ────────────────────────────────────────────────────────────────────
+            (() => {
             // ---- server-sided cosmetics ------------------------------------------
-        // The game's own cosmetics controller holds what your account has
+            // The game's own cosmetics controller holds what your account has
         // unlocked, and it writes the worn set into your Photon player
         // properties - which is what every other player renders on your rig.
         // Filling the list it keeps and asking it to update is what the game
@@ -4793,23 +4794,46 @@ Il2Cpp.perform(() => {
             }
             catch (_) { }
         }
+            // this half of the script is a block of its own (the menu's tab
+            // list is an array), so what the buttons and the frame need is
+            // handed over here
+            globalThis.__allCosmetics = {
+                tick: allCosmeticsTick,
+                boot: allCosmeticsBoot,
+                enable: () => {
+                    allCosmetics.on = true;
+                    allCosmetics.next = 0;
+                    allCosmeticsSave(true);
+                    unlockAllHook(true);
+                    return unlockAllCosmetics();
+                },
+                disable: () => {
+                    allCosmetics.on = false;
+                    allCosmeticsSave(false);
+                    unlockAllRestore();
+                },
+                info: () => {
+                    const cc = cosmeticsController();
+                    const all = cc ? cosmeticsCatalogue(cc) : null;
+                    const n = all ? Number(all.method("get_Count", 0).invoke()) : 0;
+                    return (cc ? "controller" : "NO controller") + ", " +
+                        (all ? n + " cosmetic(s)" : "NO catalogue") +
+                        ", " + (allCosmetics.on ? "on" : "off") +
+                        (allCosmeticsSaved() ? ", saved" : ", not saved");
+                },
+            };
+        })(),
         // ---- full cosmetic catalogue (all standard GT cosmetic IDs) --------
         new ButtonInfo({
             buttonText: "All Cosmetics (Server)",
             isTogglable: true,
             toolTip: "The game treats every cosmetic as unlocked and sends what you wear to the room, so everyone sees it. Not a PlayFab unlock - the account is unchanged. Saved: it is applied again after a restart.",
             enableMethod: () => {
-                allCosmetics.on = true;
-                allCosmetics.next = 0;
-                allCosmeticsSave(true);
-                unlockAllHook(true);
-                const n = unlockAllCosmetics();
+                const n = globalThis.__allCosmetics.enable();
                 sendNotification(n ? "All cosmetics: " + n + " (server-sided)" : "All cosmetics: no catalogue here", n ? 4 : 8);
             },
             disableMethod: () => {
-                allCosmetics.on = false;
-                allCosmeticsSave(false);
-                unlockAllRestore();
+                globalThis.__allCosmetics.disable();
                 sendNotification("All cosmetics off");
             },
             method: () => { },
@@ -4819,13 +4843,7 @@ Il2Cpp.perform(() => {
             isTogglable: false,
             toolTip: "Says whether the cosmetics controller and its catalogue were found, how many it knows, and whether the unlock is on and saved.",
             method: () => {
-                const cc = cosmeticsController();
-                const all = cc ? cosmeticsCatalogue(cc) : null;
-                const n = all ? Number(all.method("get_Count", 0).invoke()) : 0;
-                const msg = (cc ? "controller" : "NO controller") + ", " + (all ? n + " cosmetic(s)" : "NO catalogue") +
-                    ", " + (allCosmetics.on ? "on" : "off") +
-                    (allCosmetics.on ? (allCosmetics.saved !== undefined ? ", original kept" : ", original not kept") : "") +
-                    (allCosmeticsSaved() ? ", saved" : ", not saved");
+                const msg = globalThis.__allCosmetics.info();
                 console.log("[Lilbobs] all cosmetics: " + msg);
                 sendNotification(msg, false, 10);
             },
@@ -9297,8 +9315,8 @@ Il2Cpp.perform(() => {
             // the saved "All Cosmetics (Server)" choice, applied once
             globalThis.__step = "all cosmetics";
             try {
-                allCosmeticsBoot();
-                allCosmeticsTick();
+                globalThis.__allCosmeticsBoot && globalThis.__allCosmeticsBoot();
+                globalThis.__allCosmeticsTick && globalThis.__allCosmeticsTick();
             }
             catch (e) {
                 errOnce("all cosmetics", e);

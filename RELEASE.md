@@ -1,6 +1,7 @@
 The whole cosmetic catalogue can be unlocked the way the game keeps it,
-saved across restarts. Download `lilbobsclient.js` below and load it with
-Frida.
+saved across restarts. Download `lilbobsclient.js` below - **v1.8.2** - and
+load it with Frida. (v1.8.1 was published with a syntax error in the tab
+list and does not load: skip it.)
 
 **New: All Cosmetics (Server)** in the cosmetics category. It fills the list
 the game's own cosmetics controller keeps for the wardrobe and asks it to
