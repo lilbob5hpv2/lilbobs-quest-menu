@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.5";
+const CLIENT_VERSION = "1.8.6";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9397,6 +9397,16 @@ Il2Cpp.perform(() => {
         // One frame of every mod. This body used to live inline as the hook's
         // onLeave, installed once at load; it is a named function now so the
         // hook can be attached late, as soon as the game has a player to hook.
+        // A map change is a scene load. Every rig, the player and the objects
+        // the mods hold are rebuilt for it, and the mods reading them through
+        // that is the hitch when you swap map to map. The frame is left alone
+        // for a moment after a room change - not a leave, which has its own
+        // quiet. This lives here, in the block the frame runs in, and not with
+        // the lobby loop: the other block's copy is not in this one's scope.
+        let mapQuietUntil = 0;
+        globalThis.__modsMapQuiet = (ms) => {
+            mapQuietUntil = Date.now() + (ms || 1500);
+        };
         function modFrame() {
                     // The hook is attached to one method, but a build can call
                     // that method more than once in a millisecond (a LateUpdate
@@ -12918,14 +12928,6 @@ Il2Cpp.perform(() => {
     // of raising an error this script could catch. So the mods stop on the way
     // out, and start again one per frame in whichever room comes next.
     let lobbyRoom = null, lobbyMods = null;
-    // A map change is a scene load. Every rig, the player and the objects the
-    // mods hold are rebuilt for it, and the mods reading them through that is
-    // the hitch when you swap map to map. The frame is left alone for a moment
-    // after a room change - not a leave, which has its own quiet.
-    let mapQuietUntil = 0;
-    globalThis.__modsMapQuiet = (ms) => {
-        mapQuietUntil = Date.now() + (ms || 1500);
-    };
     function lobbyPause() {
         // the scene is loading: nothing is read through the rebuild of the rigs
         try {
