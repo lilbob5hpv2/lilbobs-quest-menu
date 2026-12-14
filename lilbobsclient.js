@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.8";
+const CLIENT_VERSION = "1.11.9";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3867,7 +3867,19 @@ Il2Cpp.perform(() => {
                 return;
             snowball.sized[key] = big;
             try {
-                t.method("SetSizeLevelAuthority", 1).invoke(big ? snowballMaxSize(t) : 0);
+                // the game's own level: the largest the build has, and it is
+                // asked to make that a valid level before it is set - the
+                // sizes are an array, and an index past its end is not one
+                let level = big ? snowballMaxSize(t) : 0;
+                if (big) {
+                    try {
+                        const v = t.method("GetValidSizeLevel", 1).invoke(level);
+                        if (v !== undefined && v !== null)
+                            level = Number(v);
+                    }
+                    catch (_) { }
+                }
+                t.method("SetSizeLevelAuthority", 1).invoke(level);
             }
             catch (e) {
                 errOnce("snowball size", e);

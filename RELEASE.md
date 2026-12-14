@@ -231,3 +231,8 @@ on every use. The generic call takes no parameters, so the count is 0:
 
 The release job also parses the file with `node --check` before it publishes
 now, so a syntax error cannot go out with an asset again (v1.8.5 did).
+
+
+**Big Snowballs leans on the game's own level check.** The sizes are an array
+in the game, so the size it is given goes through `GetValidSizeLevel` first -
+an index past the end of that array is not one of its sizes.
