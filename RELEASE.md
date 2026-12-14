@@ -86,4 +86,21 @@ queue - host first, one player at a time, 250 ms apart. One pull a half
 second, so a held trigger does not queue the same player over and over, and
 the log says which step answered (`Kick: NAME closed`).
 
+**New: client-sided ports from Hamburbur** (its source is public on GitHub;
+these need **no host**, because nothing in them is sent to another player):
+
+- **Gravity: Low / High / Off** - the game's own `Physics.gravity`, scaled:
+  every client has its own copy.
+- **Ender Pearl** - three metres where you look, through the game's own
+  teleport.
+- **Fly Towards Gun** - grab and aim at a player: pulled towards them.
+- **Beyblade** - spins your rig.
+- **Giant / Tiny** - twice, or half, your size.
+
+**About "no host":** a kick, a crash or anything that closes another
+player's connection is **host authority in PUN** - no client can make it
+without the host, and nothing in a client mod can change that. The kick
+queue asks for the host and says which step answered (`Kick: NAME closed`,
+`refused`, or `no host`), and everything above is fully usable without it.
+
 Load it in Frida, then press the menu button as usual.

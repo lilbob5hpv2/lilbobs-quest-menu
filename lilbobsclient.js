@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.9.2";
+const CLIENT_VERSION = "1.10.0";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3761,6 +3761,41 @@ Il2Cpp.perform(() => {
             const len = Math.hypot(dx, dy, dz) || 1;
             return [dx / len * speed, dy / len * speed + 2.0, dz / len * speed];
         }
+        // ---- client-sided, no host needed --------------------------------------
+        // The game's own gravity, scaled here: Physics.gravity is the world's,
+        // and every client has its own copy - so nothing here needs the host.
+        const gravitySaved = {};
+        function gravitySet(y) {
+            try {
+                if (gravitySaved.y === undefined) {
+                    const g = Physics.method("get_gravity").invoke();
+                    gravitySaved.y = g && !g.isNull() ? Number(g.field("y").value) : -9.81;
+                }
+                if (y === null) {
+                    Physics.method("set_gravity").invoke([0, gravitySaved.y, 0]);
+                    gravitySaved.y = undefined;
+                    return;
+                }
+                Physics.method("set_gravity").invoke([0, y, 0]);
+                console.log("[Lilbobs] gravity: " + y);
+            }
+            catch (e) {
+                console.log("[Lilbobs] gravity: " + e);
+            }
+        }
+        let beybladeOn = false;
+        function rigScaleSet(s) {
+            try {
+                if (s === null) {
+                    getTransform(GorillaTagger).method("set_localScale").invoke(oneVector);
+                    return;
+                }
+                getTransform(GorillaTagger).method("set_localScale").invoke([s, s, s]);
+            }
+            catch (e) {
+                console.log("[Lilbobs] scale: " + e);
+            }
+        }
         class ButtonInfo {
             constructor(config) {
                 this.buttonText = config.buttonText;
@@ -4313,6 +4348,106 @@ Il2Cpp.perform(() => {
                     GTPlayer.method("set_jumpMultiplier").invoke(1.5);
                 },
                 toolTip: "Gives you a speed boost."
+            }),
+            // ---- client-sided, no host needed (Hamburbur ports) -------------
+            new ButtonInfo({
+                buttonText: "Gravity: Low",
+                isTogglable: true,
+                toolTip: "Half gravity for this client only. Off puts the game's gravity back.",
+                enableMethod: () => { gravitySet(-4.9); },
+                disableMethod: () => { gravitySet(null); },
+                method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Gravity: High",
+                isTogglable: true,
+                toolTip: "Double gravity for this client only. Off puts the game's gravity back.",
+                enableMethod: () => { gravitySet(-19.6); },
+                disableMethod: () => { gravitySet(null); },
+                method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Gravity: Off",
+                isTogglable: true,
+                toolTip: "No gravity for this client only. Off puts the game's gravity back.",
+                enableMethod: () => { gravitySet(0); },
+                disableMethod: () => { gravitySet(null); },
+                method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Ender Pearl",
+                isTogglable: false,
+                toolTip: "Teleports you three metres where you look, through the game's own teleport. One press.",
+                method: () => {
+                    try {
+                        const f = getTransform(headCollider).method("get_forward").invoke();
+                        const p = posOf(headCollider);
+                        teleportPlayer([p.field("x").value + f.field("x").value * 3,
+                            p.field("y").value + f.field("y").value * 3,
+                            p.field("z").value + f.field("z").value * 3]);
+                        sendNotification("Ender Pearl", false, 2);
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs] ender pearl: " + e);
+                    }
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Fly Towards Gun",
+                isTogglable: true,
+                toolTip: "Hold grab, aim at a player: you are pulled towards them while the trigger is held. Client-sided.",
+                method: () => {
+                    if (!rightGrab || !rightTrigger)
+                        return;
+                    const target = gunAimRig(null);
+                    if (!target)
+                        return;
+                    try {
+                        const from = posOf(GorillaTagger);
+                        const to = posOf(target);
+                        const dx = to.field("x").value - from.field("x").value;
+                        const dy = to.field("y").value - from.field("y").value;
+                        const dz = to.field("z").value - from.field("z").value;
+                        const len = Math.hypot(dx, dy, dz) || 1;
+                        const s = 20.0;
+                        rigidbody.method("set_velocity").invoke([dx / len * s, dy / len * s, dz / len * s]);
+                    }
+                    catch (_) { }
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Beyblade",
+                isTogglable: true,
+                toolTip: "Spins your rig round. Only you see the spin, and it is off when you switch it off.",
+                method: () => {
+                    if (!beybladeOn)
+                        return;
+                    try {
+                        const t = getTransform(LocalRig);
+                        const q = t.method("get_rotation").invoke();
+                        const spin = Quaternion.method("Euler", 3).invoke(0, 720 * Math.max(0.001, Math.min(0.05, deltaTime)), 0);
+                        t.method("set_rotation").invoke(Quaternion.method("op_Multiply", 2).invoke(q, spin));
+                    }
+                    catch (_) { }
+                },
+                enableMethod: () => { beybladeOn = true; },
+                disableMethod: () => { beybladeOn = false; },
+            }),
+            new ButtonInfo({
+                buttonText: "Giant",
+                isTogglable: true,
+                toolTip: "Scales you to twice your size. Client-sided, so only what the game draws of you at home is changed.",
+                enableMethod: () => { rigScaleSet(2.0); },
+                disableMethod: () => { rigScaleSet(null); },
+                method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Tiny",
+                isTogglable: true,
+                toolTip: "Scales you to half your size. Client-sided.",
+                enableMethod: () => { rigScaleSet(0.5); },
+                disableMethod: () => { rigScaleSet(null); },
+                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Predictions",
