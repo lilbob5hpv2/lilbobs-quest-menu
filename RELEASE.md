@@ -1,6 +1,6 @@
 Swapping map to map no longer hitches, leaving works from Virtual Stump, and
 there are real snowballs from the crotch and from a gun. Download
-`lilbobsclient.js` below - **v1.8.3** - and load it with Frida.
+`lilbobsclient.js` below (the latest release) and load it with Frida.
 
 **Fixed: the hitch on a map change.** A map change is a scene load: every rig,
 the player and the objects the mods hold are rebuilt for it, and the mods read
