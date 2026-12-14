@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.8";
+const CLIENT_VERSION = "1.6.9";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2119,53 +2119,149 @@ Il2Cpp.perform(() => {
             return hooked;
         }
         // ---- anti report ----------------------------------------------------
-        // A report is pressed by another player, with their own hand, either on
-        // the board in the room or in the panel that lists the players. Nothing
-        // about that press reaches this client: the report is sent from the
-        // reporting client straight to the server, so the only thing this client
-        // can see is where the other players are. The watch reads every other
-        // player's body, head and both hands, and leaves the room the frame one
-        // of them comes within reach of a report button.
+        // A report is pressed by another player with their own hand. Nothing
+        // about that press reaches this client: the report goes from the
+        // reporting client straight to the server, so the only thing this
+        // client can see is where the players are. The watch reads that and
+        // leaves the room the frame one of them is at a report button.
+        //
+        // What it reads, and why each one is there:
+        //   - the hands, because a press is a hand on the button (0.6 m);
+        //   - the head, because a player leaning over the board is a press
+        //     away (0.75 m);
+        //   - the chest, the rig lifted along its own up axis, because the
+        //     rig's position is on the floor and the button sits about a
+        //     metre above it. That gap is why the body alone never came
+        //     within reach, and why the watch only caught someone standing
+        //     on the board.
+        // The chest is read every frame, and the hands and the head only for
+        // a player within 2.5 m of a button, so the frame is one call per
+        // player and the fine check runs only where it can matter.
         const antiReport = {
             on: false,
             stay: false,     // armed again after a leave, or switched off (Board Watch)
-            radius: 0.6,     // how close counts: a hand on the button is well inside
+            chest: 1.25,     // how far up the rig's own up axis the chest is
+            reachBody: 1.1,  // chest to button: standing at the board
+            reachHand: 0.6,  // hand to button: pressing it
+            reachHead: 0.75, // head to button: leaning over it
             points: [],      // [x, y, z] of every report button this room has
             nextScan: 0,     // frameCount the buttons are found again on
-            rigs: [],        // every other player's body, head and hands
+            rigs: [],        // { t, hands, head } for every other player
             nextRigs: 0,     // frameCount those are looked up again on
             lastFire: 0,     // when the last leave was made, so it stays one leave
             armedAt: 0,      // when the watch was armed, so a restart keeps it
         };
-        // Every report button in the room. The scoreboard's rows carry one each,
-        // and the board object itself is the fallback on a build that names no
-        // button class.
+        function antiReportPos(t) {
+            if (!t)
+                return null;
+            try {
+                const p = t.method("get_position").invoke();
+                if (!p || p.isNull())
+                    return null;
+                return [p.field("x").value, p.field("y").value, p.field("z").value];
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        function antiReportNearest(p, pts) {
+            let best = 1e9;
+            for (const q of pts) {
+                const dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+                const d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best)
+                    best = d2;
+            }
+            return best === 1e9 ? 1e9 : Math.sqrt(best);
+        }
+        // The chest of a player: the rig's own position lifted along its up
+        // axis. A rig sits on the floor, so this is what is level with a
+        // button on a board at waist height.
+        function antiReportChest(rig) {
+            if (!rig.t)
+                return null;
+            try {
+                const p = rig.t.method("get_position").invoke();
+                if (!p || p.isNull())
+                    return null;
+                let up = null;
+                try {
+                    up = rig.t.method("get_up").invoke();
+                }
+                catch (_) { }
+                const x = p.field("x").value, y = p.field("y").value, z = p.field("z").value;
+                if (up && !up.isNull())
+                    return [x + up.field("x").value * antiReport.chest,
+                            y + up.field("y").value * antiReport.chest,
+                            z + up.field("z").value * antiReport.chest];
+                return [x, y + antiReport.chest, z];
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        // Every report button in the room, found as many ways as this build
+        // gives: the button component, the scoreboard rows, any class this
+        // build names a report button on, and any collider whose object says
+        // report. A point that comes out of two ways is counted once.
         function antiReportScan() {
             const pts = [];
-            let lines = null;
-            try {
-                if (GorillaReportButton)
-                    lines = Object.method("FindObjectsOfType").inflate(GorillaReportButton).invoke();
-            }
-            catch (e) {
-                console.log("[mods] anti report buttons: " + e);
-            }
-            if (lines) {
-                for (let i = 0; i < lines.length; i++) {
-                    try {
-                        const p = getTransform(lines.get(i)).method("get_position").invoke();
-                        if (p && !p.isNull())
-                            pts.push([p.field("x").value, p.field("y").value, p.field("z").value]);
-                    }
-                    catch (_) { }
+            const add = (t) => {
+                const p = antiReportPos(t);
+                if (!p)
+                    return false;
+                for (const q of pts)
+                    if (Math.abs(q[0] - p[0]) < 0.03 && Math.abs(q[1] - p[1]) < 0.03 && Math.abs(q[2] - p[2]) < 0.03)
+                        return false;
+                pts.push(p);
+                return true;
+            };
+            const addType = (klass) => {
+                if (!klass)
+                    return;
+                try {
+                    const all = Object.method("FindObjectsOfType").inflate(klass).invoke();
+                    for (let i = 0; i < all.length; i++)
+                        add(getTransform(all.get(i)));
                 }
+                catch (_) { }
+            };
+            addType(GorillaReportButton);
+            // the rows the buttons sit in, then any class this build names a
+            // report button on
+            if (!pts.length) {
+                addType(ScoreboardCls);
+                try {
+                    for (const a of Il2Cpp.domain.assemblies) {
+                        let list = null;
+                        try {
+                            list = a.image.classes;
+                        }
+                        catch (_) { }
+                        if (!list)
+                            continue;
+                        for (const k of list)
+                            if (/report/i.test(k.name))
+                                addType(k);
+                    }
+                }
+                catch (_) { }
             }
+            // and any collider in the room whose object says report
             if (!pts.length) {
                 try {
-                    const sb = Object.method("FindObjectOfType")?.inflate(ScoreboardCls ?? GorillaReportButton)?.invoke();
-                    if (sb && !sb.isNull()) {
-                        const p = getTransform(sb).method("get_position").invoke();
-                        pts.push([p.field("x").value, p.field("y").value, p.field("z").value]);
+                    const cols = Object.method("FindObjectsOfType").inflate(Collider).invoke();
+                    for (let i = 0; i < cols.length; i++) {
+                        try {
+                            const c = cols.get(i);
+                            const go = c.method("get_gameObject").invoke();
+                            if (!go || go.isNull())
+                                continue;
+                            const name = String(go.method("get_name").invoke() ?? "");
+                            if (/report/i.test(name))
+                                add(getTransform(go));
+                        }
+                        catch (_) { }
                     }
                 }
                 catch (_) { }
@@ -2173,29 +2269,48 @@ Il2Cpp.perform(() => {
             antiReport.points = pts;
             return pts.length;
         }
-        // The transforms a report can be pressed from: the body, the head and
-        // both hands. A hand reaches further than the body, and the press is
-        // made with a hand, so all four are watched.
-        function antiReportTargets(rig) {
-            const out = [];
-            try {
-                const t = getTransform(rig);
-                if (t && !t.isNull())
-                    out.push(t);
-            }
-            catch (_) { }
-            for (const name of ["head", "leftHand", "rightHand"]) {
+        // The transforms a report is pressed from: both hands, the head, and
+        // the rig itself for the chest. The hands come from the VRMap the rig
+        // carries, and from the property of that name where a build has that
+        // instead; a build with neither still gets the chest.
+        function antiReportRigTargets(rig) {
+            const hands = [];
+            for (const name of ["leftHand", "rightHand"]) {
+                let t = null;
                 try {
                     const map = rig.field(name).value;
-                    if (!map || map.isNull())
-                        continue;
-                    const t = map.field("rigTarget").value;
-                    if (t && !t.isNull())
-                        out.push(t);
+                    if (map && !map.isNull())
+                        t = map.field("rigTarget").value;
                 }
                 catch (_) { }
+                if (!t || t.isNull()) {
+                    t = null;
+                    try {
+                        t = rig.method("get_" + name, 0).invoke();
+                    }
+                    catch (_) {
+                        t = null;
+                    }
+                }
+                if (t && !t.isNull())
+                    hands.push(t);
             }
-            return out;
+            let head = null;
+            try {
+                const map = rig.field("head").value;
+                if (map && !map.isNull())
+                    head = map.field("rigTarget").value;
+            }
+            catch (_) { }
+            if (!head || head.isNull())
+                try {
+                    head = rig.method("get_head", 0).invoke();
+                }
+                catch (_) {
+                    head = null;
+                }
+            const t = getTransform(rig);
+            return { t: t && !t.isNull() ? t : null, hands, head };
         }
         function antiReportRefresh() {
             const rigs = [];
@@ -2205,13 +2320,14 @@ Il2Cpp.perform(() => {
                     const rig = all.get(i);
                     if (!rig || rig.isNull() || playerIsLocal(rig))
                         continue;
-                    const t = antiReportTargets(rig);
-                    if (t.length)
+                    const t = antiReportRigTargets(rig);
+                    if (t.t || t.hands.length || t.head)
                         rigs.push(t);
                 }
             }
             catch (_) { }
             antiReport.rigs = rigs;
+            return rigs.length;
         }
         // One leave, then quiet for a moment: the room is still being left for
         // a frame or two, and a second leave on the way out is what would take
@@ -2242,39 +2358,71 @@ Il2Cpp.perform(() => {
             if (!antiReport.on)
                 return;
             if (frameCount >= antiReport.nextScan) {
-                antiReport.nextScan = frameCount + 240;
+                // while no board is found, it is looked for again every half
+                // second: a room is joined before it is fully built, and a
+                // watch that stopped looking never found the board at all
+                antiReport.nextScan = frameCount + (antiReport.points.length ? 120 : 30);
                 console.log("[mods] anti report: " + antiReportScan() + " report button(s)");
             }
             const pts = antiReport.points;
             if (!pts.length)
                 return;
             if (frameCount >= antiReport.nextRigs) {
-                antiReport.nextRigs = frameCount + 30;
+                antiReport.nextRigs = frameCount + 20;
                 antiReportRefresh();
             }
-            const r2 = antiReport.radius * antiReport.radius;
-            for (const targets of antiReport.rigs) {
-                for (const t of targets) {
-                    let p;
-                    try {
-                        p = t.method("get_position").invoke();
-                    }
-                    catch (_) {
-                        continue;
-                    }
-                    if (!p || p.isNull())
-                        continue;
-                    const x = p.field("x").value, y = p.field("y").value, z = p.field("z").value;
-                    for (const q of pts) {
-                        const dx = x - q[0], dy = y - q[1], dz = z - q[2];
-                        const d2 = dx * dx + dy * dy + dz * dz;
-                        if (d2 > r2)
-                            continue;
-                        antiReportFire("A player is " + Math.sqrt(d2).toFixed(2) + "m from a report button - left");
+            const near = 2.5 + antiReport.reachBody;
+            for (const rig of antiReport.rigs) {
+                const chest = antiReportChest(rig);
+                const d = chest ? antiReportNearest(chest, pts) : 0;
+                // far from every board, with the chest known: nothing to read
+                if (chest && d > near)
+                    continue;
+                // a hand on the button
+                for (const t of rig.hands) {
+                    const p = antiReportPos(t);
+                    if (p && antiReportNearest(p, pts) <= antiReport.reachHand) {
+                        antiReportFire("A hand is at a report button - left");
                         return;
                     }
                 }
+                // a head over the board
+                if (rig.head) {
+                    const p = antiReportPos(rig.head);
+                    if (p && antiReportNearest(p, pts) <= antiReport.reachHead) {
+                        antiReportFire("A player is over a report button - left");
+                        return;
+                    }
+                }
+                // and anyone standing at the board
+                if (chest && d <= antiReport.reachBody) {
+                    antiReportFire("A player is " + d.toFixed(2) + "m from a report button - left");
+                    return;
+                }
             }
+        }
+        // What the watch is reading right now. This is what tells "the board
+        // was never found" apart from "the board was found and nobody came
+        // within reach", which are the two ways it used to look idle.
+        function antiReportInfo() {
+            if (!antiReport.on)
+                return "off";
+            if (!antiReport.points.length)
+                antiReportScan();
+            antiReportRefresh();
+            let best = 1e9;
+            for (const rig of antiReport.rigs) {
+                const chest = antiReportChest(rig);
+                if (!chest)
+                    continue;
+                const d = antiReportNearest(chest, antiReport.points);
+                if (d < best)
+                    best = d;
+            }
+            const msg = antiReport.points.length + " button(s), " + antiReport.rigs.length + " player(s)" +
+                (best < 1e9 ? ", nearest " + best.toFixed(2) + "m" : ", nobody near");
+            console.log("[mods] anti report: " + msg);
+            return msg;
         }
         function antiReportArm(stay) {
             const now = Date.now();
@@ -2315,7 +2463,7 @@ Il2Cpp.perform(() => {
             }
             const n = antiReportScan();
             console.log("[mods] anti report armed: " + n + " board point(s), " + hooked + " hook(s)");
-            sendNotification(n ? "Watching " + n + " report button(s)" : "No report button yet - still watching", n ? 4 : 8);
+            sendNotification(n ? "Watching " + n + " report button(s)" : "No button found yet - it keeps looking (see Report Watch Info)", n ? 4 : 8);
         }
         function antiReportDisarm() {
             antiReport.on = false;
@@ -2367,68 +2515,140 @@ Il2Cpp.perform(() => {
             });
         }
         // ---- what the title bar and the console call -------------------------
-        // One way out of the room, tried in the order the game itself leaves in:
-        //   1. NetworkSystem.ReturnToSinglePlayer is the call GT's own Disconnect
+        // Where each way out of the room is read, in the order it is tried:
+        //   0. NetworkSystem.ReturnToSinglePlayer - the call GT's own Disconnect
         //      makes. It leaves the room, closes the connection and drops the
         //      player back to the single-player menu.
+        //   1. the same call on the class, for a build whose instance is gone
+        //      but whose static is still there
         //   2. PhotonNetwork.LeaveRoom(false) asks Photon to leave without
         //      being kept on as an inactive player. LeaveRoom(true), which this
         //      button used to call, marks the player inactive in the room
-        //      instead of leaving it, which is why pressing it kept you in the
-        //      lobby.
+        //      instead of leaving it.
         //   3. LeaveRoom() with no argument, for a build whose overload takes
-        //      none.
+        //      none
         //   4. PhotonNetwork.Disconnect(), the whole connection, last resort.
-        function leaveRoomNow() {
-            const p = photonNet();
+        //
+        // The steps are tried one at a time, and the room is read again a
+        // moment later to see whether the step took. A call that answers
+        // without leaving is why the button and the watch only worked some of
+        // the time: the old code took the first answer as the leave. Whichever
+        // step takes, the rest are never sent.
+        const leave = { step: 0, at: 0, until: 0, why: "" };
+        function leaveInRoom() {
             try {
-                const ns = NetworkSystem;
-                if (ns) {
+                const p = photonNet();
+                if (p) {
                     try {
-                        ns.method("ReturnToSinglePlayer", 0).invoke();
-                        console.log("[Lilbobs] left: NetworkSystem.ReturnToSinglePlayer");
-                        return true;
+                        if (p.method("get_InRoom", 0).invoke())
+                            return true;
                     }
                     catch (_) { }
                 }
-                if (NetworkSystemClass) {
-                    try {
-                        NetworkSystemClass.method("ReturnToSinglePlayer", 0).invoke();
-                        console.log("[Lilbobs] left: NetworkSystem.ReturnToSinglePlayer (static)");
-                        return true;
-                    }
-                    catch (_) { }
-                }
-            }
-            catch (e) {
-                console.log("[Lilbobs] leave: ReturnToSinglePlayer: " + e);
-            }
-            if (!p)
-                return false;
-            for (const inactive of [false, true]) {
-                try {
-                    p.method("LeaveRoom", 1).invoke(inactive);
-                    console.log("[Lilbobs] left: PhotonNetwork.LeaveRoom(" + inactive + ")");
-                    return true;
-                }
-                catch (_) { }
-            }
-            try {
-                p.method("LeaveRoom", 0).invoke();
-                console.log("[Lilbobs] left: PhotonNetwork.LeaveRoom()");
-                return true;
             }
             catch (_) { }
             try {
+                return !!roomName();
+            }
+            catch (_) {
+                return false;
+            }
+        }
+        // Whether a leave is still being tried. The menu stays quiet while it
+        // is: it is the same transition, and it ends when the leave lands.
+        globalThis.__modsLeaveActive = () => !!leave.until;
+        function leaveStep() {
+            leave.at = Date.now();
+            const step = leave.step++;
+            if (step <= 0) {
+                try {
+                    if (NetworkSystem) {
+                        NetworkSystem.method("ReturnToSinglePlayer", 0).invoke();
+                        console.log("[Lilbobs] leave: NetworkSystem.ReturnToSinglePlayer");
+                        return;
+                    }
+                }
+                catch (e) {
+                    console.log("[Lilbobs] leave: ReturnToSinglePlayer: " + e);
+                }
+            }
+            if (step <= 1) {
+                try {
+                    if (NetworkSystemClass) {
+                        NetworkSystemClass.method("ReturnToSinglePlayer", 0).invoke();
+                        console.log("[Lilbobs] leave: ReturnToSinglePlayer (static)");
+                        return;
+                    }
+                }
+                catch (e) {
+                    console.log("[Lilbobs] leave: ReturnToSinglePlayer (static): " + e);
+                }
+            }
+            const p = photonNet();
+            if (!p)
+                return;
+            if (step <= 2) {
+                try {
+                    p.method("LeaveRoom", 1).invoke(false);
+                    console.log("[Lilbobs] leave: LeaveRoom(false)");
+                    return;
+                }
+                catch (e) {
+                    console.log("[Lilbobs] leave: LeaveRoom(false): " + e);
+                }
+            }
+            if (step <= 3) {
+                try {
+                    p.method("LeaveRoom", 0).invoke();
+                    console.log("[Lilbobs] leave: LeaveRoom()");
+                    return;
+                }
+                catch (e) {
+                    console.log("[Lilbobs] leave: LeaveRoom(): " + e);
+                }
+            }
+            try {
                 p.method("Disconnect", 0).invoke();
-                console.log("[Lilbobs] left: PhotonNetwork.Disconnect");
-                return true;
+                console.log("[Lilbobs] leave: Disconnect()");
             }
             catch (e) {
-                console.log("[Lilbobs] leave failed: " + e);
+                console.log("[Lilbobs] leave: Disconnect(): " + e);
             }
-            return false;
         }
+        // One leave at a time. It starts on the frame it is asked for, each
+        // frame after that reads the room again, and the next step is only
+        // tried while the room is still there. It gives up after six seconds
+        // rather than trying forever, and it says what happened either way.
+        function leaveStart(why) {
+            leave.why = why || "";
+            if (!leaveInRoom()) {
+                leave.until = 0;
+                return false;
+            }
+            leave.step = 0;
+            leave.at = 0;
+            leave.until = Date.now() + 4500;
+            leaveStep();
+            return true;
+        }
+        function leaveTick() {
+            if (!leave.until)
+                return;
+            const now = Date.now();
+            if (!leaveInRoom()) {
+                leave.until = 0;
+                sendNotification(leave.why || "Disconnected", false, 4);
+                return;
+            }
+            if (now > leave.until) {
+                leave.until = 0;
+                sendNotification("Could not leave - still in the room", false, 8);
+                return;
+            }
+            if (now - leave.at >= 700)
+                leaveStep();
+        }
+        globalThis.__modsLeaveTick = leaveTick;
         globalThis.lilbobs = {
             // The leave is handed to the next frame, which runs outside both the
             // menu's draw and the mods' own frame: leaving from inside the draw
@@ -2452,10 +2672,10 @@ Il2Cpp.perform(() => {
                         globalThis.__modsRoomReset && globalThis.__modsRoomReset();
                     }
                     catch (_) { }
-                    // the words go out before the leave: after it the scene
-                    // they are drawn in is the one being replaced
-                    sendNotification(why || "Disconnected", false, 4);
-                    const left = leaveRoomNow();
+                    // the leave is stepped and checked from here on, and it
+                    // says when it lands: a call that answers without
+                    // leaving is not taken as left
+                    const left = leaveStart(why);
                     if (!left) {
                         try {
                             globalThis.__menuLeaveCancel && globalThis.__menuLeaveCancel();
@@ -4439,7 +4659,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Board Watch",
                 isTogglable: true,
-                toolTip: "Leaves the lobby the moment another player's body or hand comes within 0.6 m of a report button, then switches itself off.",
+                toolTip: "Leaves the lobby the moment another player's body or hand comes within reach of a report button, then switches itself off.",
                 enableMethod: () => {
                     antiReportArm(false);
                 },
@@ -4451,7 +4671,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Anti Report",
                 isTogglable: true,
-                toolTip: "Leaves the lobby the moment anyone's body or hand comes within 0.6 m of a report button, drops any report sent from this client, and stays on through every lobby.",
+                toolTip: "Watches every other player's hands, head and chest against every report button in the room and leaves the moment one of them is at it. Stays armed through every lobby.",
                 enableMethod: () => {
                     antiReportArm(true);
                 },
@@ -4459,6 +4679,14 @@ Il2Cpp.perform(() => {
                     antiReportDisarm();
                 },
                 method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Report Watch Info",
+                isTogglable: false,
+                toolTip: "Says what the watch is reading right now: how many report buttons were found, how many players are watched, and how far the nearest one is. 'No button' means the board was not found; a distance over 1.1 m means nobody is at it.",
+                method: () => {
+                    sendNotification(antiReportInfo(), false, 10);
+                },
             }),
             new ButtonInfo({
                 buttonText: "Semi Anti Ban",
@@ -13058,6 +13286,13 @@ Il2Cpp.perform(() => {
             leaveQuietAt = 0;
             return false;
         }
+        // a leave that is still being tried is the same transition, and it
+        // ends when it lands (or gives up), not on a timer of its own
+        try {
+            if (globalThis.__modsLeaveActive && globalThis.__modsLeaveActive())
+                return true;
+        }
+        catch (_) { }
         let name = "";
         try {
             const rn = globalThis.__modsRoomName;
@@ -13084,6 +13319,17 @@ Il2Cpp.perform(() => {
         //
         // After a leave nothing runs until the game has landed: the lobby it
         // unloaded is what the mods and the rig lookups were holding.
+        //
+        // The leave is checked first, and even while everything else is quiet:
+        // the frames right after a leave are exactly when the room has to be
+        // read to see whether the step took, and which step to try next.
+        try {
+            if (globalThis.__modsLeaveTick)
+                globalThis.__modsLeaveTick();
+        }
+        catch (e) {
+            errOnce("leave", e);
+        }
         if (menuQuiet())
             return;
         try {

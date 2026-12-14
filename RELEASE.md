@@ -1,35 +1,43 @@
-Playing a song for the third time no longer crashes the app, and a song loads
-in a handful of frames instead of a second and a half. Download
-`lilbobsclient.js` below and load it with Frida.
+Anti Report now watches what a report is actually pressed with, and the leave
+it fires is checked instead of assumed. Download `lilbobsclient.js` below and
+load it with Frida.
 
-**Fixed: the crash on the third play.** A played track's clip was unpinned on
-the way out and left on the local AudioSource, so the collector was free to
-take it while it was still playing - and the next audio update died on the
-freed clip. That is why it went after a couple of sounds and not on the first:
-it took a collection to land on the clip that was being played. There is one
-release path now (`soundboardRelease`), and nothing else in the soundboard
-touches a clip's lifetime:
+**Why it only worked some of the time.** Two separate faults, both fixed:
 
-- the local source is stopped and its clip cleared,
-- the recorder is given a null clip, since a clip there outlives the track too,
-- only then are the track clip and the voice clip unpinned and destroyed,
-- a cancelled decode drops its clip the same way, and the voice clip's
-  replacement clears the recorder before the old one is let go.
+1. **It was watching the wrong point of a player.** The distance was taken
+   from the rig's own position, which sits on the **floor**. A report button
+   is about a metre above the floor, so the vertical gap alone was wider than
+   the 0.6 m reach - the watch could only fire if someone stood *on* the
+   board. It now reads, for every other player: both **hands** (a press is a
+   hand on the button, 0.6 m), the **head** (leaning over the board, 0.75 m),
+   and the **chest** (the rig lifted 1.25 m along its own up axis, 1.1 m for
+   standing at the board). The chest is read every frame; the hands and head
+   only for a player within 2.5 m of a button, so the frame is still one call
+   per player.
 
-**Faster: the load.** The block grows with the track instead of being fixed at
-16k: at most 64 blocks a pass, 16k to 64k samples each. A sound of a few
-seconds is now 3 or 4 frames (it was 20 or more), a minute of audio is about a
-second, and the most a frame does is a fraction of a millisecond, so the load
-is quicker without the stutter coming back.
+2. **The leave took any answer as a leave.** PUN answers a call whether or not
+   the room actually goes, and the old code returned on the first answer. The
+   leave is now stepped and read back: `ReturnToSinglePlayer`, then its static,
+   then `LeaveRoom(false)`, then `LeaveRoom()`, then `Disconnect()` - one at a
+   time, 700 ms apart, each only while the room is still there, giving up
+   after 4.5 s with a message instead of silently staying in the lobby.
+
+**Also in this fix**
+
+- The board is found four ways: the button component, the scoreboard rows, any
+  class this build names a report on, and any collider whose object says
+  report. It keeps looking every half second while none is found, instead of
+  stopping at one scan.
+- **Report Watch Info** (Safety tab) prints what the watch is reading right
+  now: buttons found, players watched, distance to the nearest. "No button"
+  means the board was never found; a distance over 1.1 m means nobody is at it.
+- The report hooks are unchanged: a report fired from this client is dropped,
+  and one that names you leaves.
 
 **Still in this build**
 
-- You hear the file itself, untouched, at a fixed 70%; the +/- buttons set the
-  level of the microphone, live, as each clip is written.
-- The levelling pass, the whole-track rewrite on a volume press and the
-  one-shot voice-clip rebuild are all gone.
-- The Kick Gun takes the host first and kicks on the frame it lands.
-- The disconnect quiet, the real leave, the anti report, the soundboard memory
-  fixes and the mod fixes from the earlier builds are all still in.
+- The third-play soundboard crash fix and the faster load from v1.6.8, the
+  mic-level Volume, the local file level, the Kick Gun, the disconnect quiet,
+  the real leave, the soundboard memory fixes and the mod fixes.
 
 Load it in Frida, then press the menu button as usual.
