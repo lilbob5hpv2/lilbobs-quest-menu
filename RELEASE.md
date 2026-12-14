@@ -524,3 +524,15 @@ with its own object, so the script goes at once and nothing is called but
 under a display name with a capital in it (`Lilbobsclient.js`), which is what
 renamed every download. The asset now goes up under the file's own name, so
 what you get is `lilbobsclient.js` again.
+
+
+**A clone whose renderers are off is a throw that does nothing.** The game
+switches a snowball's renderers off together with the snowball, and a clone
+carries that state: `SetActive` on the object switched the object on, but every
+`Renderer` inside it stayed off - so the snowball was there, flying, and
+invisible. That is exactly "I pull the trigger and nothing happens".
+
+`snowballShowRenderers` switches on every renderer on the clone and under it
+(`GetComponentsInChildren<Renderer>()`), and both clones go through it - the
+one taken from the hand and the one found by name. Nothing of the game's is
+called to do it: it is the same kind of call the menu already uses.

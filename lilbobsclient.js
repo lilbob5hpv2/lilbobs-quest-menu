@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.31";
+const CLIENT_VERSION = "1.11.32";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4278,6 +4278,26 @@ Il2Cpp.perform(() => {
                 return true;
             return snowballOwn(pos, vel);
         }
+        // The renderers the game switched off on the original are switched off
+        // on the clone as well, and a clone whose renderers are off is a
+        // snowball nobody sees - which is a throw that does nothing at all.
+        // Every renderer on the clone and under it is switched on here.
+        function snowballShowRenderers(go) {
+            if (!go || go.isNull())
+                return;
+            try {
+                const rs = go.method("GetComponentsInChildren", 0).inflate(Renderer).invoke();
+                const n = rs ? Number(rs.length) : 0;
+                for (let i = 0; i < n; i++) {
+                    const r = rs.get(i);
+                    if (r && !r.isNull())
+                        r.method("set_enabled", 1).invoke(true);
+                }
+            }
+            catch (e) {
+                errOnce("snowball renderers", e);
+            }
+        }
         // The game's own snowball, cloned: the object the rig holds for that
         // hand, switched on and then carried by the hand flight below. Its
         // throwable is taken off the clone, or that script puts it back in the
@@ -4294,6 +4314,9 @@ Il2Cpp.perform(() => {
                 if (!made || made.isNull())
                     return false;
                 made.method("SetActive", 1).invoke(true);
+                // the renderers came off with the original: without this the
+                // clone is there and nobody sees it
+                snowballShowRenderers(made);
                 try {
                     const c = snowballThrowableClass();
                     const t = c ? made.method("GetComponent", 0).inflate(c).invoke() : null;
@@ -4418,6 +4441,7 @@ Il2Cpp.perform(() => {
                 if (!made || made.isNull())
                     return false;
                 made.method("SetActive", 1).invoke(true);
+                snowballShowRenderers(made);
                 try {
                     const tr = getTransform(made);
                     tr.method("set_position").invoke(pos);
