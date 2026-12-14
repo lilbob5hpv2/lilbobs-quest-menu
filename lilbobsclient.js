@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.33";
+const CLIENT_VERSION = "1.11.34";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4060,8 +4060,8 @@ Il2Cpp.perform(() => {
                             if (!/Vector3/.test(first))
                                 continue;
                         }
-                        if (!out.some(o => o.name === m.name && o.parameterCount === m.parameterCount))
-                            out.push(m);
+                        if (!out.some(o => o.name === m.name && o.argc === m.parameterCount))
+                            out.push({ name: m.name, argc: m.parameterCount });
                     }
                     try {
                         k = k.parent;
@@ -4077,22 +4077,34 @@ Il2Cpp.perform(() => {
             // one argument first: that is the velocity alone, which is the
             // throw that can be aimed. The rest are tried after it, and a
             // throw with no velocity at all is the last of them
-            const rank = (m) => m.parameterCount === 1 ? 0 : m.parameterCount === 2 ? 1 : m.parameterCount === 3 ? 2 : 3;
+            const rank = (c) => c.argc === 1 ? 0 : c.argc === 2 ? 1 : c.argc === 3 ? 2 : 3;
             out.sort((a, b) => rank(a) - rank(b));
             snowball.throwCalls = out;
             console.log("[Lilbobs] snowball throw: " + (out.length
-                ? out.map(m => m.name + "/" + m.parameterCount).join(", ")
+                ? out.map(c => c.name + "/" + c.argc).join(", ")
                 : "none in this build"));
             return out;
         }
         function snowballGameOwnThrow(t, vel) {
-            for (const m of snowballThrowCalls(t)) {
+            for (const c of snowballThrowCalls(t)) {
+                // the call is bound to the snowball itself: a method taken off
+                // the class has no instance behind it, and the bridge refuses
+                // to invoke one - which is why the game's own throw never ran
+                let m = null;
                 try {
-                    if (m.parameterCount === 1)
+                    m = t.method(c.name, c.argc);
+                }
+                catch (_) {
+                    continue;
+                }
+                if (!m)
+                    continue;
+                try {
+                    if (c.argc === 1)
                         m.invoke(vel);
-                    else if (m.parameterCount === 2)
+                    else if (c.argc === 2)
                         m.invoke(vel, false);
-                    else if (m.parameterCount === 3)
+                    else if (c.argc === 3)
                         m.invoke(vel, false, false);
                     else
                         m.invoke();
@@ -4264,14 +4276,22 @@ Il2Cpp.perform(() => {
             sendNotification("Snowball power: " + snowball.power, false, 4);
             console.log("[Lilbobs] snowballs: power " + snowball.power);
         }
-        // One snowball, thrown, and nothing of the game's own is called to do
-        // it. The crash on the trigger was inside a game call this build does
-        // not answer the way the call expects - its throw method, its pool's
-        // launch and its event are all gone from this path. What is left is a
-        // clone of the game's own snowball - the object the rig holds, or the
-        // one the game loaded under that name - with a body and a velocity,
-        // and a ball of the client's only when neither can be found.
+        // One snowball, thrown. The game's own throw is tried first, called on
+        // the snowball in the hand: that is the call that sends the throw the
+        // whole room renders. It is bound to the snowball itself now - a call
+        // taken off the class has no instance behind it and the bridge refuses
+        // to invoke one, which is why the game's own throw never ran before.
+        // A build that answers none of that keeps the clone, then our ball.
         function snowballThrow(pos, vel) {
+            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            if (t) {
+                snowballShow(t, true);
+                if (snowballGameOwnThrow(t, vel)) {
+                    snowball.made++;
+                    snowball.gameThrows++;
+                    return true;
+                }
+            }
             if (snowballTemplateThrow(pos, vel))
                 return true;
             if (snowballClone(pos, vel))
@@ -4685,7 +4705,7 @@ Il2Cpp.perform(() => {
             const r = snowballOnHand(false), l = snowballOnHand(true);
             const calls = r ? snowballThrowCalls(r) : [];
             return "right " + (r ? "snowball" : "none") + ", left " + (l ? "snowball" : "none") +
-                ", throw " + (calls.length ? calls.map(m => m.name + "/" + m.parameterCount).join("+") : "NONE") +
+                ", throw " + (calls.length ? calls.map(c => c.name + "/" + c.argc).join("+") : "NONE") +
                 ", template " + (snowballTemplate(false) ? "yes" : "NONE") +
                 ", server " + snowball.netThrows +
                 ", event " + (snowball.eventCode === null ? "NONE" : snowball.eventCode) +
@@ -7759,20 +7779,32 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Spam",
                 isTogglable: true,
-                toolTip: "Hold the right trigger: a snowball is picked up into your right hand, the way grabbing one off the ground does it, and the game's own throw sends it when you let go - so everyone in the room sees it.",
+                toolTip: "Hold the right trigger: a snowball is picked up into your right hand, the way grabbing one off the ground does it, and another leaves it every Snowball Rate at Snowball Power while you hold - the game's own throw when it answers, the clone when it does not.",
                 method: () => {
-                    if (!rightTrigger)
+                    if (!rightTrigger || time < snowball.spamNext)
                         return;
+                    snowball.spamNext = time + snowball.spamEvery;
                     // the game's own pickup, not a throw of ours: the snowball
                     // in the hand is switched on with the game's own call, the
-                    // same one grabbing one from the ground makes. The release
-                    // is the game's own throw, which the game sends - that is
-                    // the server-sided snowball, and it needs no host.
+                    // same one grabbing one from the ground makes
                     try {
                         const t = snowballOnHand(false) ?? snowballOnHand(true);
                         if (!t)
                             return;
                         snowballShow(t, true);
+                    }
+                    catch (_) { }
+                    // and one leaves the palm, at the rate and the power the
+                    // menu shows: that is what those two buttons set
+                    try {
+                        const h = rightHandTransform;
+                        const p = posOf(h);
+                        if (!p)
+                            return;
+                        const from = [p.field("x").value, p.field("y").value, p.field("z").value];
+                        const f = h.method("get_forward").invoke();
+                        snowballThrow(from, [f.field("x").value * snowball.power,
+                            f.field("y").value * snowball.power + 3.0, f.field("z").value * snowball.power]);
                     }
                     catch (e) {
                         errOnce("snowball spam", e);

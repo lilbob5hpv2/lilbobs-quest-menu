@@ -548,3 +548,17 @@ by this client.
 That is the one route to a real server-sided snowball that exists in this game:
 the player throws it. A throw this client makes cannot be server-sided, and
 the game's own event for it is the thing that took your app down.
+
+
+**The game's own throw runs now: it was never really called.** The throw calls
+were collected off the **class**, and the bridge refuses to invoke an instance
+method taken off its class - there is no object behind it - so that call threw
+before it reached the game and every throw fell through to a clone. The calls
+are bound to the snowball in your hand now (`t.method(name, argc)`), so the
+game's own throw is what goes out, at the velocity the throw is.
+
+**Snowball Spam fires again, at the rate and the power you set.** Holding the
+right trigger picks a snowball up into the hand with the game's own call and
+sends one out of the palm every `Snowball Rate`, at `Snowball Power` - so those
+two buttons do what their labels say again. The pickup is the game's, the throw
+is the game's when it answers, and a clone only when it does not.
