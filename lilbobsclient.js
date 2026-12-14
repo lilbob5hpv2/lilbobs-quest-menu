@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.6";
+const CLIENT_VERSION = "1.8.7";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4721,7 +4721,7 @@ Il2Cpp.perform(() => {
         // launch and every few seconds after that, so it is still on after the
         // game is restarted - as far as anything that runs on this device can.
         const CosmeticsControllerClass = clsAny(AssemblyCSharp, "CosmeticsController");
-        const allCosmetics = { on: false, next: 0, saved: undefined, hooked: false, said: 0 };
+        const allCosmetics = { on: false, next: 0, saved: undefined, savedField: undefined, hooked: false, said: 0 };
         // the saved choice is applied once, on the first frame the game's
         // cosmetics controller exists - and only then is it called done
         let allCosmeticsBootDone = false;
@@ -4744,28 +4744,33 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return null;
         }
-        function cosmeticsUnlockedField(cc) {
-            for (const name of ["unlockedCosmetics", "unlockedItems", "unlocked"]) {
+        // A field on the controller: the instance's first, then the class's.
+        // allCosmetics is static on some builds and an instance field on
+        // others, and asking the wrong one alone answered nothing.
+        function cosmeticsField(cc, names, count) {
+            for (const name of names) {
                 try {
-                    const list = cc.field(name).value;
-                    if (list && !list.isNull() && list.method("get_Count", 0))
-                        return { name, list };
+                    const list = cc && !cc.isNull() ? cc.field(name).value : null;
+                    if (list && !list.isNull() && (!count || list.method("get_Count", 0).invoke() > 0))
+                        return { name, list, onClass: false };
+                }
+                catch (_) { }
+                try {
+                    const list = CosmeticsControllerClass ? CosmeticsControllerClass.field(name).value : null;
+                    if (list && !list.isNull() && (!count || list.method("get_Count", 0).invoke() > 0))
+                        return { name, list, onClass: true };
                 }
                 catch (_) { }
             }
             return null;
         }
+        function cosmeticsUnlockedField(cc) {
+            return cosmeticsField(cc, ["unlockedCosmetics", "unlockedItems", "unlocked"], true);
+        }
         // Every cosmetic this build knows, off the controller itself.
         function cosmeticsCatalogue(cc) {
-            for (const name of ["allCosmetics", "cosmetics", "allItems"]) {
-                try {
-                    const list = cc.field(name).value;
-                    if (list && !list.isNull() && list.method("get_Count", 0))
-                        return list;
-                }
-                catch (_) { }
-            }
-            return null;
+            const field = cosmeticsField(cc, ["allCosmetics", "cosmetics", "allItems"], true);
+            return field ? field.list : null;
         }
         // Every method the controller answers "is this unlocked" with, hooked to
         // answer yes: the wardrobe asks this for each item it draws, so the
@@ -4783,9 +4788,9 @@ Il2Cpp.perform(() => {
             let hooked = 0;
             try {
                 for (const m of CosmeticsControllerClass.methods) {
-                    if (!/is ?item ?unlocked|isunlocked|can ?try ?on|canwear|checkif/i.test(m.name))
+                    if (!/is ?item ?unlocked|isunlocked|can ?try ?on|canwear|checkif|in ?inventory/i.test(m.name))
                         continue;
-                    if (m.parameterCount > 1)
+                    if (m.parameterCount > 2)
                         continue;
                     try {
                         const orig = m.implementation;
@@ -4795,6 +4800,7 @@ Il2Cpp.perform(() => {
                             return orig.apply(this, args);
                         };
                         hooked++;
+                        console.log("[Lilbobs] all cosmetics: hooked " + m.name + " (" + m.parameterCount + " arg)");
                     }
                     catch (_) { }
                 }
@@ -4817,28 +4823,44 @@ Il2Cpp.perform(() => {
             const count = all.method("get_Count", 0).invoke();
             const field = cosmeticsUnlockedField(cc);
             if (field) {
-                // the list as it was is kept for switching it off, and the one
-                // the instance keeps is filled with everything - the field is an
-                // instance field, not a static one
-                if (allCosmetics.saved === undefined)
+                // The list it keeps is handed the catalogue itself: the whole
+                // catalogue is unlocked with one assignment. Copying item by
+                // item is what did nothing - a list of structs refuses a
+                // boxed item through the bridge, so every Add failed and the
+                // list stayed empty.
+                if (allCosmetics.saved === undefined || allCosmetics.savedField !== field.name) {
                     allCosmetics.saved = holdObj(field.list);
-                let list = null;
-                try {
-                    list = cc.field(field.name).value;
+                    allCosmetics.savedField = field.name;
                 }
-                catch (_) { }
-                if (list && !list.isNull()) {
+                let placed = false;
+                try {
+                    if (field.onClass)
+                        CosmeticsControllerClass.field(field.name).value = all;
+                    else
+                        cc.field(field.name).value = all;
+                    placed = true;
+                }
+                catch (e) {
+                    console.log("[Lilbobs] all cosmetics: assign " + field.name + ": " + e);
+                }
+                if (!placed) {
+                    // the assignment refused: the list is copied item by item
                     try {
-                        list.method("Clear", 0).invoke();
+                        field.list.method("Clear", 0).invoke();
                     }
                     catch (_) { }
+                    let added = 0;
                     for (let i = 0; i < count; i++) {
                         try {
-                            list.method("Add", 1).invoke(all.get(i));
+                            field.list.method("Add", 1).invoke(all.get(i));
+                            added++;
                         }
                         catch (_) { }
                     }
+                    console.log("[Lilbobs] all cosmetics: " + added + "/" + count + " added one by one");
                 }
+                console.log("[Lilbobs] all cosmetics: " + field.name + " -> the whole catalogue (" + count + ")" +
+                    (field.onClass ? " on the class" : " on the instance"));
             }
             else {
                 // no list to fill: each item is marked as unlocked instead
@@ -4849,7 +4871,8 @@ Il2Cpp.perform(() => {
                     catch (_) { }
                 }
             }
-            for (const name of ["UpdateWearableState", "UpdateCosmetics", "SaveCosmetics"]) {
+            for (const name of ["UpdateWearableState", "UpdateCosmetics", "SaveCosmetics", "UpdateWardrobe",
+                "LoadCosmetics", "RefreshCosmetics", "UpdateCosmetic"]) {
                 try {
                     cc.method(name, 0).invoke();
                 }
@@ -4869,7 +4892,10 @@ Il2Cpp.perform(() => {
             const field = cc ? cosmeticsUnlockedField(cc) : null;
             if (cc && field && allCosmetics.saved !== undefined) {
                 try {
-                    cc.field(field.name).value = allCosmetics.saved;
+                    if (field.onClass)
+                        CosmeticsControllerClass.field(field.name).value = allCosmetics.saved;
+                    else
+                        cc.field(field.name).value = allCosmetics.saved;
                 }
                 catch (_) { }
                 for (const name of ["UpdateWearableState", "UpdateCosmetics"]) {
@@ -4935,11 +4961,13 @@ Il2Cpp.perform(() => {
                     allCosmetics.on = true;
                     allCosmetics.next = 0;
                     allCosmeticsSave(true);
+                    console.log("[Lilbobs] all cosmetics: toggle on");
                     unlockAllHook(true);
                     return unlockAllCosmetics();
                 },
                 disable: () => {
                     allCosmetics.on = false;
+                    console.log("[Lilbobs] all cosmetics: toggle off");
                     allCosmeticsSave(false);
                     unlockAllRestore();
                 },

@@ -39,4 +39,20 @@ snowball.
 forced kick-out, the kick queue, the beam aim, the Tag Gun, the no-clip fly and
 the soundboard fixes.
 
+**Fixed: the cosmetics toggle did nothing.** Two things were wrong, both in
+the part that fills the game's list:
+
+- every item was copied into the unlocked list one at a time, and a list of
+  **structs refuses a boxed item** through the bridge: every `Add` failed and
+  the list stayed empty. The whole catalogue is now **handed over as the list
+  itself** - one assignment - with the item-by-item copy only as a fallback,
+- the catalogue was asked for on the **instance** only, and `allCosmetics` is
+  **static** on this build: it is asked for on the instance and then on the
+  class, and the Info button names which one answered.
+
+It also says what it did, and the log is the read-out: `[Lilbobs] all
+cosmetics: toggle on`, `hooked NAME (N arg)` for every unlock call it finds,
+`unlockedCosmetics -> the whole catalogue (N)` with `on the class` or `on the
+instance`, and the count on screen.
+
 Load it in Frida, then press the menu button as usual.
