@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.42";
+const CLIENT_VERSION = "1.11.43";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -7660,34 +7660,55 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Spam",
                 isTogglable: true,
-                toolTip: "Hold the right trigger: a snowball is picked up into your right hand, the way grabbing one off the ground does it, and the game throws it when you let go - so the whole room sees it.",
+                toolTip: "Hold the right trigger: a snowball is picked up into your right hand, and one leaves the palm forwards every Snowball Rate, at Snowball Power, while you hold - the game's own routes, so the room sees them.",
                 method: () => {
                     if (!rightTrigger) {
                         snowball.pressed = false;
                         return;
                     }
-                    // once per press, not on every frame: this call is the
-                    // game's own pickup, and calling it seventy times a second
-                    // used the game's snowballs up until none were left to
-                    // pick up at all
-                    if (snowball.pressed)
+                    // the pickup once per press, not on every frame: this is
+                    // the game's own pickup, and calling it seventy times a
+                    // second used the game's snowballs up until none were
+                    // left to pick up at all
+                    if (!snowball.pressed) {
+                        snowball.pressed = true;
+                        snowball.spamNext = 0;
+                        try {
+                            const t = snowballOnHand(false) ?? snowballOnHand(true);
+                            if (t)
+                                snowballShow(t, true);
+                        }
+                        catch (e) {
+                            errOnce("snowball spam", e);
+                        }
+                    }
+                    // and while the trigger holds, one leaves the palm
+                    // forwards, at the rate and the power the menu shows: the
+                    // hand's own forward, with a little lift, the way the
+                    // grip throw launches them
+                    if (time < snowball.spamNext)
                         return;
-                    snowball.pressed = true;
+                    snowball.spamNext = time + snowball.spamEvery;
                     try {
-                        const t = snowballOnHand(false) ?? snowballOnHand(true);
-                        if (!t)
+                        const h = rightHandTransform;
+                        const p = posOf(h);
+                        if (!p)
                             return;
-                        snowballShow(t, true);
+                        const from = [p.field("x").value, p.field("y").value, p.field("z").value];
+                        const f = h.method("get_forward").invoke();
+                        snowballThrow(from, [f.field("x").value * snowball.power,
+                            f.field("y").value * snowball.power + 2.0,
+                            f.field("z").value * snowball.power]);
                     }
                     catch (e) {
-                        errOnce("snowball spam", e);
+                        errOnce("snowball spam throw", e);
                     }
                 },
             }),
             new ButtonInfo({
                 buttonText: "Snowball Crotch Spam",
                 isTogglable: true,
-                toolTip: "Throws a snowball from your crotch, up and forward, every 0.3 s while this is on: the game's own projectile, seen by you.",
+                toolTip: "Throws a snowball from your crotch, up and forward, every Snowball Rate while this is on: the game's own routes, so the room sees them.",
                 enableMethod: () => {
                     snowball.on = true;
                     snowball.next = 0;

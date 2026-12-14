@@ -1,3 +1,13 @@
+**v1.11.43 - the spam launches them forwards.** Snowball Spam did two separate
+things before: it picked a snowball up into your right hand once per press,
+and then waited for the game to throw it when you let go - which meant the
+trigger held nothing but a pickup. Now the hold itself fires: one snowball
+leaves the right palm **forwards** - the hand's own forward, with a little
+lift, the same launch the grip throw uses - every Snowball Rate, at Snowball
+Power, for as long as the trigger holds. The pickup stays once per press, so
+the game's snowballs are not spent, and every throw goes out through the
+game's own routes from v1.11.42, so the room sees them.
+
 **v1.11.42 - why the room saw one snowball, and the fix.** The room rebuilds a
 throw into the pool slot that its **index** names. The pool route launched
 with a made-up index whenever the game's tracker did not hand one back, so
