@@ -1,36 +1,40 @@
-The whole cosmetic catalogue can be unlocked the way the game keeps it,
-saved across restarts. Download `lilbobsclient.js` below - **v1.8.2** - and
-load it with Frida. (v1.8.1 was published with a syntax error in the tab
-list and does not load: skip it.)
+Swapping map to map no longer hitches, leaving works from Virtual Stump, and
+there are real snowballs from the crotch and from a gun. Download
+`lilbobsclient.js` below - **v1.8.3** - and load it with Frida.
 
-**New: All Cosmetics (Server)** in the cosmetics category. It fills the list
-the game's own cosmetics controller keeps for the wardrobe and asks it to
-update:
+**Fixed: the hitch on a map change.** A map change is a scene load: every rig,
+the player and the objects the mods hold are rebuilt for it, and the mods read
+through that rebuild. The frame is now left alone for two seconds after a room
+change (`__modsMapQuiet`, set by `lobbyPause`), so nothing is read while the
+scene is being built. A leave has its own longer quiet; this is only for a room
+to room change.
 
-- the controller's whole catalogue is read from the game itself,
-- the **unlocked list is filled with every cosmetic** and the controller is
-  asked to update, exactly as it does when you buy one,
-- every "is this unlocked / can I wear it" call on the controller answers
-  **yes** while the toggle is on (and the real answer when it is off - the
-  hook is never reverted, since reverting a replaced body leaves the
-  trampoline it installed behind),
-- so the wardrobe shows everything owned and **other players see what you
-  wear**, because the game writes your worn set into your Photon player
-  properties itself.
+**Leaving Virtual Stump.** The leave used the network system's call only, and
+Virtual Stump does not answer it here. The computer's own
+`ReturnToSinglePlayer` is tried right after it (the same path GT uses to go back
+to the stump), and there is a **Leave to Stump** button in the same tab as
+Disconnect, so the way out is named where you look for it.
 
-**It is saved**, not lost on a restart: the choice goes into `PlayerPrefs`,
-and it is applied again on the first frame the controller exists in the next
-launch, then kept alive every five seconds (the game refills that list from
-your account after a join or a purchase).
+**New snowballs - the map's own, not a sound.** The winter map's snowballs are
+the game's own throwables. Nothing is guessed:
 
-**All Cosmetics Info** says whether the controller and its catalogue were
-found, how many cosmetics it knows, and whether the toggle is on, kept and
-saved - that line is what tells a build where the controller is named
-otherwise.
+- the class is resolved once, by name (`SnowballThrowable`, then `Snowball`,
+  then `GorillaThrowable`),
+- the prefab is an object of it **in the room** - a map without snowballs
+  answers none and the button says so,
+- a throw clones that object, places it, and launches it through the game's own
+  call when this build has one, with its rigidbody as the fallback,
+- **Snowball Crotch Spam**: throws from your crotch, up and forward, while it
+  is on, 0.3 s apart; **Snowball Gun**: grab and trigger with the right hand
+  throws one where you aim.
+- The oldest are let go past 24, and each throw is 0.3 s apart, so a spam
+  cannot pile them up until the map runs out of memory.
 
-**Honest about "server-sided":** nothing is sent to PlayFab, so the cosmetics
-are not unlocked *on your account* - that is a server operation a client mod
-cannot make. What this does is make the game treat every one of them as owned
-while the menu runs, and it applies itself again after the game is restarted.
+The Tap sound "Snowball Spam" (85) is still there - that is the sound, not a
+snowball.
+
+**Still in:** the cosmetics unlock and its saved choice, the report watch, the
+forced kick-out, the kick queue, the beam aim, the Tag Gun, the no-clip fly and
+the soundboard fixes.
 
 Load it in Frida, then press the menu button as usual.

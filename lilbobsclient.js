@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.2";
+const CLIENT_VERSION = "1.8.3";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3002,6 +3002,18 @@ Il2Cpp.perform(() => {
                 catch (e) {
                     console.log("[Lilbobs] leave: ReturnToSinglePlayer: " + e);
                 }
+                // the computer's own leave, which is the path Virtual Stump
+                // answers when the network system does not answer it here
+                try {
+                    if (GorillaComputer) {
+                        GorillaComputer.method("ReturnToSinglePlayer", 0).invoke();
+                        console.log("[Lilbobs] leave: GorillaComputer.ReturnToSinglePlayer");
+                        return;
+                    }
+                }
+                catch (e) {
+                    console.log("[Lilbobs] leave: GorillaComputer: " + e);
+                }
             }
             if (step <= 1) {
                 try {
@@ -3439,6 +3451,112 @@ Il2Cpp.perform(() => {
             }
             catch (_) { }
             noclip.detectOrig = undefined;
+        }
+        // ---- snowballs --------------------------------------------------------
+        // The winter map's snowballs are the game's own throwables. Nothing is
+        // guessed: the class is read by name out of the assembly, and the
+        // prefab is an object of it in the room - a map without snowballs
+        // answers none, and the buttons say so instead of throwing.
+        const snowball = { cls: undefined, prefab: null, on: false, next: 0, made: 0, last: [] };
+        function snowballClass() {
+            if (snowball.cls !== undefined)
+                return snowball.cls;
+            let found = null;
+            for (const name of ["SnowballThrowable", "Snowball", "GorillaThrowable"]) {
+                found = clsAny(AssemblyCSharp, name);
+                if (found)
+                    break;
+            }
+            snowball.cls = found;
+            console.log("[Lilbobs] snowball class: " + (found ? found.name : "none in this build"));
+            return found;
+        }
+        function snowballPrefab() {
+            if (snowball.prefab && liveUnity(snowball.prefab))
+                return snowball.prefab;
+            snowball.prefab = null;
+            const c = snowballClass();
+            if (!c)
+                return null;
+            try {
+                const all = Object.method("FindObjectsOfType").inflate(c).invoke();
+                for (let i = 0; i < all.length; i++) {
+                    const o = all.get(i);
+                    if (o && !o.isNull()) {
+                        snowball.prefab = holdObj(o);
+                        console.log("[Lilbobs] snowball prefab: " + all.length + " in the room");
+                        break;
+                    }
+                }
+            }
+            catch (_) { }
+            return snowball.prefab;
+        }
+        // One snowball at a place, thrown at a velocity: the prefab's object is
+        // cloned, and the clone's own launch is used when this build has one,
+        // with its rigidbody as the fallback.
+        function snowballThrow(pos, vel) {
+            const prefab = snowballPrefab();
+            if (!prefab)
+                return false;
+            try {
+                const go = prefab.method("get_gameObject").invoke();
+                if (!go || go.isNull())
+                    return false;
+                const made = Object.method("Instantiate", 1).invoke(go);
+                if (!made || made.isNull())
+                    return false;
+                getTransform(made).method("set_position").invoke(pos);
+                let launched = false;
+                for (const name of ["Launch", "Throw", "Shoot"]) {
+                    try {
+                        const m = snowball.cls.method(name, 3);
+                        if (!m)
+                            continue;
+                        m.invoke(made, vel, false, true);
+                        launched = true;
+                        break;
+                    }
+                    catch (_) { }
+                }
+                if (!launched) {
+                    const rb = made.method("GetComponent", 1).inflate(Rigidbody).invoke();
+                    if (rb && !rb.isNull())
+                        rb.method("set_velocity").invoke(vel);
+                }
+                // the oldest are let go, so a spam cannot pile them up until
+                // the map runs out of memory
+                snowball.last.push(made);
+                while (snowball.last.length > 24) {
+                    const old = snowball.last.shift();
+                    try {
+                        Destroy(old);
+                    }
+                    catch (_) { }
+                }
+                snowball.made++;
+                return true;
+            }
+            catch (e) {
+                console.log("[Lilbobs] snowball: " + e);
+                return false;
+            }
+        }
+        function snowballAim() {
+            try {
+                const gunData = renderGun();
+                const ray = gunData && gunData.ray;
+                const p = ray && !ray.isNull() ? ray.method("get_point").invoke() : null;
+                if (p && !p.isNull())
+                    return [p.field("x").value, p.field("y").value, p.field("z").value];
+            }
+            catch (_) { }
+            return null;
+        }
+        function snowballDirFrom(from, to, speed) {
+            const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
+            const len = Math.hypot(dx, dy, dz) || 1;
+            return [dx / len * speed, dy / len * speed + 2.0, dz / len * speed];
         }
         class ButtonInfo {
             constructor(config) {
@@ -5737,6 +5855,21 @@ Il2Cpp.perform(() => {
                 },
             }),
             new ButtonInfo({
+                buttonText: "Leave to Stump",
+                isTogglable: false,
+                toolTip: "Gets you out of whatever room you are in - Virtual Stump included - back to the stump, through the game's own leave, the computer's one if the network system's answers nothing.",
+                method: () => {
+                    try {
+                        if (!globalThis.lilbobs.disconnect("Back to the stump"))
+                            sendNotification("Not in a room", false, 8);
+                    }
+                    catch (e) {
+                        sendNotification("Leave failed - see the log", false, 8);
+                        console.log("[mods] leave to stump: " + e);
+                    }
+                },
+            }),
+            new ButtonInfo({
                 buttonText: "Reconnect",
                 isTogglable: false,
                 toolTip: "Leaves and rejoins the room you were in.",
@@ -6064,6 +6197,50 @@ Il2Cpp.perform(() => {
                         // 85 is the snowball tap, relayed by the server
                         broadcastTap(85);
                     }
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Snowball Crotch Spam",
+                isTogglable: true,
+                toolTip: "Throws the map's own snowballs from your crotch, up and forward, while this is on. Only a map that has snowballs has them.",
+                enableMethod: () => {
+                    snowball.on = true;
+                    snowball.next = 0;
+                    const prefab = snowballPrefab();
+                    sendNotification(prefab ? "Snowball spam on" : "Snowball spam on - no snowballs in this map", prefab ? 4 : 8);
+                },
+                disableMethod: () => {
+                    snowball.on = false;
+                    sendNotification("Snowball spam off");
+                },
+                method: () => {
+                    if (!snowball.on || time < snowball.next)
+                        return;
+                    snowball.next = time + 0.3;
+                    try {
+                        const p = posOf(bodyCollider);
+                        const f = getTransform(headCollider).method("get_forward").invoke();
+                        snowballThrow([p.field("x").value, p.field("y").value + 0.5, p.field("z").value],
+                            [f.field("x").value * 8, 7.0, f.field("z").value * 8]);
+                    }
+                    catch (_) { }
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Snowball Gun",
+                isTogglable: true,
+                toolTip: "Hold grab with the right hand and pull the trigger: a snowball is thrown from that hand where you aim. Only a map that has snowballs has them.",
+                method: () => {
+                    if (!rightGrab || !rightTrigger || time < snowball.next)
+                        return;
+                    snowball.next = time + 0.3;
+                    const aim = snowballAim();
+                    try {
+                        const p = posOf(rightHandTransform);
+                        const from = [p.field("x").value, p.field("y").value, p.field("z").value];
+                        snowballThrow(from, aim ? snowballDirFrom(from, aim, 18) : [0, 6, 0]);
+                    }
+                    catch (_) { }
                 },
             }),
             new ButtonInfo({
@@ -9217,6 +9394,12 @@ Il2Cpp.perform(() => {
                     if (nowMs === lastModFrameMs)
                         return;
                     lastModFrameMs = nowMs;
+                    // a map change is a scene load: the rigs, the player and
+                    // the objects the mods read are rebuilt for it, so nothing
+                    // runs for a moment after one. That is the hitch when
+                    // swapping map to map.
+                    if (Date.now() < mapQuietUntil)
+                        return;
                     // after a leave the lobby the mods were reading is gone:
                     // every mod, and every read of the rigs and the player, is
                     // skipped until the game has landed in the next scene. This
@@ -12722,7 +12905,20 @@ Il2Cpp.perform(() => {
     // of raising an error this script could catch. So the mods stop on the way
     // out, and start again one per frame in whichever room comes next.
     let lobbyRoom = null, lobbyMods = null;
+    // A map change is a scene load. Every rig, the player and the objects the
+    // mods hold are rebuilt for it, and the mods reading them through that is
+    // the hitch when you swap map to map. The frame is left alone for a moment
+    // after a room change - not a leave, which has its own quiet.
+    let mapQuietUntil = 0;
+    globalThis.__modsMapQuiet = (ms) => {
+        mapQuietUntil = Date.now() + (ms || 1500);
+    };
     function lobbyPause() {
+        // the scene is loading: nothing is read through the rebuild of the rigs
+        try {
+            globalThis.__modsMapQuiet && globalThis.__modsMapQuiet(2000);
+        }
+        catch (_) { }
         // the cached rigs, the gun target and the game handles all belonged to
         // the room that was just left, so the other block clears them and looks
         // them up again in the next room
