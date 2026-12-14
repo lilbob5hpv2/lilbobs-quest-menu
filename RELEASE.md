@@ -13,9 +13,10 @@ Now:
 - every class this build could carry a board on is asked: the button, the
   scoreboard, `GorillaScoreboardTotalUpdater`, `GorillaMetaReport`, and every
   class with "scoreboard" or "report" in its name - resolved **once**,
-- an object of one of them within a metre of **your own head or hands** is
-  dropped: that is a panel on you, not a board in the room, and watching it
-  is why the old point fired at random,
+- an object of one of them within **0.8 m of your own hands** is dropped: that
+  is a panel on you, not a board in the room, and watching it is why the old
+  point fired at random. Your head is not used for that - a board you are
+  standing at is often a metre from it.
 - a class that answers nothing twice is skipped, and every tenth scan all of
   them are asked again, so a board that appears once the room fills up is
   still found,

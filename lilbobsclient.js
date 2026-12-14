@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.8";
+const CLIENT_VERSION = "1.7.9";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2450,8 +2450,11 @@ Il2Cpp.perform(() => {
         // on your wrist was being watched instead of the board.
         function antiReportScan() {
             const pts = [];
+            // only the hands are used to recognise a panel on you: a board you
+            // are standing at is often a metre from your head, and dropping it
+            // there would lose the board exactly when it matters
             const mine = [];
-            for (const t of [headCollider ? getTransform(headCollider) : null, leftHandTransform, rightHandTransform]) {
+            for (const t of [leftHandTransform, rightHandTransform]) {
                 const p = antiReportPos(t);
                 if (p)
                     mine.push(p);
@@ -2459,7 +2462,7 @@ Il2Cpp.perform(() => {
             const onMe = (p) => {
                 for (const m of mine) {
                     const dx = p[0] - m[0], dy = p[1] - m[1], dz = p[2] - m[2];
-                    if (dx * dx + dy * dy + dz * dz < 1.44)
+                    if (dx * dx + dy * dy + dz * dz < 0.64)
                         return true;
                 }
                 return false;
