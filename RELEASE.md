@@ -287,3 +287,17 @@ dies when the beam cannot be drawn: with nothing aimed at, the ball goes where
 the hand points, so the trigger always throws one. Crash Gun kicks as host and
 throws a burst of snowballs at the aimed player when you are not, because
 closing a connection is the host's call.
+
+
+**Snowball Spam is on the right trigger.** Hold the trigger: a snowball is
+thrown from the right hand every 0.15 s, where you aim - or straight down the
+hand when the beam cannot be drawn. It used to broadcast hand tap 85, which is
+a sound and not a snowball at all.
+
+**A snowball is the game's own snowball now.** Every gun clones the snowball
+the rig holds for that hand (the rig's own throwable, then
+`SnowballMaker.rightHandInstance.snowballs`), switches it on, and takes the
+throwable script off the clone so nothing can pull it back into the hand - then
+the clone is carried by hand from frame to frame. What flies is that mesh, not
+a sphere of ours; the pooled projectile is tried next, and a white ball of the
+client's is the last resort only, when the build has no snowball to clone.
