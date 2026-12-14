@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.6.5";
+const CLIENT_VERSION = "1.6.6";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2342,6 +2342,13 @@ Il2Cpp.perform(() => {
             // rest of that frame still reads them. One frame later is 14 ms.
             disconnect: (why = "") => {
                 const job = () => {
+                    // The quiet starts before anything else: the frames after
+                    // this one read nothing but the menu itself until the game
+                    // has landed in the scene the leave loads.
+                    try {
+                        globalThis.__menuLeaveQuiet && globalThis.__menuLeaveQuiet();
+                    }
+                    catch (_) { }
                     try {
                         globalThis.__modsLobbyPause && globalThis.__modsLobbyPause();
                     }
@@ -2350,8 +2357,17 @@ Il2Cpp.perform(() => {
                         globalThis.__modsRoomReset && globalThis.__modsRoomReset();
                     }
                     catch (_) { }
+                    // the words go out before the leave: after it the scene
+                    // they are drawn in is the one being replaced
+                    sendNotification(why || "Disconnected", false, 4);
                     const left = leaveRoomNow();
-                    sendNotification(left ? (why || "Disconnected") : "Not in a room", false, left ? 4 : 8);
+                    if (!left) {
+                        try {
+                            globalThis.__menuLeaveCancel && globalThis.__menuLeaveCancel();
+                        }
+                        catch (_) { }
+                        sendNotification("Not in a room", false, 8);
+                    }
                     return left;
                 };
                 try {
@@ -7985,6 +8001,16 @@ Il2Cpp.perform(() => {
                     if (nowMs === lastModFrameMs)
                         return;
                     lastModFrameMs = nowMs;
+                    // after a leave the lobby the mods were reading is gone:
+                    // every mod, and every read of the rigs and the player, is
+                    // skipped until the game has landed in the next scene. This
+                    // is what took the app down when the leave was made while
+                    // the mods kept running through it.
+                    try {
+                        if (globalThis.__menuQuiet && globalThis.__menuQuiet())
+                            return;
+                    }
+                    catch (_) { }
                     // the crash report names the phase this frame was in
                     globalThis.__step = "input";
                     try {
@@ -12923,22 +12949,58 @@ Il2Cpp.perform(() => {
         }
     }
 
+    // ---- the quiet after a leave -------------------------------------------
+    // Leaving the room unloads the lobby scene: every rig, the player the mods
+    // hold and the objects they built go with it. Nothing this script does is
+    // run until the game has landed in the scene that comes next, because a
+    // step that reads one of those freed objects is what took the app down
+    // when the Disconnect button was pressed. The leave says how long it is
+    // quiet for; the room name going empty says when it is over.
+    let leaveQuietAt = 0;
+    globalThis.__menuLeaveQuiet = () => {
+        leaveQuietAt = Date.now();
+    };
+    // a leave that did not happen leaves nothing to be quiet about
+    globalThis.__menuLeaveCancel = () => {
+        leaveQuietAt = 0;
+    };
+    function menuQuiet() {
+        if (!leaveQuietAt)
+            return false;
+        const now = Date.now(), age = now - leaveQuietAt;
+        // a scene that never loads must not leave the menu switched off
+        if (age > 5000) {
+            leaveQuietAt = 0;
+            return false;
+        }
+        let name = "";
+        try {
+            const rn = globalThis.__modsRoomName;
+            name = rn ? rn() : "";
+        }
+        catch (_) { }
+        // The room is gone once its name is empty, and half a second after
+        // that the new scene has replaced what the leave freed. A name that is
+        // still there after a second is a leave that did not take: nothing was
+        // freed, so the menu comes back instead of waiting out the cap.
+        if (name === "" ? age > 700 : age > 1200) {
+            leaveQuietAt = 0;
+            return false;
+        }
+        return true;
+    }
+    globalThis.__menuQuiet = menuQuiet;
+
     let openDiagAt = 0, openCooldownUntil = 0, gestureOpened = false;
     function tick() {
         // Each step is guarded on its own. A throw in any of them used to leave
         // tick() on the spot, which also skipped opening, pointing and drawing,
         // so one bad call anywhere meant the menu never opened.
         //
-        // The queue goes first and on its own: the Disconnect button hands its
-        // leave over for this frame, and a throw in updateRig used to skip the
-        // queue behind it, which left that button doing nothing at all.
-        globalThis.__step = "main queue";
-        try {
-            runMainQueue();
-        }
-        catch (e) {
-            errOnce("main queue", e);
-        }
+        // After a leave nothing runs until the game has landed: the lobby it
+        // unloaded is what the mods and the rig lookups were holding.
+        if (menuQuiet())
+            return;
         try {
             const gf = globalThis.__modsGlobalsFrame;
             if (gf)
@@ -13164,6 +13226,17 @@ Il2Cpp.perform(() => {
         catch (e) {
             errOnce("ui", e);
         }
+        // The queue runs last. The Disconnect button hands its leave over for
+        // this frame, so the leave is the last thing this frame does and the
+        // quiet covers the frames after it. In the first slot it was skipped
+        // whenever the rig lookup threw, and the button did nothing at all.
+        globalThis.__step = "main queue";
+        try {
+            runMainQueue();
+        }
+        catch (e) {
+            errOnce("main queue", e);
+        }
     }
     let idleFrames = 0, fullPasses = 0, lastRenderedOpen = false, followUp = 0;
     const lastFull = { win: null, x: -1, y: -1 };
@@ -13329,6 +13402,10 @@ Il2Cpp.perform(() => {
     function lateAnchor() {
         const t0p = Date.now();
         try {
+            // nothing is anchored on the way out either: this runs from a
+            // render callback, which keeps firing while the lobby is unloaded
+            if (menuQuiet())
+                return;
             if (!menuOpen || !style.wrist)
                 return;
             globalThis.__step = "late anchor";

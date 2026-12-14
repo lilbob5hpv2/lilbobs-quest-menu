@@ -1,43 +1,37 @@
-The Disconnect button leaves the lobby for real now, and Anti Report takes you
-out the moment anyone comes near a report button or sends a report on you.
+Disconnect leaves the lobby and no longer takes the app down with it, and
+Anti Report takes you out the moment anyone comes near a report button.
 Download `lilbobsclient.js` below and load it with Frida.
 
-**Fixed: Disconnect did nothing.** The button asked Photon to leave with
-`LeaveRoom(true)`, which is the rejoin variant: it marks you inactive in the
-room instead of leaving it. The button now leaves the way the game does,
-`NetworkSystem.ReturnToSinglePlayer`, and falls back on `LeaveRoom(false)`,
-then `LeaveRoom()`, then `Disconnect()` on a build that has none of those. Every
-step is logged with the one that worked.
+**Fixed: the crash on Disconnect.** v1.6.5 made the button leave for real,
+and a real leave unloads the lobby scene: every rig, the player the mods hold
+and everything they built go with it. The mods kept running through those
+frames, the menu kept drawing, and the first mod that read a rig the game had
+just freed killed the app. Now the whole script goes quiet from the press until
+the game has landed in the next scene: the mods, the rig lookups, the menu and
+the wrist anchoring all stop, and the leave is the last thing the frame does
+instead of the first.
 
-**Fixed: the leave could wait forever.** The leave is handed to the next frame
-so it never runs inside the menu's own draw - doing that and closing the socket
-in the same frame is what crashed the app before. That queue was drained after
-the hand rig was looked up, so a throw in the rig lookup skipped the queue and
-the button silently did nothing. The queue now drains first, on its own.
+- The quiet ends when the room name goes empty and another 700 ms has passed,
+  which is the scene that replaced the lobby. It never runs past 1.2 s on a
+  leave that did not take, and never past 5 s at all, so a scene that hangs
+  cannot leave the menu switched off.
+- The mods were paused before the leave and are started again one per frame
+  once the quiet is over, as they are on any room change.
+- The notification is written before the leave, not after it.
+- Every step of the leave is still logged with the one that worked:
+  `[Lilbobs] left: NetworkSystem.ReturnToSinglePlayer`, then `LeaveRoom`,
+  then `LeaveRoom()`, then `Disconnect()`.
 
-**Fixed: Anti Report.** It only hooked this client's own report button, so it
-did nothing about anyone else reporting you. It now watches the room: every
-other player's body, head and both hands are read, and the frame one of them
-comes within 0.6 m of a report button the lobby is left. It reads the same
-report board the old Board Watch used, at half a metre more, and it stays armed
-through every lobby instead of switching itself off. A report fired from this
-client is still dropped, and one that names you leaves the room.
-
-**Board Watch** keeps its old behaviour - it watches the board and switches
-itself off after one leave - on the same watch, so the two cannot fight over
-the board.
+**Anti Report** (from v1.6.5) reads every other player's body, head and both
+hands and leaves the room when one of them comes within 0.6 m of a report
+button. It stays armed through every lobby, drops any report sent from this
+client, and leaves on a report that names you. Board Watch keeps its old
+behaviour - the board only, off after one leave - on the same watch.
 
 **Also in this build**
 
-- The leave stays one leave: a second one inside 4 seconds is dropped, since
-  the room is still being left for a frame or two.
-- A room change arms the watch again instead of scanning the board twice or
-  announcing it twice.
-- The report hooks are installed once; a room change used to hook `SendReport`
-  again on top of the hook already there.
-- The board is scanned every 3 seconds, not every 10, and the rig list every
-  30 frames, so a lobby with 10 players still reads 30 positions a frame.
-- The soundboard fixes from v1.6.4 and the mod fixes from v1.6.2 are all still
-  in.
+- The soundboard fixes from v1.6.4 are in: one buffer, decoded a block a frame.
+- The mod fixes from v1.6.2 are in: the frame driver, the class lookups, the
+  guns, the four ESP mods, Vibrate All, Ghost Monkey, the name tags.
 
 Load it in Frida, then press the menu button as usual.
