@@ -575,3 +575,10 @@ now:
   ground is, and the game throws it when you let go - server-sided,
 - a throw of the guns clones the game's snowball and touches nothing on the
   rig: the one in the hand is never switched, never thrown and never spent.
+
+
+**The pickup is once per press now, not once per frame.** The last build
+guarded the spam on the trigger but not on the press: the game's own pickup call
+ran on **every frame** the trigger was held - about seventy a second - and that
+is what used the game's snowballs up until none were left to pick up. It runs
+once when the trigger goes down, and not again until it is let go.

@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.35";
+const CLIENT_VERSION = "1.11.36";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3798,7 +3798,7 @@ Il2Cpp.perform(() => {
             eventCode: undefined, raiseOptions: undefined, sendOptions: undefined, netThrows: 0,
             // the two the user sets: seconds between two throws, and metres a
             // second a thrown snowball leaves the hand with
-            spamEvery: 0.15, power: 18,
+            spamEvery: 0.15, power: 18, pressed: false,
             // the game's own snowball, found by its object name
             template: undefined, templateAt: 0,
             on: false, next: 0, said: "",
@@ -7771,13 +7771,17 @@ Il2Cpp.perform(() => {
                 isTogglable: true,
                 toolTip: "Hold the right trigger: a snowball is picked up into your right hand, the way grabbing one off the ground does it, and the game throws it when you let go - so the whole room sees it.",
                 method: () => {
-                    if (!rightTrigger)
+                    if (!rightTrigger) {
+                        snowball.pressed = false;
                         return;
-                    // the game's own pickup, and nothing else: the snowball in
-                    // the hand is switched on with the game's own call, the
-                    // same one grabbing one from the ground makes. The release
-                    // is the game's own throw, which the game sends - the
-                    // server-sided snowball, and nothing this client makes.
+                    }
+                    // once per press, not on every frame: this call is the
+                    // game's own pickup, and calling it seventy times a second
+                    // used the game's snowballs up until none were left to
+                    // pick up at all
+                    if (snowball.pressed)
+                        return;
+                    snowball.pressed = true;
                     try {
                         const t = snowballOnHand(false) ?? snowballOnHand(true);
                         if (!t)
