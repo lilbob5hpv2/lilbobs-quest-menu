@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.20";
+const CLIENT_VERSION = "1.11.21";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4203,9 +4203,10 @@ Il2Cpp.perform(() => {
         }
         // One snowball, thrown: the game's own event first, so it is a real
         // server-sided snowball that the whole room renders. The game's own
-        // throw method next, when this build has one, then the game's snowball
-        // cloned, then its pooled projectile, and a ball of the client's only
-        // when there is nothing of the game's to throw at all.
+        // throw method next, when this build has one, then the game's own
+        // projectile out of its pool - a snowball with the game's own mesh and
+        // the game's own flight - then the game's snowball cloned, and a ball
+        // of the client's only when there is nothing of the game's left.
         function snowballThrow(pos, vel) {
             const t = snowballOnHand(false) ?? snowballOnHand(true);
             if (t) {
@@ -4222,9 +4223,9 @@ Il2Cpp.perform(() => {
                     return true;
                 }
             }
-            if (snowballClone(pos, vel))
-                return true;
             if (snowballGameThrow(pos, vel))
+                return true;
+            if (snowballClone(pos, vel))
                 return true;
             return snowballOwn(pos, vel);
         }
@@ -4269,6 +4270,16 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
+        // A null pointer, not JS null: a native call that wants a pointer
+        // rejects a JS null outright, and the call never happens.
+        const SNOWBALL_NULL = (() => {
+            try {
+                return ptr(0);
+            }
+            catch (_) {
+                return null;
+            }
+        })();
         // The game's own pool makes its projectile and the projectile launches
         // itself - position, velocity, owner, two switches, index, scale,
         // override the colour, white.
@@ -4301,7 +4312,11 @@ Il2Cpp.perform(() => {
                 const p = go && !go.isNull()
                     ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
                 if (launch && p && !p.isNull()) {
-                    launch.invoke(pos, vel, null, false, false, snowball.made,
+                    // the owner is a null pointer, not JS null: a null handed
+                    // to a native call that wants a pointer is rejected by
+                    // Frida itself, and the throw never happened - which is
+                    // why the game's own projectile never appeared
+                    launch.invoke(pos, vel, SNOWBALL_NULL, false, false, snowball.made,
                         snowballFun.big ? 4 : 1, true, [255, 255, 255, 255]);
                     snowball.made++;
                     return true;

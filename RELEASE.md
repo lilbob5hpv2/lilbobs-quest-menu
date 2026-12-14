@@ -392,3 +392,17 @@ use in their own label:
 
 The label reads `Snowball Rate: 0.15s` / `Snowball Power: 25`, and a
 notification repeats it, so the setting is readable without opening anything.
+
+
+**The game's own projectile never launched: a JS `null` was handed to a native
+call.** `SlingshotProjectile.Launch` takes the owner as a `NetPlayer`, and a
+plain `null` for a pointer parameter is rejected by Frida itself - the call
+threw before it did anything, so the pool made a snowball on every throw and
+it was never launched. Every throw then fell through to a ball of the client's,
+which is the white ball you saw. The owner is a real null pointer now
+(`ptr(0)`), which is the same "no owner" the game's own local launch uses.
+
+The order is the game's own first, too: its throw event, its throw method, its
+pooled projectile - the game's own mesh with the game's own flight - and only
+then its snowball cloned, and the client's own ball last. Nothing of the
+client's is thrown while any of the game's answers.
