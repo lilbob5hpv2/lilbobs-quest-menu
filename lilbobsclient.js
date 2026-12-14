@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.7.5";
+const CLIENT_VERSION = "1.7.6";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1837,15 +1837,45 @@ Il2Cpp.perform(() => {
             // per tag - a full flush of every networked view - and the Tag Gun
             // holds its trigger, so the game was doing all of that twice a
             // second while you played. That is the lag.
+            // A tag on someone already within tag range needs no move at all:
+            // the master's range check passes on the rig where it stands, so
+            // nothing is flushed. Only a far target is tagged by moving the
+            // rig under it, which is the one case that costs a flush.
+            let reported = false;
+            const targetPosition = posOf(rig);
+            const myPosition = posOf(LocalRig);
+            let close = false;
+            try {
+                const dx = myPosition.field("x").value - targetPosition.field("x").value;
+                const dy = myPosition.field("y").value - targetPosition.field("y").value;
+                const dz = myPosition.field("z").value - targetPosition.field("z").value;
+                close = dx * dx + dy * dy + dz * dz < 9;
+            }
+            catch (_) { }
+            if (close) {
+                try {
+                    GameMode.method("ReportTag", 1).invoke(netPlayer);
+                    reported = true;
+                }
+                catch (_) { }
+                if (!reported)
+                    for (const name of gameModeRPCNames(/report ?tag/i)) {
+                        if (sendGameModeRPC(name, [netPlayer])) {
+                            reported = true;
+                            break;
+                        }
+                    }
+                if (reported)
+                    tagLookUntil = time + TAG_LOOK_SECS;
+                return reported;
+            }
             let wasEnabled = true;
             try {
                 wasEnabled = LocalRig.method("get_enabled").invoke();
             }
             catch (_) { }
-            let reported = false;
             try {
                 LocalRig.method("set_enabled").invoke(false);
-                const targetPosition = posOf(rig);
                 getTransform(LocalRig).method("set_position").invoke([
                     targetPosition.field("x").value,
                     targetPosition.field("y").value - 0.25,

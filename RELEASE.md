@@ -5,10 +5,10 @@ found again. Download `lilbobsclient.js` below and load it with Frida.
 **Fixed: the Tag Gun lag.** Every tag moved your networked rig under the
 target and then flushed **every networked view three times** (`RunViewUpdate`)
 with `SendAllOutgoingCommands` two or three more times around it - and the gun
-repeats twice a second while the trigger is held. That is the lag. Now a tag
-flushes **once** for the move and once for the restore, with no extra sends.
-**Tag All** tags **one player a frame** instead of all of them in one frame,
-which was a run of those flushes back to back.
+repeats twice a second while the trigger is held. That is the lag. Now a tag on
+someone **already within tag range moves nothing and flushes nothing**; a far
+target is the only case that moves the rig, and that flushes once each way.
+**Tag All** tags **one player a frame** instead of all of them in one frame.
 
 **Fixed: the Tag Gun finding nobody.** Two guns bailed out when the beam hit
 nothing (`if (!ray) return`) before the aim was ever read, so a beam that hit
