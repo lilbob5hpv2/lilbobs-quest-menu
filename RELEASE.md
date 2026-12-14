@@ -511,3 +511,10 @@ and the throw itself no longer calls into the game at all: its throw method,
 its pool and its event are all off that path, so what a trigger does is clone
 the game's own snowball - the object in the hand, or the one the game loaded
 under that name - give it a body and a velocity, and nothing else.
+
+
+**The clone's throwable script is taken off on every throw as well.** That
+script's authority call (`SetSizeLevelAuthority`) is a network call, and it was
+made once per clone - on the trigger, at seven a second. The clone comes on
+with its own object, so the script goes at once and nothing is called but
+`Instantiate`, `SetActive`, the position and the velocity.
