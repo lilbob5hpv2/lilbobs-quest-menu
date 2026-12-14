@@ -103,4 +103,15 @@ without the host, and nothing in a client mod can change that. The kick
 queue asks for the host and says which step answered (`Kick: NAME closed`,
 `refused`, or `no host`), and everything above is fully usable without it.
 
+**New: the Suggested tab**, first in the menu. It is built from the switches
+that are already in the other tabs, **by name** - the same entry, not a second
+copy of it, so a switch is on in both places at once and off in both:
+
+Anti Report, Board Watch, Anti Ban (Host), Joystick Fly, Noclip Joystick Fly,
+Long Arms, Speed Boost, Fly, Noclip Fly, Trigger Fly, Noclip Trigger Fly,
+Iron Man, Noclip Iron Man, Gravity: Low, Ender Pearl, Disconnect.
+
+Anything a tab can do, this one can: the list is read after every tab is
+built, and a name that no tab carries is simply skipped.
+
 Load it in Frida, then press the menu button as usual.

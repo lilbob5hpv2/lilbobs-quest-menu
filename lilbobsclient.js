@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.10.0";
+const CLIENT_VERSION = "1.10.1";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -251,7 +251,7 @@ const HAND_MEMBERS = [
     ["leftControllerTransform", "rightControllerTransform"],
 ];
 function ref(v) { return { v }; }
-const MOD_TABS = ["Movement", "Fun", "Tag", "Rig", "Visual", "FPS", "OP", "Master", "Safety", "Troll", "ESP", "Sound", "Computer"].map(title => ({ title, mods: [] }));
+const MOD_TABS = ["Suggested", "Movement", "Fun", "Tag", "Rig", "Visual", "FPS", "OP", "Master", "Safety", "Troll", "ESP", "Sound", "Computer"].map(title => ({ title, mods: [] }));
 // ---- Computer tab state (written by the GT mod block, read by drawMenu) ----
 const CI = {
     roomInput: { v: "" }, // text the user is typing for room join
@@ -9653,6 +9653,48 @@ Il2Cpp.perform(() => {
         for (const [title, list] of CATEGORIES)
             for (const b of list.filter(Boolean))
                 registerMod(title, b);
+        // ---- Suggested: the switches every lobby needs -------------------------
+        // Built from the entries that are already in the other tabs, by name,
+        // and the same entry is put in this one - one switch, not a second
+        // copy of it, so it is on in both places at once and off in both.
+        const SUGGESTED = [
+            "Anti Report",
+            "Board Watch",
+            "Anti Ban (Host)",
+            "Joystick Fly",
+            "Noclip Joystick Fly",
+            "Long Arms",
+            "Speed Boost",
+            "Fly",
+            "Noclip Fly",
+            "Trigger Fly",
+            "Noclip Trigger Fly",
+            "Iron Man",
+            "Noclip Iron Man",
+            "Gravity: Low",
+            "Ender Pearl",
+            "Disconnect",
+        ];
+        (() => {
+            const tab = MOD_TABS.find(t => t.title === "Suggested");
+            if (!tab)
+                return;
+            for (const name of SUGGESTED) {
+                for (const other of MOD_TABS) {
+                    if (other === tab)
+                        continue;
+                    const entry = other.mods.find(m => m.name === name);
+                    if (entry) {
+                        tab.mods.push(entry);
+                        break;
+                    }
+                }
+            }
+            for (const e of tab.mods)
+                if (!e.tip)
+                    e.tip = "One of the switches every lobby needs.";
+            console.log("[mods] suggested: " + tab.mods.length + " mod(s) from the other tabs");
+        })();
         // The fixed soundboard rows stay; the file rows are rebuilt per page.
         function rebuildSoundboard() {
             const tab = MOD_TABS.find(t => t.title === "Sound");
