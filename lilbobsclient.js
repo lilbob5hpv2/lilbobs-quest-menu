@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.23";
+const CLIENT_VERSION = "1.11.24";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4340,6 +4340,23 @@ Il2Cpp.perform(() => {
                 return null;
             }
         })();
+        // The pool has more than one `Instantiate` that takes two arguments -
+        // one for an object prefab and one for a prefab hash - and picking by
+        // the count alone hands the hash to the one that wants a pointer. The
+        // hash's own overload is asked for by its parameter types first.
+        function snowballPoolMake(pool, hash, activate) {
+            let m = null;
+            try {
+                m = pool.method("Instantiate", 2).overload("System.Int32", "System.Boolean");
+            }
+            catch (_) { }
+            if (!m)
+                try {
+                    m = pool.method("Instantiate", 2);
+                }
+                catch (_) { }
+            return m ? m.invoke(hash, activate) : null;
+        }
         // The game's own pool makes its projectile and the projectile launches
         // itself - position, velocity, owner, two switches, index, scale,
         // override the colour, white.
@@ -4368,7 +4385,7 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
                 const pool = launch ? snowballStatic(pools, "instance", "get_instance") : null;
-                const go = pool ? pool.method("Instantiate", 2).invoke(snowball.hash, true) : null;
+                const go = pool ? snowballPoolMake(pool, snowball.hash, true) : null;
                 const p = go && !go.isNull()
                     ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
                 if (launch && p && !p.isNull()) {

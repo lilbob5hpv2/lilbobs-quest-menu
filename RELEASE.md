@@ -423,3 +423,11 @@ snowball either way.
 this file's, so the lint pass read it as an undefined name and failed the
 `check` job while the release passed. Reaching it as `globalThis.ptr(0)` keeps
 the same value and stops a false failure in the check.
+
+
+**The pool's `Instantiate` is picked by its parameter types.** `ObjectPools` has
+two of them that take two arguments - one for an object prefab, one for a
+prefab hash - and picking by the count alone hands the hash to the one that
+wants a pointer. The hash's own overload is asked for by name
+(`overload("System.Int32", "System.Boolean")`) and the plain two-argument call
+is only the fallback.
