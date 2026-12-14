@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.8.9";
+const CLIENT_VERSION = "1.9.0";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -646,6 +646,13 @@ Il2Cpp.perform(() => {
         const GorillaParentClass = cls(AssemblyCSharp, "GorillaParent");
         const NetworkSystemClass = cls(AssemblyCSharp, "NetworkSystem");
         const GorillaReportButton = cls(AssemblyCSharp, "GorillaReportButton");
+        // The scoreboard: every line holds a player and the buttons that report
+        // that player. This is where the report buttons in this build are, and
+        // the buttons for you are the ones on YOUR line.
+        const ScoreboardUpdaterClass = clsAny(AssemblyCSharp, "GorillaScoreboardTotalUpdater");
+        // The client that dispatches incoming Photon events: a report press is
+        // an event (RPC_PlayHandTap with hand tap 67), so it is on the wire.
+        const LoadBalancingClientClass = clsAny(PhotonUnityNetworking, "Photon.Realtime.LoadBalancingClient");
         const FreeHoverboardManager = get(() => cls(AssemblyCSharp, "FreeHoverboardManager").method("get_instance").invoke(), "FreeHoverboardManager");
         const GameMode = cls(AssemblyCSharp, "GorillaGameModes.GameMode");
         const FriendshipGroupDetection = get(() => cls(AssemblyCSharp, "GorillaTagScripts.FriendshipGroupDetection").method("get_Instance").invoke(), "FriendshipGroupDetection");
@@ -2475,56 +2482,84 @@ Il2Cpp.perform(() => {
             }
             return antiReport.moving[key] ? null : p;
         }
+        // The buttons that report YOU: the game keeps one line per player on
+        // the scoreboard, and each line carries the buttons that report that
+        // player - so the ones for you are on your own line, read off the
+        // player id. That is where the game puts them, and scanning the scene
+        // for any object named for a report never found them (the button class
+        // has no instances before the scoreboard is built).
         function antiReportScan() {
             const pts = [];
-            // only the hands are used to recognise a panel on you: a board you
-            // are standing at is often a metre from your head, and dropping it
-            // there would lose the board exactly when it matters
-            const mine = [];
-            for (const t of [leftHandTransform, rightHandTransform]) {
-                const p = antiReportPos(t);
-                if (p)
-                    mine.push(p);
+            let lines = null;
+            try {
+                if (ScoreboardUpdaterClass)
+                    lines = ScoreboardUpdaterClass.field("allScoreboardLines").value;
             }
-            const onMe = (p) => {
-                for (const m of mine) {
-                    const dx = p[0] - m[0], dy = p[1] - m[1], dz = p[2] - m[2];
-                    if (dx * dx + dy * dy + dz * dz < 0.64)
-                        return true;
+            catch (_) { }
+            if (!lines || lines.isNull()) {
+                if (!antiReport.misses["board"]) {
+                    antiReport.misses["board"] = 1;
+                    console.log("[mods] anti report: no scoreboard list in this build");
                 }
-                return false;
-            };
-            const push = (p) => {
-                if (!p || onMe(p))
-                    return;
-                for (const q of pts)
-                    if (Math.abs(q[0] - p[0]) < 0.05 && Math.abs(q[1] - p[1]) < 0.05 && Math.abs(q[2] - p[2]) < 0.05)
-                        return;
-                pts.push(p);
-            };
-            for (const klass of antiReportClasses()) {
-                const name = klass.name;
-                if ((antiReport.misses[name] || 0) >= 2)
-                    continue;
+                antiReport.points = pts;
+                return 0;
+            }
+            let mine = "";
+            try {
+                const np = PhotonNetwork.method("get_LocalPlayer").invoke();
+                mine = np && !np.isNull() ? String(np.method("get_UserId").invoke()) : "";
+            }
+            catch (_) { }
+            let count = 0;
+            try {
+                count = Number(lines.method("get_Count", 0).invoke());
+            }
+            catch (_) {
+                count = 0;
+            }
+            let linesCount = 0, myLines = 0;
+            for (let i = 0; i < count; i++) {
+                let line = null;
                 try {
-                    const all = Object.method("FindObjectsOfType").inflate(klass).invoke();
-                    if (!all.length)
-                        antiReport.misses[name] = (antiReport.misses[name] || 0) + 1;
-                    else if (!antiReport.misses["seen:" + name]) {
-                        antiReport.misses["seen:" + name] = 1;
-                        console.log("[mods] anti report: " + name + " -> " + all.length + " object(s)");
-                    }
-                    for (let i = 0; i < all.length; i++)
-                        push(antiReportStatic(all.get(i)));
+                    line = lines.method("get_Item", 1).invoke(i);
                 }
                 catch (_) {
-                    antiReport.misses[name] = 2;
+                    continue;
+                }
+                if (!line || line.isNull())
+                    continue;
+                linesCount++;
+                let lineId = "";
+                try {
+                    const lp = line.field("linePlayer").value;
+                    lineId = lp && !lp.isNull() ? String(lp.method("get_UserId").invoke()) : "";
+                }
+                catch (_) { }
+                if (!mine || lineId !== mine)
+                    continue;
+                myLines++;
+                for (const name of ["reportButton", "cheatingButton", "hateSpeechButton", "toxicityButton",
+                    "cancelButton", "muteButton"]) {
+                    try {
+                        const b = line.field(name).value;
+                        if (!b || b.isNull())
+                            continue;
+                        const p = antiReportPos(getTransform(b));
+                        if (p)
+                            pts.push(p);
+                    }
+                    catch (_) { }
                 }
             }
             antiReport.points = pts;
+            const key = linesCount + ":" + myLines;
+            if (!antiReport.misses["said"] || antiReport.misses["said"] !== key) {
+                antiReport.misses["said"] = key;
+                console.log("[mods] anti report: " + linesCount + " scoreboard line(s), " + myLines +
+                    " yours, " + pts.length + " button(s)");
+            }
             if (pts.length)
-                console.log("[mods] anti report: " + pts.length + " board point(s), first at " +
-                    pts[0].map(v => v.toFixed(1)).join(", "));
+                console.log("[mods] anti report: first button at " + pts[0].map(v => v.toFixed(1)).join(", "));
             return pts.length;
         }
         // The transforms a report is pressed from: both hands, the head, and

@@ -67,4 +67,17 @@ until the watch has seen the room twice (about six seconds).
 **0.35 m**, a head over the button **0.45 m**, a chest **0.5 m**. A press is
 inside that; someone standing at the board is not.
 
+**Fixed: the report watch found the wrong buttons.** The report buttons are
+not loose objects in the scene - the game keeps **one line per player on the
+scoreboard**, and each line carries the buttons that report that player. The
+buttons for you are the ones on **your own line**, read off your player id.
+That is exactly where the game's own menu looks, and it is why every scan for
+an object named for a report found nothing (the button class has no instances
+until the scoreboard is built).
+
+The log now names it: `[mods] anti report: N scoreboard line(s), M yours,
+K button(s)` and the first button's position, once whenever the numbers change.
+`0 yours` means the scoreboard has lines but none is yours; `no scoreboard
+list in this build` means the updater was not found.
+
 Load it in Frida, then press the menu button as usual.
