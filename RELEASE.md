@@ -588,3 +588,28 @@ once when the trigger goes down, and not again until it is let go.
 threw from your chest (`headCollider`) - a snowball from the wrong place, and
 not where the beam comes from. Both throw from the right hand now, which is
 where the Snowball Gun, the spam's pickup and the beam already were.
+
+
+**From the log: the maker has no `snowballs` field, and the scene has five
+throwables.** Two of its lines named the problem exactly:
+
+- `snowball maker: couldn't find non-static field snowballs in hierarchy of
+  class SnowballMaker` - the maker's own storage is not called `snowballs` on
+  this build, so every path through it threw, and the rig's dock answered
+  nothing either,
+- `snowballs: 5 throwable(s) in the scene` - `SnowballThrowable` and the
+  include-inactive finder both work.
+
+So a throw was cloning the **first** of those five, which is not the one in
+your hand: the five are one per rig plus the templates. It now takes the one
+**nearest the right hand**, and the maker is asked without an error
+(`tryField`).
+
+**The renderer walk skipped inactive children.** `GetComponentsInChildren`
+without its bool leaves out every renderer on a child the game switched off,
+and that is exactly where a snowball's mesh sits, so a clone came out with
+everything still off. It passes `true` now, with the plain walk as fallback.
+
+**The anti-report noise in the log is gone too.** The board was walked every
+3.5 s, and its line printed on every walk even when the count had not changed:
+the walk is every 10 s, and the line only prints when the count changes.

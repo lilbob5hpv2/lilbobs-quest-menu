@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.37";
+const CLIENT_VERSION = "1.11.38";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2849,13 +2849,20 @@ Il2Cpp.perform(() => {
                 // the board is looked for every three seconds: the scan asks
                 // one class at a time and keeps what answered, so this is one
                 // walk of the scene, not ten
-                antiReport.nextScan = frameCount + 300;
+                // the board is looked for every ten seconds: the log showed the
+                // walk repeated every three and a half, and its line repeating
+                // on every walk for a count that had not changed
+                antiReport.nextScan = frameCount + 900;
                 // every tenth scan every class is asked again, so a board that
                 // only appears once the room fills up is still found
                 antiReport.scans = (antiReport.scans || 0) + 1;
                 if (antiReport.scans % 10 === 0)
                     antiReport.misses = {};
-                console.log("[mods] anti report: " + antiReportScan() + " report button(s)");
+                const found = antiReportScan();
+                if (antiReport.said !== found) {
+                    antiReport.said = found;
+                    console.log("[mods] anti report: " + found + " report button(s)");
+                }
             }
             if (!antiReport.points.length)
                 return false;
@@ -3932,9 +3939,17 @@ Il2Cpp.perform(() => {
             if (!maker)
                 return snowballFirstThrowable();
             try {
-                const list = maker.field("snowballs").value;
+                // the maker's own storage is not called snowballs on every
+                // build - the log said so: "couldn't find non-static field
+                // snowballs in hierarchy of class SnowballMaker" - so it is
+                // asked for without an error, and the scene's own throwables
+                // answer when the maker has none
+                const f = maker.tryField("snowballs");
+                if (!f)
+                    return snowballFirstThrowable();
+                const list = f.value;
                 if (!list || list.isNull())
-                    return null;
+                    return snowballFirstThrowable();
                 const n = Number(list.length);
                 for (let i = 0; i < n; i++) {
                     const s = list.get(i);
@@ -3947,15 +3962,39 @@ Il2Cpp.perform(() => {
             }
             return snowballFirstThrowable();
         }
-        // The first throwable the scene has, whatever hand it belongs to: a
-        // build that names neither the dock nor the maker still has the game's
-        // snowball in it, and that one is thrown rather than a ball of ours.
+        // The throwable being held: the one nearest the right hand. The scene's
+        // five are not all in your hand - a build keeps one per rig, plus the
+        // templates - and the first of them was the wrong snowball, which is
+        // why a clone came off some other player's rig.
         function snowballFirstThrowable() {
             const all = snowballFindThrowables(false);
-            for (let i = 0; i < all.length; i++)
-                if (liveUnity(all[i]))
-                    return all[i];
-            return null;
+            let hand = null;
+            try {
+                hand = posOf(rightHandTransform);
+            }
+            catch (_) { }
+            const hx = hand ? hand.field("x").value : 0;
+            const hy = hand ? hand.field("y").value : 0;
+            const hz = hand ? hand.field("z").value : 0;
+            let best = null, bestD = -1;
+            for (let i = 0; i < all.length; i++) {
+                const t = all[i];
+                if (!liveUnity(t))
+                    continue;
+                let d = 0;
+                if (hand) {
+                    const p = antiReportPos(getTransform(t));
+                    if (p) {
+                        const dx = p[0] - hx, dy = p[1] - hy, dz = p[2] - hz;
+                        d = dx * dx + dy * dy + dz * dz;
+                    }
+                }
+                if (!best || d < bestD) {
+                    bestD = d;
+                    best = t;
+                }
+            }
+            return best;
         }
         // The game's own call that leaves a snowball on: it is off until one
         // is picked up, which is what the winter map does when you grab one.
@@ -4296,7 +4335,18 @@ Il2Cpp.perform(() => {
             if (!go || go.isNull())
                 return;
             try {
-                const rs = go.method("GetComponentsInChildren", 0).inflate(Renderer).invoke();
+                // includeInactive: a snowball's renderers sit on children the
+                // game has switched off, and a walk that skips those leaves
+                // the clone with every renderer still off - an invisible
+                // snowball. The plain walk is the fallback for a build without
+                // that overload.
+                let rs = null;
+                try {
+                    rs = go.method("GetComponentsInChildren", 1).inflate(Renderer).invoke(true);
+                }
+                catch (_) {
+                    rs = go.method("GetComponentsInChildren", 0).inflate(Renderer).invoke();
+                }
                 const n = rs ? Number(rs.length) : 0;
                 for (let i = 0; i < n; i++) {
                     const r = rs.get(i);
