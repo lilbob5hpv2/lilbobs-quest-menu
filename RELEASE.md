@@ -431,3 +431,17 @@ prefab hash - and picking by the count alone hands the hash to the one that
 wants a pointer. The hash's own overload is asked for by name
 (`overload("System.Int32", "System.Boolean")`) and the plain two-argument call
 is only the fallback.
+
+
+**The snowball is found by its object name now.** The menu you linked does
+exactly what this one does - clone a `Snowball` if one can be found, else a
+white sphere - and the difference is how it finds it: by the object's **name**,
+not by its class. `Resources.FindObjectsOfTypeAll` hands over everything the
+game has loaded, switched off prefabs included, and the object called
+`Snowball` in that set is the game's own snowball whatever its class is named.
+That one is cloned, switched on, given a body when its prefab has none, and
+thrown at the velocity of the throw - its own mesh, not a sphere of ours.
+
+A ball with a body of the game's own is flown by the game's physics and the
+hand flight leaves it alone; one without is carried by hand as before. Both are
+let go after twelve seconds, and never more than forty are in the air.

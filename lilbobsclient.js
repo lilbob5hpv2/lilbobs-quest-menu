@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.24";
+const CLIENT_VERSION = "1.11.25";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3799,6 +3799,8 @@ Il2Cpp.perform(() => {
             // the two the user sets: seconds between two throws, and metres a
             // second a thrown snowball leaves the hand with
             spamEvery: 0.15, power: 18,
+            // the game's own snowball, found by its object name
+            template: undefined, templateAt: 0,
             on: false, next: 0, said: "",
         };
         function snowballThrowableClass() {
@@ -4271,17 +4273,22 @@ Il2Cpp.perform(() => {
                 // the snowball has to be the one in the hand for the game's
                 // own throw: it is switched on first, then thrown
                 snowballShow(t, true);
-                if (snowballNetworkThrow(t, pos, vel)) {
-                    snowball.made++;
-                    return true;
-                }
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.made++;
                     snowball.gameThrows++;
                     return true;
                 }
             }
-            if (snowballGameThrow(pos, vel))
+            // the game's own projectile out of its pool, always: a real
+            // snowball of the game's, with the game's own mesh and the game's
+            // own flight, which is what you see. The event goes out beside it
+            // so the room renders that same throw.
+            let threw = snowballGameThrow(pos, vel);
+            if (t && snowballNetworkThrow(t, pos, vel))
+                threw = true;
+            if (threw)
+                return true;
+            if (snowballTemplateThrow(pos, vel))
                 return true;
             if (snowballClone(pos, vel))
                 return true;
@@ -4357,6 +4364,99 @@ Il2Cpp.perform(() => {
                 catch (_) { }
             return m ? m.invoke(hash, activate) : null;
         }
+        // The game's own snowball, found by the name its object carries. A
+        // name is on the object whatever its class is called, and the game's
+        // loaded set holds the prefabs that are switched off too - so this
+        // finds the snowball on a build where every class lookup answered
+        // nothing, which is what the other menus do: find one called
+        // "Snowball" and clone it.
+        function snowballTemplate(refresh) {
+            const fresh = frameCount - snowball.templateAt < 300;
+            if (!refresh && snowball.template && fresh)
+                return snowball.template;
+            snowball.templateAt = frameCount;
+            snowball.template = null;
+            let best = 0;
+            try {
+                const all = Resources.method("FindObjectsOfTypeAll", 1).invoke(GameObject.type.object);
+                const n = all ? Number(all.length) : 0;
+                for (let i = 0; i < n; i++) {
+                    const go = all.get(i);
+                    if (!go || go.isNull())
+                        continue;
+                    let name = "";
+                    try {
+                        name = String(go.method("get_name").invoke());
+                    }
+                    catch (_) {
+                        continue;
+                    }
+                    if (!/snowball/i.test(name))
+                        continue;
+                    // a name with any of these on it is the maker, the class
+                    // or an effect: the snowball itself is the plain one
+                    if (/maker|throwable|throw|manager|spawn|color|colour|particle|sound|canvas|text|button|icon/i.test(name))
+                        continue;
+                    if (!snowball.template || name.length < best) {
+                        best = name.length;
+                        snowball.template = go;
+                    }
+                }
+            }
+            catch (e) {
+                errOnce("snowball template", e);
+            }
+            if (snowball.template)
+                console.log("[Lilbobs] snowballs: template found by name");
+            return snowball.template;
+        }
+        // One of those, cloned and thrown: the game's own snowball, its own
+        // mesh, with the prefab's own body when it has one and one added here
+        // when it does not. It is let go after twelve seconds either way.
+        function snowballTemplateThrow(pos, vel) {
+            try {
+                const tpl = snowballTemplate(false);
+                if (!tpl)
+                    return false;
+                const made = Object.method("Instantiate", 1).invoke(tpl);
+                if (!made || made.isNull())
+                    return false;
+                made.method("SetActive", 1).invoke(true);
+                try {
+                    const tr = getTransform(made);
+                    tr.method("set_position").invoke(pos);
+                    tr.method("set_localScale").invoke(oneVector ?? [1, 1, 1]);
+                }
+                catch (_) { }
+                let rb = null;
+                try {
+                    rb = getComponent(made, Rigidbody);
+                }
+                catch (_) {
+                    rb = null;
+                }
+                if (!rb || rb.isNull())
+                    try {
+                        rb = addComponent(made, Rigidbody);
+                    }
+                    catch (_) {
+                        rb = null;
+                    }
+                const body = !!(rb && !rb.isNull());
+                if (body)
+                    rb.method("set_velocity").invoke(vel);
+                snowball.balls.push({
+                    go: made, x: pos[0], y: pos[1], z: pos[2],
+                    vx: vel[0], vy: vel[1], vz: vel[2], until: time + 12, physics: body,
+                });
+                snowball.own++;
+                return true;
+            }
+            catch (e) {
+                errOnce("snowball template throw", e);
+                return false;
+            }
+        }
         // The game's own pool makes its projectile and the projectile launches
         // itself - position, velocity, owner, two switches, index, scale,
         // override the colour, white.
@@ -4389,12 +4489,31 @@ Il2Cpp.perform(() => {
                 const p = go && !go.isNull()
                     ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
                 if (launch && p && !p.isNull()) {
+                    const scale = snowballFun.big ? 4 : 1;
+                    // the index is the game's own: its tracker registers the
+                    // projectile and hands the number back, and a number made
+                    // up here is not one of its colours - a made-up index is
+                    // a launch that draws nothing
+                    let index = snowball.made;
+                    try {
+                        const tracker = clsAny(AssemblyCSharp, "ProjectileTracker")
+                            ?? findClassEndingWith("ProjectileTracker");
+                        const m = tracker ? tracker.tryMethod("AddAndIncrementLocalProjectile", 4) : null;
+                        if (m) {
+                            const n = Number(m.invoke(p, vel, pos, scale));
+                            if (Number.isFinite(n))
+                                index = n;
+                        }
+                    }
+                    catch (e) {
+                        errOnce("snowball index", e);
+                    }
                     // the owner is a null pointer, not JS null: a null handed
                     // to a native call that wants a pointer is rejected by
                     // Frida itself, and the throw never happened - which is
                     // why the game's own projectile never appeared
-                    launch.invoke(pos, vel, SNOWBALL_NULL, false, false, snowball.made,
-                        snowballFun.big ? 4 : 1, true, [255, 255, 255, 255]);
+                    launch.invoke(pos, vel, SNOWBALL_NULL, false, false, index,
+                        scale, true, [255, 255, 255, 255]);
                     snowball.made++;
                     return true;
                 }
@@ -4453,14 +4572,18 @@ Il2Cpp.perform(() => {
                     snowball.balls.splice(i, 1);
                     continue;
                 }
-                b.vy -= 9.81 * dt;
-                b.x += b.vx * dt;
-                b.y += b.vy * dt;
-                b.z += b.vz * dt;
-                try {
-                    getTransform(b.go).method("set_position").invoke([b.x, b.y, b.z]);
+                // a ball with a body of its own is flown by the game's own
+                // physics: it is left alone here, and only let go in time
+                if (!b.physics) {
+                    b.vy -= 9.81 * dt;
+                    b.x += b.vx * dt;
+                    b.y += b.vy * dt;
+                    b.z += b.vz * dt;
+                    try {
+                        getTransform(b.go).method("set_position").invoke([b.x, b.y, b.z]);
+                    }
+                    catch (_) { }
                 }
-                catch (_) { }
             }
         }
         // The client's balls are let go after twelve seconds, and never more
