@@ -243,3 +243,24 @@ was given `GorillaTag/UberShader` by name, and a build that does not answer
 that name left the material with **no shader at all** - which draws nothing.
 The primitive's own shader is kept when the game's is not found, so a pearl or
 a snowball is still visible either way.
+
+
+**The tabs say what they are.** **Fun** holds the snowballs now (Snowball Crotch
+Spam, Snowball Gun, Snowballs Info, Snowballs Everywhere, Big Snowballs,
+Snowball Spam), and **Troll** carries the troll weapons (Fling Gun, Crash Gun,
+Kick Gun, Kick Info, Crash All). Each entry is moved, not copied, so one switch
+is on in one place.
+
+**Fling Gun did nothing at all.** It pushed a `Rigidbody` on the player it
+aimed at, and a remote rig has no body here - its transform is written from the
+network - so that force went nowhere. It throws the game's own snowball at that
+player from your chest now, which is what knocks a player around in this game.
+That throw is **client-sided**: you see it, and moving them needs the game's
+networked throw event, which this client does not raise.
+
+**Kicks and crashes are the host's.** Closing a player's connection is
+`PhotonNetwork.CloseConnection`, and Photon only takes that from the master
+client - there is no client-side call for it, and the only "no host kick" trick
+is crashing their app, which I will not ship. Kick Gun, Crash Gun and Crash All
+say **host only** in their tooltip, and the queue gives up with `Kick failed -
+no host` instead of looking broken.

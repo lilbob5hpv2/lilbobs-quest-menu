@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.10";
+const CLIENT_VERSION = "1.11.11";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -5345,7 +5345,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Kick Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim the beam at a player, pull trigger to kick. Same controls as TP Gun.",
+                toolTip: "Hold grab, aim the beam at a player, pull trigger to kick. Host only: closing a player's connection is the host's call, so without the host the queue says so and gives up.",
                 method: () => {
                     if (!rightGrab)
                         return;
@@ -5405,7 +5405,7 @@ Il2Cpp.perform(() => {
             }),
             new ButtonInfo({
                 buttonText: "Crash All",
-                toolTip: "Attempts to disconnect every other player by closing their connections. Not guaranteed to work on every build.",
+                toolTip: "Attempts to disconnect every other player through the kick queue. Host only: closing a connection is the host's call, and without the host the queue gives up and says so.",
                 method: () => {
                     try {
                         const allRigs = allRigList();
@@ -6349,23 +6349,29 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Fling Gun",
                 isTogglable: true,
-                toolTip: "Flings whoever you aim at.",
+                toolTip: "Hold grab, aim at a player, pull the trigger: the game's own snowball is thrown at them from your chest. Seen by you - a throw that moves them has to be raised on the game's networked event, which this client does not send.",
                 method: () => {
-                    if (!rightGrab)
+                    if (!rightGrab || !rightTrigger || time < tagGunDelay)
                         return;
-                    const gunData = renderGun();
-                    const ray = gunData.ray;
-                    if (rightTrigger && time > tagGunDelay) {
-                        tagGunDelay = time + 0.5;
-                        try {
-                            const target = gunAimRig(ray);
-                            if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                                const rb = target.method("GetComponent", 0).inflate(Rigidbody).invoke();
-                                if (rb && !rb.handle.isNull())
-                                    rb.method("AddForce", 2).invoke([0, 25, 0], 1);
-                            }
-                        }
-                        catch (e) { }
+                    tagGunDelay = time + 0.35;
+                    try {
+                        // a remote rig has no body of its own here - its
+                        // transform is written from the network - so a force on
+                        // it was never applied to anything. What knocks a
+                        // player around in this game is a snowball.
+                        const target = gunAimRig(renderGun()?.ray);
+                        if (!target || target.handle.isNull() || playerIsLocal(target))
+                            return;
+                        const mine = posOf(headCollider) ?? posOf(GorillaTagger);
+                        const theirs = posOf(target);
+                        if (!mine || !theirs)
+                            return;
+                        const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
+                        const to = [theirs.field("x").value, theirs.field("y").value + 0.4, theirs.field("z").value];
+                        snowballThrow(from, snowballDirFrom(from, to, 22));
+                    }
+                    catch (e) {
+                        errOnce("fling gun", e);
                     }
                 },
             }),
@@ -10178,6 +10184,37 @@ Il2Cpp.perform(() => {
                 if (!e.tip)
                     e.tip = "One of the switches every lobby needs.";
             console.log("[mods] suggested: " + tab.mods.length + " mod(s) from the other tabs");
+        })();
+        // ---- the tab each of these belongs in --------------------------------
+        // The snowballs are toys and the troll weapons are trolls. Each entry is
+        // moved, not copied: it is taken out of the tab it was written in and
+        // put in the tab it belongs in, so one switch is on in one place and
+        // off in one place - a copy would leave two of them.
+        const MOVED = [
+            ["Fun", ["Snowball Crotch Spam", "Snowball Gun", "Snowballs Info",
+                "Snowballs Everywhere", "Big Snowballs", "Snowball Spam"]],
+            ["Troll", ["Fling Gun", "Crash Gun", "Kick Gun", "Kick Info", "Crash All"]],
+        ];
+        (() => {
+            for (const [title, names] of MOVED) {
+                const tab = MOD_TABS.find(t => t.title === title);
+                if (!tab)
+                    continue;
+                for (const name of names) {
+                    if (tab.mods.some(m => m.name === name))
+                        continue;
+                    for (const other of MOD_TABS) {
+                        if (other === tab)
+                            continue;
+                        const at = other.mods.findIndex(m => m.name === name);
+                        if (at < 0)
+                            continue;
+                        tab.mods.push(other.mods.splice(at, 1)[0]);
+                        break;
+                    }
+                }
+            }
+            console.log("[mods] moved: the snowballs to Fun, the troll weapons to Troll");
         })();
         // The fixed soundboard rows stay; the file rows are rebuilt per page.
         function rebuildSoundboard() {
