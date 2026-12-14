@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.0";
+const CLIENT_VERSION = "1.11.1";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2927,17 +2927,26 @@ Il2Cpp.perform(() => {
         // the watch above - proximity to a report button is the only thing
         // another player's press shows on this client.
         const lockdown = { on: false, closedAt: 0, nextAsk: 0, nextKick: 0 };
+        // Everything below resolves the client through photonNet(): PhotonNetwork
+        // is a class handle that is null on a build that names it elsewhere,
+        // and a null there made every kick and every host call answer nothing.
         function hostIsMaster() {
+            const p = photonNet();
+            if (!p)
+                return false;
             try {
-                return !!PhotonNetwork.method("get_IsMasterClient").invoke();
+                return !!p.method("get_IsMasterClient").invoke();
             }
             catch (_) {
                 return false;
             }
         }
         function hostAsk() {
+            const p = photonNet();
+            if (!p)
+                return false;
             try {
-                PhotonNetwork.method("SetMasterClient", 1).invoke(PhotonNetwork.method("get_LocalPlayer").invoke());
+                p.method("SetMasterClient", 1).invoke(p.method("get_LocalPlayer").invoke());
                 sendAllOutgoing();
                 console.log("[Lilbobs] asked for the host");
                 return true;
@@ -2946,6 +2955,30 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs] SetMasterClient: " + e);
                 return false;
             }
+        }
+        // What the kick is working with, right now: whether the client was
+        // found, whether you hold the host, how many players are in the room,
+        // and what is queued. This one line is what says why a kick does
+        // nothing instead of another guess.
+        function kickInfo() {
+            const p = photonNet();
+            let players = 0, queued = kickQueue.list.length, master = false;
+            try {
+                master = !!(p && p.method("get_IsMasterClient").invoke());
+            }
+            catch (_) { }
+            try {
+                const room = p ? p.method("get_CurrentRoom").invoke() : null;
+                if (room && !room.isNull()) {
+                    const list = room.method("get_Players").invoke();
+                    players = list && !list.isNull() ? Number(list.method("get_Count", 0).invoke()) : 0;
+                }
+            }
+            catch (_) { }
+            const msg = (p ? "client" : "NO client") + (master ? ", host" : ", not host") +
+                ", " + players + " player(s), " + queued + " queued";
+            console.log("[mods] kick info: " + msg);
+            return msg;
         }
         // The room is closed to joins: a player who is not in it cannot report
         // what happens in it. It is closed again every two seconds, since a
@@ -3001,10 +3034,16 @@ Il2Cpp.perform(() => {
         // The kick only a host can make: one player, now. Taking the host is a
         // round trip, so it is never mixed into the same call.
         function hostKick(player) {
-            if (!player || player.isNull() || !hostIsMaster())
+            if (!player || player.isNull())
+                return false;
+            // the same resolve the rest uses: PhotonNetwork alone is null on a
+            // build that names the class elsewhere, and a null there made every
+            // kick answer nothing
+            const p = photonNet();
+            if (!p || !hostIsMaster())
                 return false;
             try {
-                const closed = !!PhotonNetwork.method("CloseConnection", 1).invoke(player);
+                const closed = !!p.method("CloseConnection", 1).invoke(player);
                 sendAllOutgoing();
                 return closed;
             }
@@ -5125,6 +5164,14 @@ Il2Cpp.perform(() => {
                     const name = kickQueueAdd(target);
                     console.log("[Lilbobs Client] Crash Gun: " + (name || "player") + " queued, host first");
                     sendNotification("Crash: " + (name || "player"), false, 3);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Kick Info",
+                isTogglable: false,
+                toolTip: "Says what the kick has to work with right now: whether the Photon client was found, whether you hold the host, how many players are in the room, and how many kicks are queued. That line is what says why a kick does nothing.",
+                method: () => {
+                    sendNotification(kickInfo(), false, 10);
                 },
             }),
             new ButtonInfo({

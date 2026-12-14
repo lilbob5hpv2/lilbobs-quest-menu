@@ -140,4 +140,19 @@ and the whole unlock did nothing at all. Every class lookup now also matches
 by the **end of the name**, and says which one it found:
 `[mods] class found elsewhere: CosmeticsController -> GorillaNetworking.CosmeticsController`.
 
+**Kick Gun: the client itself was the problem.** Every host call read
+`PhotonNetwork` directly, and that class handle is null on a build that names
+it elsewhere - so `set_IsMasterClient`, `SetMasterClient` and
+`CloseConnection` all threw, and the gun answered nothing. They all go through
+the same resolve the rest of the script uses now. **Kick Info** (same tab)
+prints `client, host (or not host), N player(s), N queued` - that line is what
+says why a kick does nothing.
+
+**What I will not port: Hamburbur's `CrashManager`.** I read it: it is not a
+kick. It reads the player's `mothershipId` custom property, finds their voice
+actor in `PhotonVoiceNetwork`, and runs a `Crashy` object against the **voice
+channel** to crash their app. That is an attack on another person's device, not
+the game's own host authority, and I won't ship it. The Kick Gun's kick is the
+game's own `CloseConnection`, which requires the host.
+
 Load it in Frida, then press the menu button as usual.
