@@ -469,3 +469,24 @@ number made up here is a snowball the room cannot rebuild.
 the game's snowball was found by name, `server N` says how many throws went
 out as that event, `event <code>` says the channel, and `own N` says how many
 of the client's were used because nothing of the game's answered.
+
+
+**The server-sided attempt is pulled: it crashed the app.** Two parts of it
+could not be safe on a build they were not written for:
+
+- `ProjectileTracker.AddAndIncrementLocalProjectile` was handed a component
+  built on a bare `GameObject`, and the game keeps what it is given - a holder
+  that is destroyed afterwards is a reference the game reads later, which is a
+  native crash,
+- the throw event's payload was assembled here and raised on the game's own
+  channel with values this bridge boxes; a payload the game cannot rebuild is
+  a crash in the client that receives it, your own included.
+
+Neither is called now. The throw is the game's own throw method, then its
+pooled projectile, then its own snowball cloned - by the hand, or by the name
+the game loaded it under - and a ball of the client's only when none of those
+answers.
+
+A server-sided snowball *is* the game's own throw event, and that is where
+this stands: I cannot check a payload against the real one without taking your
+app down again, so it stays off until I can.

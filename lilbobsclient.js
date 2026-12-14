@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.27";
+const CLIENT_VERSION = "1.11.28";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4261,28 +4261,25 @@ Il2Cpp.perform(() => {
             sendNotification("Snowball power: " + snowball.power, false, 4);
             console.log("[Lilbobs] snowballs: power " + snowball.power);
         }
-        // One snowball, thrown. When a snowball of the game's is found - on
-        // the hand, or on the object the game loaded under that name - the
-        // game's own throw event is raised, and that is the server-sided
-        // throw: the room rebuilds the same snowball from it. A build that
-        // answers none of that keeps the local throw, so a gun is never dead.
+        // One snowball, thrown: the game's own, and never a raise of its own
+        // event. The event and the tracker registration that went with it are
+        // what took the app down - a component built on a bare object and
+        // handed to the game's tracker, and an event payload this build could
+        // not rebuild - so neither is called here. What is left is the game's
+        // own throw method, its pooled projectile, its own snowball cloned,
+        // and a ball of the client's only when none of those answers.
         function snowballThrow(pos, vel) {
-            const t = snowballOnHand(false) ?? snowballOnHand(true) ?? snowballTemplateThrowable();
+            const t = snowballOnHand(false) ?? snowballOnHand(true);
             if (t) {
                 // the snowball has to be the one in the hand for the game's
                 // own throw: it is switched on first, then thrown
                 snowballShow(t, true);
-                if (snowballNetworkThrow(t, pos, vel)) {
-                    snowball.made++;
-                    return true;
-                }
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.made++;
                     snowball.gameThrows++;
                     return true;
                 }
             }
-            // nothing of the game's to relay with: the local throw
             if (snowballGameThrow(pos, vel))
                 return true;
             if (snowballTemplateThrow(pos, vel))
