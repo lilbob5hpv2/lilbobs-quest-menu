@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.5";
+const CLIENT_VERSION = "1.11.6";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3879,9 +3879,21 @@ Il2Cpp.perform(() => {
             try {
                 const go = createObject(zeroVector, identityQuaternion, [0.12, 0.12, 0.12], 0, [1.0, 0.6, 0.1, 1.0]);
                 if (go && !go.isNull()) {
+                    // the sphere is a picture of a pearl, not a body: a
+                    // primitive comes with a collider, and that collider pushed
+                    // your own hand out of it every frame - which is the
+                    // collision the ball had with your hand
+                    try {
+                        const col = getComponent(go, Collider);
+                        if (col && !col.isNull())
+                            Destroy(col);
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs] ender pearl: collider: " + e);
+                    }
                     pearl.ball = holdObj(go);
                     go.method("SetActive", 1).invoke(false);
-                    console.log("[Lilbobs] ender pearl: ball made once");
+                    console.log("[Lilbobs] ender pearl: ball made once, no collider");
                 }
             }
             catch (e) {

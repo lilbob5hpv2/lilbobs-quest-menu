@@ -177,7 +177,11 @@ The array is read the way the rest of the script reads one now, it says
 and `SnowballThrowable` were found, how many makers are in the room, and
 whether the hooks are in — that line is what names the missing half.
 
-Download the release's **`Lilbobsclient.js`** below and load it with Frida. It is
-the same script as before - only the download is named that now. Every release
-from v1.11.4 on carries that name; the ones before it were uploaded as
-`lilbobsclient.js`.
+**Fixed: the pearl pushed your hand.** The ball is a primitive sphere, and
+a primitive comes with a **collider** — that collider shoved your own hand out
+of it every frame, which is the collision you felt. The collider is destroyed
+when the ball is made (it is a picture of a pearl, not a body), and the log
+says `[Lilbobs] ender pearl: ball made once, no collider`.
+
+Download **`Lilbobsclient.js`** below and load it with Frida, then press the
+menu button as usual.
