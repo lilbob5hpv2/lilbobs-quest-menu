@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.1";
+const CLIENT_VERSION = "1.11.2";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3954,6 +3954,113 @@ Il2Cpp.perform(() => {
                 console.log("[Lilbobs] ender pearl: " + e);
             }
         }
+        // ---- snowballs, ported from Hamburbur's own source --------------------
+        // Snowballs Everywhere: the game's own maker leaves the snowball off
+        // and only switches it on when a snowball is picked up from the map.
+        // Hamburbur patches SnowballMaker.PostTick and calls
+        // SetSnowballActiveLocal(true) with the snowball at the hand, so one is
+        // held ready while you grab. Big Snowballs enlarges the growing
+        // snowball with GrowingSnowballThrowable.IncreaseSize(5) as it is
+        // created. Both are the game's own calls, so nothing needs the host.
+        const snowballFun = { on: false, big: false, maker: false, grow: false };
+        function snowballEquipGrab(left) {
+            try {
+                const eq = clsAny(AssemblyCSharp, "EquipmentInteractor");
+                const inst = eq ? eq.field("instance").value : null;
+                if (!inst || inst.isNull())
+                    return false;
+                return !!inst.field(left ? "isLeftGrabbing" : "isRightGrabbing").value;
+            }
+            catch (_) {
+                return false;
+            }
+        }
+        function snowballFunHooks(on) {
+            if (!on)
+                return;
+            if (!snowballFun.maker) {
+                const maker = clsAny(AssemblyCSharp, "SnowballMaker");
+                const m = maker ? maker.tryMethod("PostTick", 0) : null;
+                if (!m) {
+                    console.log("[Lilbobs] snowballs: no SnowballMaker.PostTick in this build");
+                }
+                else {
+                    try {
+                        Interceptor.attach(m.virtualAddress, {
+                            onEnter(args) {
+                                if (!snowballFun.on)
+                                    return;
+                                try {
+                                    const self = args[0];
+                                    const list = self.field("snowballs").value;
+                                    if (!list || list.isNull())
+                                        return;
+                                    const left = !!self.field("isLeftHand").value;
+                                    if (!snowballEquipGrab(left))
+                                        return;
+                                    let hand = null;
+                                    try {
+                                        hand = self.field("handTransform").value;
+                                    }
+                                    catch (_) { }
+                                    const n = Number(list.method("get_Length", 0).invoke());
+                                    for (let i = 0; i < n; i++) {
+                                        const s = list.method("Get", 1).invoke(i);
+                                        if (!s || s.isNull())
+                                            continue;
+                                        const go = s.method("get_gameObject").invoke();
+                                        if (!go || go.isNull() || !go.method("get_activeSelf").invoke())
+                                            continue;
+                                        s.method("SetSnowballActiveLocal", 1).invoke(true);
+                                        if (hand && !hand.isNull()) {
+                                            getTransform(s).method("set_position").invoke(hand.method("get_position").invoke());
+                                            getTransform(s).method("set_rotation").invoke(hand.method("get_rotation").invoke());
+                                        }
+                                        break;
+                                    }
+                                }
+                                catch (_) { }
+                            },
+                        });
+                        snowballFun.maker = true;
+                        console.log("[Lilbobs] snowballs: SnowballMaker.PostTick hooked");
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs] snowballs: " + e);
+                    }
+                }
+            }
+            if (!snowballFun.grow) {
+                const grow = clsAny(AssemblyCSharp, "GrowingSnowballThrowable");
+                const m = grow ? grow.tryMethod("OnEnable", 0) : null;
+                if (!m) {
+                    console.log("[Lilbobs] big snowballs: no GrowingSnowballThrowable.OnEnable in this build");
+                }
+                else {
+                    try {
+                        let inst = null;
+                        Interceptor.attach(m.virtualAddress, {
+                            onEnter(args) {
+                                inst = args[0];
+                            },
+                            onLeave() {
+                                if (!snowballFun.big || !inst)
+                                    return;
+                                try {
+                                    inst.method("IncreaseSize", 1).invoke(5);
+                                }
+                                catch (_) { }
+                            },
+                        });
+                        snowballFun.grow = true;
+                        console.log("[Lilbobs] big snowballs: GrowingSnowballThrowable.OnEnable hooked");
+                    }
+                    catch (e) {
+                        console.log("[Lilbobs] big snowballs: " + e);
+                    }
+                }
+            }
+        }
         class ButtonInfo {
             constructor(config) {
                 this.buttonText = config.buttonText;
@@ -6834,6 +6941,36 @@ Il2Cpp.perform(() => {
                     }
                     catch (_) { }
                 },
+            }),
+            new ButtonInfo({
+                buttonText: "Snowballs Everywhere",
+                isTogglable: true,
+                toolTip: "One of the map's own snowballs is held in your hand while you grab - from Hamburbur: the game's own SetSnowballActiveLocal at the hand. A map without snowballs has none.",
+                enableMethod: () => {
+                    snowballFun.on = true;
+                    snowballFunHooks(true);
+                    sendNotification("Snowballs Everywhere on", false, 4);
+                },
+                disableMethod: () => {
+                    snowballFun.on = false;
+                    sendNotification("Snowballs Everywhere off");
+                },
+                method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Big Snowballs",
+                isTogglable: true,
+                toolTip: "The growing snowball is big the moment it is picked up - from Hamburbur: GrowingSnowballThrowable.IncreaseSize(5).",
+                enableMethod: () => {
+                    snowballFun.big = true;
+                    snowballFunHooks(true);
+                    sendNotification("Big Snowballs on", false, 4);
+                },
+                disableMethod: () => {
+                    snowballFun.big = false;
+                    sendNotification("Big Snowballs off");
+                },
+                method: () => { },
             }),
             new ButtonInfo({
                 buttonText: "Hoverboard Spam",

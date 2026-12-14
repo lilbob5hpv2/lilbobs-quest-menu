@@ -155,4 +155,17 @@ channel** to crash their app. That is an attack on another person's device, not
 the game's own host authority, and I won't ship it. The Kick Gun's kick is the
 game's own `CloseConnection`, which requires the host.
 
+**New: two of Hamburbur's snowball mods, ported from its own source.**
+These are the game's own calls, so **nothing here needs the host**:
+
+- **Snowballs Everywhere** - the game's maker only switches a snowball on
+  when one is picked up from the map; this keeps one in your hand while you
+  grab (`SnowballMaker.PostTick` -> `SetSnowballActiveLocal(true)` at the
+  hand).
+- **Big Snowballs** - the growing snowball is enlarged as it is created
+  (`GrowingSnowballThrowable.OnEnable` -> `IncreaseSize(5)`).
+
+Both log when their hook is installed, and a map without snowballs answers
+`no SnowballMaker.PostTick in this build` instead of doing nothing.
+
 Load it in Frida, then press the menu button as usual.
