@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.45";
+const CLIENT_VERSION = "1.11.46";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3812,6 +3812,15 @@ Il2Cpp.perform(() => {
             // the game's own snowball, found by its object name
             template: undefined, templateAt: 0,
             on: false, next: 0, said: "",
+            // the throwable each hand holds, and the prefab the game spawns:
+            // both are resolved once and kept, because at the fastest rate a
+            // throw happens many times a second and every lookup inside it was
+            // a walk of the rig, the maker and the scene
+            heldRight: undefined, heldLeft: undefined, prefab: undefined, prefabAt: 0,
+            // the game's own launch into the room, and the client it sits on
+            sender: undefined, source: undefined,
+            // the held snowball is switched on once per press, not per throw
+            armedKey: "", armed: false,
         };
         function snowballThrowableClass() {
             if (snowball.throwable === undefined)
@@ -3928,7 +3937,7 @@ Il2Cpp.perform(() => {
                         const go = dock.method(left ? "GetLeftHandThrowable" : "GetRightHandThrowable", 0).invoke();
                         const c = snowballThrowableClass();
                         if (go && !go.isNull() && c) {
-                            const t = go.method("GetComponent", 0).inflate(c).invoke();
+                            const t = getComponent(go, c);
                             if (t && !t.isNull())
                                 return t;
                         }
@@ -4015,6 +4024,58 @@ Il2Cpp.perform(() => {
             }
             catch (_) { }
             return false;
+        }
+        // The throwable this hand holds, kept between throws. Resolving it walks
+        // the rig's dock, then the hand's maker, then the scene's throwables -
+        // and that whole walk used to happen inside every single throw.
+        function snowballHeld(left) {
+            const key = left ? "heldLeft" : "heldRight";
+            const t = snowball[key];
+            if (t && liveUnity(t))
+                return t;
+            snowball[key] = snowballOnHand(!!left);
+            return snowball[key];
+        }
+        // The snowball in the hand switched on, once: SetSnowballActiveLocal
+        // plays the pickup sound, pulses haptics, sets the rig's thrown index
+        // and changes the hand's equipment, so calling it on every throw of a
+        // spam was dozens of those a second. It is called when the hand's
+        // snowball changes, not otherwise.
+        function snowballArm(t) {
+            if (!t || t.isNull())
+                return false;
+            let key = "";
+            try {
+                key = String(t.handle);
+            }
+            catch (_) {
+                return false;
+            }
+            if (snowball.armedKey === key && snowball.armed)
+                return true;
+            const on = snowballShow(t, true);
+            snowball.armedKey = key;
+            snowball.armed = !!on;
+            return on;
+        }
+        // Whether this client is in a room: the game sends a throw to the room
+        // only when it is, and a launch outside one has nothing to send to.
+        function snowballInRoom() {
+            try {
+                const ns = clsAny(AssemblyCSharp, "NetworkSystem")
+                    ?? findClassEndingWith("NetworkSystem");
+                const inst = ns ? snowballStatic(ns, "Instance", "get_Instance") : null;
+                if (!inst)
+                    return false;
+                try {
+                    return !!(inst.field("InRoom").value);
+                }
+                catch (_) { }
+                return !!(inst.method("get_InRoom", 0).invoke());
+            }
+            catch (_) {
+                return false;
+            }
         }
         function snowballMaxSize(t) {
             try {
@@ -4275,19 +4336,18 @@ Il2Cpp.perform(() => {
                 snowballRoute(1);
                 return true;
             }
-            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            const t = snowballHeld(false) ?? snowballHeld(true);
             if (t) {
-                snowballShow(t, true);
+                snowballArm(t);
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.gameThrows++;
                     snowball.server++;
                     snowballRoute(2);
-                    // thrown once, the snowball sits in its thrown state: it
-                    // is made live again here, so the next throw of a spam
-                    // finds an armed snowball instead of one that answers
-                    // nothing - which is one throw seen by the room, then
-                    // silence
-                    snowballShow(t, true);
+                    // the game's own throw switches the snowball off as it
+                    // sends it, so the hand is armed again on the next throw
+                    // and not on this one: arming twice here was two
+                    // broadcasts, a pickup sound and a haptic pulse per throw
+                    snowball.armed = false;
                     return true;
                 }
             }
@@ -4428,6 +4488,10 @@ Il2Cpp.perform(() => {
             }
         }
         function snowballProjectileSource(left) {
+            // a value that was found is kept; a miss is retried, in case the
+            // first throw happened before the game had built its room
+            if (snowball.source != null)
+                return snowball.source;
             try {
                 const k = clsAny(AssemblyCSharp, "RoomSystem")
                     ?? findClassEndingWith("RoomSystem");
@@ -4448,20 +4512,59 @@ Il2Cpp.perform(() => {
                 if (!src)
                     return null;
                 const v = Number(src.field(left ? "LeftHand" : "RightHand").value);
+                if (Number.isFinite(v))
+                    snowball.source = v;
                 return Number.isFinite(v) ? v : null;
             }
             catch (_) {
                 return null;
             }
         }
+        // The colour a throw goes out with. The rig answers with a Color32 and
+        // Launch takes a Color: those are different structs, and a Color32
+        // passed where a Color belongs is a call that throws - so only a Color
+        // is handed on, and white is used when the rig does not give one.
         function snowballThrowColour(t, left) {
             try {
                 const c = LocalRig.method("GetThrowableProjectileColor", 1).invoke(!!left);
-                if (c && !c.isNull())
+                if (!c || c.isNull())
+                    return null;
+                let name = "";
+                try {
+                    name = String(c.class.name);
+                }
+                catch (_) { }
+                if (/Color/.test(name) && !/Color32/.test(name))
                     return c;
             }
             catch (_) { }
             return null;
+        }
+        // The four numbers the room is told the snowball is, off the same
+        // struct: Color32's bytes when that is what the rig answered, white
+        // otherwise.
+        function snowballColourBytes(t, left) {
+            const read = (c, k) => {
+                try {
+                    return Number(c.field(k).value);
+                }
+                catch (_) { }
+                try {
+                    return Number(c[k]);
+                }
+                catch (_) { }
+                return NaN;
+            };
+            try {
+                const c = LocalRig.method("GetThrowableProjectileColor", 1).invoke(!!left);
+                if (c && !c.isNull()) {
+                    const v = [read(c, "r"), read(c, "g"), read(c, "b"), read(c, "a")];
+                    if (v.every(n => Number.isFinite(n)))
+                        return v.map(n => n <= 1 ? Math.round(n * 255) : n);
+                }
+            }
+            catch (_) { }
+            return [255, 255, 255, 255];
         }
         // Launch's parameters are matched by their own types, in the order the
         // method declares them: the named call in the decompile does not show
@@ -4494,7 +4597,7 @@ Il2Cpp.perform(() => {
             return args;
         }
         function snowballGameThrow(pos, vel) {
-            const t = snowballOnHand(false) ?? snowballOnHand(true);
+            const t = snowballHeld(false) ?? snowballHeld(true);
             const pools = snowballPoolClass();
             const projCls = snowballProjectileClass();
             if (!t) {
@@ -4503,19 +4606,37 @@ Il2Cpp.perform(() => {
             }
             if (!pools || !projCls)
                 return false;
-            // the rig's own held-ball index is broadcast by the game's own
-            // switch-on: the room is told what this rig is holding before the
-            // throw goes out, the way a real throw has it held first
-            snowballShow(t, true);
+            // Nothing on the rig is switched here. The game's own throw does
+            // switch the held snowball off, but it is throwing THAT snowball:
+            // this launches a pooled projectile instead, and switching the hand
+            // on and off around every throw was a pickup sound, a haptic pulse,
+            // a rig thrown-index change and a hand-equipment change - all of it
+            // broadcast - dozens of times a second, which is what made the
+            // fastest rates worse than the slow ones.
             try {
                 // the prefab is the throwable's own field: the game instantiates
-                // the prefab itself, not a hash of it
+                // the prefab itself, not a hash of it. It is the same object for
+                // every throw of the session, so it is read once and kept - and
+                // a miss is not remembered, because a throw with no prefab is a
+                // throw that cannot be launched at all.
                 let prefab = null;
+                let key = "";
                 try {
-                    const f = t.tryField("projectilePrefab");
-                    prefab = f ? f.value : null;
+                    key = String(t.handle);
                 }
                 catch (_) { }
+                if (snowball.prefab && snowball.prefabAt === key)
+                    prefab = snowball.prefab;
+                else
+                    try {
+                        const f = t.tryField("projectilePrefab");
+                        prefab = f ? f.value : null;
+                        if (prefab && !prefab.isNull()) {
+                            snowball.prefab = prefab;
+                            snowball.prefabAt = key;
+                        }
+                    }
+                    catch (_) { }
                 if (!prefab || prefab.isNull())
                     try {
                         const go = t.method("get_gameObject").invoke();
@@ -4548,13 +4669,28 @@ Il2Cpp.perform(() => {
                     }
                     catch (_) { }
                 const go = make ? make.invoke(prefab) : null;
-                const p = go && !go.isNull()
-                    ? go.method("GetComponent", 0).inflate(projCls).invoke() : null;
+                // the projectile component off the pooled object, by the same
+                // generic call the rest of the file uses: GetComponent(Type)
+                // has no generic parameter, so inflate on it throws
+                const p = go && !go.isNull() ? getComponent(go, projCls) : null;
                 if (!p || p.isNull()) {
                     errOnce("snowball launch", "the pool made no projectile");
                     return false;
                 }
-                const scale = snowballFun.big ? 4 : 1;
+                // the size the game itself launches with: the throwable's own
+                // world scale, so a big rig throws a big snowball, and Big
+                // Snowballs multiplies it the way its own size level does to
+                // the snowball held in the hand
+                let scale = 1;
+                try {
+                    const ls = getTransform(t).method("get_lossyScale").invoke();
+                    const sx = Number(ls.field("x").value);
+                    if (Number.isFinite(sx) && sx > 0)
+                        scale = sx;
+                }
+                catch (_) { }
+                if (snowballFun.big)
+                    scale *= 4;
                 // the tracker's count is the game's own, and it is what the
                 // room rebuilds the throw from
                 const m = snowballTrackerMethod();
@@ -4586,44 +4722,50 @@ Il2Cpp.perform(() => {
                         randomColour = !!f.value;
                 }
                 catch (_) { }
-                const colour = snowballThrowColour(t, false) ?? [255, 255, 255, 255];
-                // Launch, in its own declared order, matched by type
+                const colour = snowballThrowColour(t, false) ?? [1, 1, 1, 1];
+                // Launch, matched by parameter type in its own declared order:
+                // (position, velocity, player, blueTeam, orangeTeam,
+                //  projectileCount, scale, shouldOverrideColor, overrideColor)
                 let launch = null;
                 try {
-                    launch = projCls.tryMethod("Launch", 9);
+                    launch = p.method("Launch", 9);
                 }
                 catch (_) { }
                 if (!launch) {
-                    errOnce("snowball launch", "no Launch in this build");
+                    errOnce("snowball launch", "no Launch on the projectile in this build");
                     return false;
                 }
                 launch.invoke.apply(launch, snowballLaunchArgs(launch, pos, vel, player,
                     scale, colour, randomColour, count));
                 // the send the room receives - this is what makes the throw
-                // server-sided: without it the projectile exists here only
+                // server-sided: without it the projectile exists here only.
+                // The game sends it only inside a room, so this does too.
                 let sent = false;
-                try {
-                    const k = clsAny(AssemblyCSharp, "RoomSystem")
-                        ?? findClassEndingWith("RoomSystem");
-                    const send = k ? k.tryMethod("SendLaunchProjectile", 9) : null;
-                    if (send) {
-                        const src = snowballProjectileSource(false);
-                        const cr = colour && !colour.isNull ? Number(colour.field("r").value) : 255;
-                        const cg = colour && !colour.isNull ? Number(colour.field("g").value) : 255;
-                        const cb = colour && !colour.isNull ? Number(colour.field("b").value) : 255;
-                        const ca = colour && !colour.isNull ? Number(colour.field("a").value) : 255;
-                        send.invoke(pos, vel, src === null ? 0 : src, count, randomColour,
-                            cr, cg, cb, ca);
-                        sent = true;
+                if (snowballInRoom()) {
+                    try {
+                        const send = snowballSendMethod();
+                        if (send) {
+                            const src = snowballProjectileSource(false);
+                            const c = snowballColourBytes(t, false);
+                            send.invoke(pos, vel, src === null ? 0 : src, count, randomColour,
+                                c[0], c[1], c[2], c[3]);
+                            sent = true;
+                        }
+                    }
+                    catch (e) {
+                        errOnce("snowball send", e);
                     }
                 }
-                catch (e) {
-                    errOnce("snowball send", e);
-                }
-                if (!sent)
+                if (!sent) {
+                    // a throw the room is not told about is a throw only this
+                    // client has: it is not counted as one that went out
                     errOnce("snowball send", "no RoomSystem.SendLaunchProjectile - the room is not told about this throw");
-                // the game deactivates the held snowball after its own throw
-                snowballShow(t, false);
+                    try {
+                        p.method("Deactivate", 0).invoke();
+                    }
+                    catch (_) { }
+                    return false;
+                }
                 snowball.pool++;
                 return true;
             }
@@ -4684,6 +4826,22 @@ Il2Cpp.perform(() => {
             console.log("[Lilbobs] snowball methods: " +
                 (out.length ? out.join(", ") : "none"));
         }
+        // The game's own launch into the room, resolved once: SendLaunchProjectile
+        // is the event every other client rebuilds a snowball from, and it is
+        // the whole difference between a throw the room sees and one only this
+        // client has.
+        function snowballSendMethod() {
+            if (snowball.sender != null)
+                return snowball.sender;
+            try {
+                const k = clsAny(AssemblyCSharp, "RoomSystem")
+                    ?? findClassEndingWith("RoomSystem");
+                if (k)
+                    snowball.sender = k.tryMethod("SendLaunchProjectile", 9);
+            }
+            catch (_) { }
+            return snowball.sender;
+        }
         function snowballsInfo() {
             const r = snowballOnHand(false), l = snowballOnHand(true);
             if (r)
@@ -4693,6 +4851,8 @@ Il2Cpp.perform(() => {
                 ", throw " + (calls.length ? calls.map(c => c.name + "/" + c.argc).join("+") : "NONE") +
                 ", template " + (snowballTemplate(false) ? "yes" : "NONE") +
                 ", tracker " + (snowballTrackerMethod() ? "yes" : "NONE") +
+                ", room " + (snowballInRoom() ? "yes" : "no") +
+                ", send " + (snowballSendMethod() ? "yes" : "NONE") +
                 ", server " + snowball.server +
                 ", game " + snowball.gameThrows +
                 ", pool " + snowball.pool +
@@ -4898,9 +5058,10 @@ Il2Cpp.perform(() => {
                     const f = h.method("get_forward").invoke();
                     if (!snowballThrow(from, [f.field("x").value * snowball.power,
                         f.field("y").value * snowball.power + 2.0, f.field("z").value * snowball.power]))
-                        // a throw that answered nothing does not eat its
-                        // interval: the next frame throws again
-                        snowball.gripNext = time;
+                        // the same wait as the trigger spam: a failed throw is
+                        // not retried on the next frame, because a frame is
+                        // 14 ms and the interval can be 20
+                        snowball.gripNext = time + snowball.spamEvery;
                 }
                 catch (e) {
                     errOnce("snowballs everywhere throw", e);
@@ -7833,10 +7994,12 @@ Il2Cpp.perform(() => {
                         if (!snowballThrow(from, [f.field("x").value * snowball.power,
                             f.field("y").value * snowball.power + 2.0,
                             f.field("z").value * snowball.power]))
-                            // a throw that answered nothing does not eat its
-                            // interval: the next frame throws again, so the
-                            // rate set is the rate the room is offered
-                            snowball.spamNext = time;
+                            // a throw that answered nothing waits its own
+                            // interval out. Retrying it on the very next frame
+                            // was hundreds of failed attempts a second - each
+                            // one a pool lookup - whenever the build answered
+                            // none of the game's routes.
+                            snowball.spamNext = time + snowball.spamEvery;
                     }
                     catch (e) {
                         errOnce("snowball spam throw", e);

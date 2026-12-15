@@ -1,3 +1,41 @@
+**v1.11.46 - Launch was called on the class, so it never ran once.** I read the
+real signatures out of the game's decompile this time rather than guessing at
+them, and the throw had a bug that made every single one of its "verified"
+improvements dead code.
+
+1. **`p.Launch(position, velocity, player, blueTeam, orangeTeam, projectileCount,
+   scale, shouldOverrideColor, overrideColor)`** is an instance method, and the
+   code took it off the *class* (`projCls.tryMethod("Launch", 9)`) and invoked it
+   with no projectile behind it. The bridge refuses that call. So route 1 threw
+   on every throw and fell through to route 2, the game's own
+   `PerformSnowballThrowAuthority`, which takes its velocity from the
+   **hand-speed estimator** and clamps it to `maxLinSpeed = 12` - which is why
+   the Power setting did nothing whatsoever and a still hand threw a snowball at
+   its own feet. Launch is bound to the projectile now, so the velocity the mod
+   asks for is the velocity that goes out, and the argument order is the one the
+   method declares (confirmed against `SlingshotProjectile.cs`, not inferred).
+2. **The rig is no longer poked on every throw.** `SetSnowballActiveLocal` plays
+   the pickup sound, pulses haptics, writes the rig's thrown index (broadcast)
+   and changes the hand's equipment. The old throw called it twice per throw -
+   at the fastest rate, well over a hundred of those a second, which is what
+   made fast settings worse than slow ones. It is called once per held snowball
+   now, because the pooled projectile never needed the hand's snowball at all.
+3. **A throw that cannot be sent is no longer counted.** If
+   `RoomSystem.SendLaunchProjectile` is missing or you are not in a room, the
+   projectile is deactivated again and the throw counts as missed, instead of
+   leaving a snowball only you can see and claiming it went out.
+4. **Failed throws stop retrying 72 times a second.** They wait their own
+   interval. Each failed attempt was a pool lookup plus a tracker call.
+5. **Colour:** the rig answers with a `Color32` and `Launch` takes a `Color`.
+   Those are different structs, so a `Color32` is no longer handed to it; the
+   bytes go to the send, and white is used for the override colour.
+6. Scale is the throwable's own world scale, the way the game launches, so Big
+   Snowballs and a resized rig both change the size on the wire.
+
+`Snowballs Info` gained `room yes/no` and `send yes/NONE`, which are the two
+things a throw actually needs.
+
+
 **v1.11.45 - the route order, and why the Power setting did nothing.** The
 room can see the spam throws now, but two things still fought it, both from
 the order the throw tried its routes:
