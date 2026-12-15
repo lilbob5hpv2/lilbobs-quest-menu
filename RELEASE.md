@@ -1,3 +1,40 @@
+**v1.11.49 - the launch is the game's own method now, not a rebuild of it.**
+Instead of assembling `ObjectPools.Instantiate` -> `GetComponent` ->
+`ProjectileTracker.AddAndIncrementLocalProjectile` -> `Launch` here - four calls
+whose argument order, overload and binding I have now got wrong more than
+once - the throw calls the game's own **`LaunchSnowballLocal`**:
+
+```csharp
+protected virtual SlingshotProjectile LaunchSnowballLocal(
+    Vector3 location, Vector3 velocity, float scale, bool randomColour, Color colour)
+{
+    var component = ObjectPools.instance.Instantiate(randomModelSelection
+        ? localModels[randModelIndex].GetProjectilePrefab() : projectilePrefab)
+        .GetComponent<SlingshotProjectile>();
+    component.Launch(
+        projectileCount: ProjectileTracker.AddAndIncrementLocalProjectile(component, velocity, location, scale),
+        position: location, velocity: velocity, player: NetworkSystem.Instance.LocalPlayer,
+        blueTeam: false, orangeTeam: false, scale: scale,
+        shouldOverrideColor: randomColour, overrideColor: colour);
+    ...
+    return component;
+}
+```
+
+One call, the velocity passed is the velocity launched, and the projectile it
+returns carries `myProjectileCount` - the index the room rebuilds the throw
+from. So the send is `RoomSystem.SendLaunchProjectile(position, velocity,
+RightHand, thatProjectile.myProjectileCount, ...)`, with the game's own count
+rather than one looked up separately.
+
+The rebuilt four-call path stays as the fallback (a build whose
+`LaunchSnowballLocal` is missing or throws), and both paths send through the
+same `snowballSendLaunch`.
+
+`Snowballs Info` gained `local yes/NONE`: whether the game's own launch method
+was found. `local NONE` means the throw is on the rebuilt path.
+
+
 **v1.11.48 - the blackout in 1.11.47 was mine, and `BodyDockPositions` says why.**
 I read the dock's own code this time and the room's lookup is an **array
 subscript**, not a search:

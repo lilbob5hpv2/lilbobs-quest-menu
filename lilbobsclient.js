@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.48";
+const CLIENT_VERSION = "1.11.49";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4233,6 +4233,10 @@ Il2Cpp.perform(() => {
                 if (held)
                     snowballShow(held, false);
                 snowball.armed = false;
+                // and the held snowball this file remembers is the one that was
+                // just switched off, which is still a live object: without this
+                // the next throw would launch the old one
+                snowball.heldRight = pick;
                 return snowballArm(pick);
             }
             catch (e) {
@@ -4759,6 +4763,61 @@ Il2Cpp.perform(() => {
             }
             return args;
         }
+        // The game's own launch into the room, shared by both launch paths: the
+        // event every other client rebuilds the snowball from. Without it a
+        // throw exists on this client only.
+        function snowballSendLaunch(t, pos, vel, count) {
+            if (!snowballInRoom())
+                return false;
+            try {
+                const send = snowballSendMethod();
+                if (!send)
+                    return false;
+                const src = snowballProjectileSource(false);
+                const c = snowballColourBytes(t, false);
+                send.invoke(pos, vel, src === null ? 0 : src, count, false, c[0], c[1], c[2], c[3]);
+                return true;
+            }
+            catch (e) {
+                errOnce("snowball send", e);
+                return false;
+            }
+        }
+        // The game's own local launch, in ONE call. From its decompiled body,
+        // LaunchSnowballLocal does the whole thing:
+        //
+        //   ObjectPools.instance.Instantiate(projectilePrefab)
+        //     .GetComponent<SlingshotProjectile>()
+        //   .Launch(ProjectileTracker.AddAndIncrementLocalProjectile(p, vel,
+        //           pos, scale), pos, vel, LocalPlayer, false, false, scale,
+        //           randomColour, colour)
+        //
+        // Rebuilding those calls here is where this kept going wrong - a wrong
+        // argument order, a method taken off the class, a prefab read as a hash.
+        // The game's own method does it, and the projectile it returns carries
+        // myProjectileCount, which is the number the room needs.
+        function snowballLocalLaunchMethod(t) {
+            try {
+                return t ? t.tryMethod("LaunchSnowballLocal", 5) : null;
+            }
+            catch (_) {
+                return null;
+            }
+        }
+        function snowballGameLaunchLocal(t, pos, vel, scale) {
+            try {
+                const m = snowballLocalLaunchMethod(t);
+                if (!m)
+                    return null;
+                const colour = snowballThrowColour(t, false) ?? [1, 1, 1, 1];
+                const p = m.invoke(pos, vel, scale, false, colour);
+                return p && !p.isNull() ? p : null;
+            }
+            catch (e) {
+                errOnce("snowball local launch", e);
+                return null;
+            }
+        }
         function snowballGameThrow(pos, vel) {
             const t = snowballHeld(false) ?? snowballHeld(true);
             const pools = snowballPoolClass();
@@ -4779,6 +4838,47 @@ Il2Cpp.perform(() => {
             // the arm the room reads: it draws a throw only from a rig that is
             // holding a snowball, and it is one broadcast, not one per throw
             snowballKeepArmed();
+            // the size the game itself launches with: the throwable's own world
+            // scale, so a big rig throws a big snowball, and Big Snowballs
+            // multiplies it the way its own size level does to the held one
+            let scale = 1;
+            try {
+                const ls = getTransform(t).method("get_lossyScale").invoke();
+                const sx = Number(ls.field("x").value);
+                if (Number.isFinite(sx) && sx > 0)
+                    scale = sx;
+            }
+            catch (_) { }
+            if (snowballFun.big)
+                scale *= 4;
+            // 1. the game's own launch, in one call, then its own send. This is
+            // the whole of what the room needs, and it cannot get the arguments
+            // wrong because it is the game's own code that builds them.
+            try {
+                const p = snowballGameLaunchLocal(t, pos, vel, scale);
+                if (p) {
+                    let count = -1;
+                    try {
+                        count = Number(p.field("myProjectileCount").value);
+                    }
+                    catch (_) { }
+                    if (Number.isFinite(count) && count >= 0 && snowballSendLaunch(t, pos, vel, count)) {
+                        snowball.pool++;
+                        snowballRoute(1);
+                        return true;
+                    }
+                    // made here and now, but the room was not told: take it back
+                    // out of the world rather than leave a snowball only this
+                    // client has hanging in the air
+                    try {
+                        p.method("Deactivate", 0).invoke();
+                    }
+                    catch (_) { }
+                }
+            }
+            catch (e) {
+                errOnce("snowball local launch", e);
+            }
             try {
                 // the prefab is the throwable's own field: the game instantiates
                 // the prefab itself, not a hash of it. It is the same object for
@@ -4843,20 +4943,6 @@ Il2Cpp.perform(() => {
                     errOnce("snowball launch", "the pool made no projectile");
                     return false;
                 }
-                // the size the game itself launches with: the throwable's own
-                // world scale, so a big rig throws a big snowball, and Big
-                // Snowballs multiplies it the way its own size level does to
-                // the snowball held in the hand
-                let scale = 1;
-                try {
-                    const ls = getTransform(t).method("get_lossyScale").invoke();
-                    const sx = Number(ls.field("x").value);
-                    if (Number.isFinite(sx) && sx > 0)
-                        scale = sx;
-                }
-                catch (_) { }
-                if (snowballFun.big)
-                    scale *= 4;
                 // the tracker's count is the game's own, and it is what the
                 // room rebuilds the throw from
                 const m = snowballTrackerMethod();
@@ -4903,28 +4989,9 @@ Il2Cpp.perform(() => {
                 }
                 launch.invoke.apply(launch, snowballLaunchArgs(launch, pos, vel, player,
                     scale, colour, randomColour, count));
-                // the send the room receives - this is what makes the throw
-                // server-sided: without it the projectile exists here only.
-                // The game sends it only inside a room, so this does too.
-                let sent = false;
-                if (snowballInRoom()) {
-                    try {
-                        const send = snowballSendMethod();
-                        if (send) {
-                            const src = snowballProjectileSource(false);
-                            const c = snowballColourBytes(t, false);
-                            send.invoke(pos, vel, src === null ? 0 : src, count, randomColour,
-                                c[0], c[1], c[2], c[3]);
-                            sent = true;
-                        }
-                    }
-                    catch (e) {
-                        errOnce("snowball send", e);
-                    }
-                }
-                if (!sent) {
-                    // a throw the room is not told about is a throw only this
-                    // client has: it is not counted as one that went out
+                // and the send the room receives - this is what makes the throw
+                // server-sided. Without it the projectile exists here only.
+                if (!snowballSendLaunch(t, pos, vel, count)) {
                     errOnce("snowball send", "no RoomSystem.SendLaunchProjectile - the room is not told about this throw");
                     try {
                         p.method("Deactivate", 0).invoke();
@@ -5021,6 +5088,7 @@ Il2Cpp.perform(() => {
                 ", send " + (snowballSendMethod() ? "yes" : "NONE") +
                 ", held " + (r ? (snowballIsGrowing(r) ? "GROWING (the room will not draw it)" : "plain") : "none") +
                 ", arm " + (snowballArmedIndex() < 0 ? "NONE" : snowballArmedIndex()) +
+                ", local " + (r && snowballLocalLaunchMethod(r) ? "yes" : "NONE") +
                 ", server " + snowball.server +
                 ", game " + snowball.gameThrows +
                 ", pool " + snowball.pool +
