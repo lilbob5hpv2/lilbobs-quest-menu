@@ -1,3 +1,16 @@
+**v1.11.53 - the Snowball Gun named a function that was not there.** The
+`snowballDirFrom` helper was lost in a rewrite of the snowball section, and
+the Snowball Gun was the only mod left calling it - so pressing its trigger
+threw a `not defined` every time and did nothing. It aims with the ballistic
+solver the other guns use (`snowballAimVelocity`) now, so it shares the same
+arc, the same Power and the game's own gravity as Fling Gun. **v1.11.52 has
+this bug in it: skip it.** (Its `check` job failed after the release had
+already gone out - the release job only parses the file with `node --check`,
+which does not catch an undefined name; the lint pass does. From now on the
+lint has to pass before a release ships, not after.)
+
+**v1.11.51 - three things the room needs were wrong, and all three were read
+off the game instead of guessed.**
 **v1.11.52 - the whole file swept for the bugs this session kept finding.**
 Every mod was read against the four bug classes that had actually broken mods
 this session, and the one hit is fixed:

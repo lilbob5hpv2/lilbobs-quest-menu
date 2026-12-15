@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.52";
+const CLIENT_VERSION = "1.11.53";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -8575,7 +8575,7 @@ Il2Cpp.perform(() => {
                             to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
                                 from[2] + f.field("z").value * 10];
                         }
-                        snowballThrow(from, snowballDirFrom(from, to, snowball.power));
+                        snowballThrow(from, snowballAimVelocity(from, to, snowball.power));
                     }
                     catch (e) {
                         errOnce("snowball gun", e);

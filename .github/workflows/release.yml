@@ -57,10 +57,59 @@ jobs:
           fi
 
       # the file is checked before anything is published: v1.8.5 shipped with a
-      # syntax error in it, and this is the check that would have stopped it
+      # syntax error in it, and v1.11.52 shipped with an undefined name - the
+      # parse alone does not catch that one, the lint pass does
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - name: Check the file parses
         if: steps.check.outputs.exists == 'false'
         run: node --check lilbobsclient.js
+      - name: Check every name is defined
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i --no-audit --no-fund eslint@9 >/dev/null 2>&1
+          cat > eslint.config.mjs <<'EOF'
+          export default [
+            {
+              files: ["lilbobsclient.js"],
+              languageOptions: {
+                ecmaVersion: 2023,
+                sourceType: "script",
+                globals: {
+                  Il2Cpp: "readonly",
+                  Memory: "readonly",
+                  Interceptor: "readonly",
+                  Process: "readonly",
+                  Module: "readonly",
+                  NativeFunction: "readonly",
+                  Thread: "readonly",
+                  Backtracer: "readonly",
+                  DebugSymbol: "readonly",
+                  File: "readonly",
+                  Java: "readonly",
+                  console: "readonly",
+                  globalThis: "readonly",
+                  setTimeout: "readonly",
+                  clearTimeout: "readonly",
+                  setInterval: "readonly",
+                  clearInterval: "readonly",
+                },
+              },
+              rules: {
+                "no-undef": "error",
+                "no-redeclare": "error",
+                "no-dupe-keys": "error",
+                "no-unreachable": "error",
+                "no-func-assign": "error",
+                "valid-typeof": "error",
+                "no-unused-vars": "off",
+              },
+            },
+          ];
+          EOF
+          npx eslint lilbobsclient.js
 
       - name: Publish
         if: steps.check.outputs.exists == 'false'
