@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.49";
+const CLIENT_VERSION = "1.11.50";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3899,6 +3899,10 @@ Il2Cpp.perform(() => {
             sender: undefined, source: undefined,
             // the held snowball is switched on once per press, not per throw
             armedKey: "", armed: false, armAt: 0,
+            // when the last throw the room was told about went out: the FX
+            // limiter on the receiving end is the ceiling, so this is what
+            // keeps the stream at a rate it will actually draw
+            lastAt: 0,
         };
         function snowballThrowableClass() {
             if (snowball.throwable === undefined)
@@ -4420,9 +4424,18 @@ Il2Cpp.perform(() => {
         }
         function snowballRateNext(step) {
             snowball.spamEvery = snowballCycle(SNOWBALL_RATES, snowball.spamEvery, step);
-            snowballLabel("Snowball Rate", "Snowball Rate: " + snowball.spamEvery + "s");
-            sendNotification("Snowballs every " + snowball.spamEvery + "s", false, 4);
-            console.log("[Lilbobs] snowballs: every " + snowball.spamEvery + "s");
+            // the rate the room is told is the one above SNOWBALL_SEND_EVERY:
+            // below that the extra events are dropped on the receiving end, so
+            // the label says both rather than promising a stream that will not
+            // arrive
+            const eff = Math.max(snowball.spamEvery, SNOWBALL_SEND_EVERY);
+            snowballLabel("Snowball Rate",
+                "Snowball Rate: " + snowball.spamEvery + "s" +
+                (eff > snowball.spamEvery ? " (" + eff + "s to the room)" : ""));
+            sendNotification("Snowballs every " + eff + "s" +
+                (eff > snowball.spamEvery ? " (the room's limit)" : ""), false, 4);
+            console.log("[Lilbobs] snowballs: every " + snowball.spamEvery + "s, " +
+                eff + "s to the room");
         }
         function snowballPowerNext(step) {
             snowball.power = snowballCycle(SNOWBALL_POWERS, snowball.power, step);
@@ -4497,9 +4510,26 @@ Il2Cpp.perform(() => {
             snowball.routes[n] = true;
             console.log("[Lilbobs] snowball throw: route " + n + " answered");
         }
+        // The room draws a projectile through FXSystem, which rate-limits each
+        // rig and each FX type with a CallLimiter - `CheckCallSpam` - and drops
+        // the call before OnPlayFX is ever reached once the budget is spent. So
+        // a faster stream is not more snowballs: it is the same handful drawn
+        // and the rest thrown away on their machines, plus an RPC count that
+        // trips the receiver's own MonkeAgent. One throw per SNOWBALL_SEND_EVERY
+        // is what the room will actually draw, and 0.3 s is the rate that showed
+        // up best when it was tested.
+        const SNOWBALL_SEND_EVERY = 0.3;
+        function snowballSendDue() {
+            return Date.now() - (snowball.lastAt || 0) >= SNOWBALL_SEND_EVERY * 1000;
+        }
         function snowballThrow(pos, vel) {
+            // the budget is the room's, not ours: spend one throw on it, not
+            // twenty that it discards
+            if (!snowballSendDue())
+                return false;
             if (snowballGameThrow(pos, vel)) {
                 snowball.server++;
+                snowball.lastAt = Date.now();
                 snowballRoute(1);
                 return true;
             }
@@ -4509,6 +4539,7 @@ Il2Cpp.perform(() => {
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.gameThrows++;
                     snowball.server++;
+                    snowball.lastAt = Date.now();
                     snowballRoute(2);
                     // the game's own throw switches the snowball off as it
                     // sends it, so the hand is armed again on the next throw
@@ -4520,6 +4551,7 @@ Il2Cpp.perform(() => {
             }
             if (snowballMakerThrow(vel)) {
                 snowball.server++;
+                snowball.lastAt = Date.now();
                 snowballRoute(3);
                 return true;
             }
@@ -5085,6 +5117,7 @@ Il2Cpp.perform(() => {
                 ", template " + (snowballTemplate(false) ? "yes" : "NONE") +
                 ", tracker " + (snowballTrackerMethod() ? "yes" : "NONE") +
                 ", room " + (snowballInRoom() ? "yes" : "no") +
+                ", sent " + (snowball.lastAt ? Math.max(0, Math.round((Date.now() - snowball.lastAt) / 100)) / 10 + "s ago" : "never") +
                 ", send " + (snowballSendMethod() ? "yes" : "NONE") +
                 ", held " + (r ? (snowballIsGrowing(r) ? "GROWING (the room will not draw it)" : "plain") : "none") +
                 ", arm " + (snowballArmedIndex() < 0 ? "NONE" : snowballArmedIndex()) +
@@ -6548,7 +6581,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Crash Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim at a player, pull the trigger: a fan of the game's own snowballs is thrown at their chest, along the arc gravity will carry it. Host only for a real kick - as host it closes their connection instead, because closing a connection is the host's call.",
+                toolTip: "Hold grab, aim at a player, pull the trigger: the game's own snowball is thrown at their chest along the arc gravity will carry it, at the fastest rate the room will draw. Host only for a real kick - as host it closes their connection instead, because closing a connection is the host's call.",
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < crashGunNext)
                         return;
@@ -6570,17 +6603,16 @@ Il2Cpp.perform(() => {
                         }
                         // no host: what a client can do to another player is
                         // the game's own snowball, out of the right hand and at
-                        // their chest - a burst, because one that misses is a
-                        // gun that does nothing
+                        // their chest. One throw, not a burst: the room's FX
+                        // limiter discards everything past its budget, so four
+                        // more in the same frame were four wasted events
                         const mine = posOf(rightHandTransform) ?? posOf(headCollider);
                         const to = aimPointOf(target);
                         if (!mine || !to)
                             return;
                         const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
-                        for (let i = 0; i < 5; i++)
-                            snowballThrow(from, snowballAimVelocity(from,
-                                [to[0], to[1] + (i - 2) * 0.12, to[2]], snowball.power + i));
-                        sendNotification("Crash Gun: a burst of snowballs (no host)", false, 3);
+                        snowballThrow(from, snowballAimVelocity(from, to, snowball.power));
+                        sendNotification("Crash Gun: a snowball at them (no host)", false, 3);
                     }
                     catch (e) {
                         errOnce("crash gun", e);
@@ -7536,7 +7568,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Fling Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim at a player, pull the trigger: three of the game's own snowballs leave your right hand in a fan, arced onto their chest. With nothing on the beam they go where you look.",
+                toolTip: "Hold grab, aim at a player, pull the trigger: one of the game's own snowballs leaves your right hand, arced onto their chest, at the fastest rate the room will draw. With nothing on the beam it goes where you look.",
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < flingGunNext)
                         return;
@@ -7567,18 +7599,11 @@ Il2Cpp.perform(() => {
                             to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
                                 from[2] + f.field("z").value * 10];
                         }
-                        // three in a fan, not one: a single snowball at a moving
-                        // player is a miss, and a miss is a gun that "does
-                        // nothing"
+                        // one throw per pull, at the rate the room will draw:
+                        // a fan of three in the same frame spent three of its
+                        // limiter slots and showed the same one snowball
                         const speed = snowball.power * 1.4;
                         snowballThrow(from, snowballAimVelocity(from, to, speed));
-                        const side = [to[0] - from[0], 0, to[2] - from[2]];
-                        const sl = Math.hypot(side[0], side[2]) || 1;
-                        for (const k of [-1, 1]) {
-                            const off = [to[0] + (side[2] / sl) * k * 0.6, to[1] + 0.25,
-                                to[2] - (side[0] / sl) * k * 0.6];
-                            snowballThrow(from, snowballAimVelocity(from, off, speed));
-                        }
                     }
                     catch (e) {
                         errOnce("fling gun", e);
@@ -8227,7 +8252,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Rate",
                 isTogglable: false,
-                toolTip: "Press to change how often a snowball is fired: 1, 0.5, 0.3, 0.2, 0.15, 0.1, 0.05, 0.02 s between two throws. Its label shows the one in use.",
+                toolTip: "Press to change how often a snowball is fired: 1, 0.5, 0.3, 0.2, 0.15, 0.1, 0.05, 0.02 s between two throws. Below 0.3 s the room draws at 0.3 s regardless - its own FX limiter drops the rest - and the label says so.",
                 method: () => {
                     snowballRateNext(1);
                 },

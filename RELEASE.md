@@ -1,3 +1,38 @@
+**v1.11.50 - the room's own FX limiter is the ceiling, so the throws are paced
+to it.** This is what `FXSystem` does with a projectile event on the receiving
+end:
+
+```csharp
+public static void PlayFXForRig(FXType fxType, IFXContext context, PhotonMessageInfoWrapped info) {
+    FXSystemSettings settings = context.settings;              // the sender rig's
+    if (settings.forLocalRig) context.OnPlayFX();
+    else if (CheckCallSpam(settings, (int)fxType, info.SentServerTime)) context.OnPlayFX();
+}
+```
+
+and `CheckCallSpam` is a `CallLimiter` - a ring of timestamps with a cooldown
+per FX type. Past that budget `OnPlayFX` is never called, so the snowball is
+never spawned on their machine. Nothing about the event changes that: it is
+discarded before anything looks at it.
+
+So sending faster was never more snowballs - it was the same few drawn and the
+rest thrown away, and every discarded one still counted against the receiver's
+own `MonkeAgent` RPC counter. What changed:
+
+1. **One throw per 0.3 s, shared by every snowball mod.** `snowballThrow` is the
+   single gate, and it spends one slot on the room's budget per throw instead of
+   twenty that get dropped. 0.3 s is the rate that showed up best when it was
+   tested - that was the limiter talking, not the mod.
+2. **Bursts are gone.** Crash Gun's five-in-a-frame and Fling Gun's fan of three
+   were spending three and five limiter slots in the same instant to draw one
+   snowball. Both throw one now.
+3. **The Rate button says both numbers.** Anything under 0.3 s reads
+   `0.05s (0.3s to the room)`, because below that the label would be promising a
+   stream that will not arrive.
+4. `Snowballs Info` gained `sent N.Ns ago`: whether a throw has ever gone out,
+   and how long since the last one the room was told about.
+
+
 **v1.11.49 - the launch is the game's own method now, not a rebuild of it.**
 Instead of assembling `ObjectPools.Instantiate` -> `GetComponent` ->
 `ProjectileTracker.AddAndIncrementLocalProjectile` -> `Launch` here - four calls
