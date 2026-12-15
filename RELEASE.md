@@ -1,3 +1,49 @@
+**v1.11.51 - three things the room needs were wrong, and all three were read
+off the game instead of guessed.**
+
+1. **The source a throw is sent as was 0 - ProjectileWeapon - on every throw.**
+   `RoomSystem.DeserializeLaunchProjectile` switches on it:
+
+```csharp
+switch (projectileSource) {
+default:               return;                              // <- nothing spawned
+case ProjectileSource.ProjectileWeapon: ...                  // the weapon path
+case ProjectileSource.LeftHand:
+    tempThrowableGO = targetRig.myBodyDockPositions.GetLeftHandThrowable();  break;
+case ProjectileSource.RightHand:
+    tempThrowableGO = targetRig.myBodyDockPositions.GetRightHandThrowable(); break;
+}
+```
+
+   and the values are `ProjectileWeapon = 0, LeftHand = 1, RightHand = 2`. Every
+   throw went out as source 0, which is the branch the receiver only takes for a
+   `ProjectileWeapon`, so the hand path never ran and nothing was ever drawn -
+   which is exactly "no one can see the snowballs". The numbers are the game's own
+   declaration order now, and the nested enum is read once and cross-checked
+   against them.
+2. **The throw was launched from a different snowball than the rig published.**
+   The receiver builds its copy from the throwable it ARMS:
+   `tempThrowableRef.ProjectileHash` -> `ObjectPools.instance.Instantiate(num)`,
+   so a launch from another rig's snowball was the wrong size and the wrong
+   prefab. The throw now arms the rig's own dock snowball first and launches
+   from that same object (`snowball.armedThrowable`).
+3. **The rate was a hard-coded 0.3 s.** The real budget is
+   `FXSystemSettings.callSettings[(int)FXType.Projectile]`, a `CallLimiter` with
+   `callHistoryLength` and `timeCooldown`, and the receive rate is
+   `callHistoryLength / timeCooldown` throws a second. That is read off the rig at
+   runtime now - a hair under it, because sending exactly on the budget leaves the
+   limiter dropping every other one - and the Rate button prints what the room
+   will actually draw.
+
+`Snowballs Info` now reads `source N`, `budget N/s`, `every Ns`, `arm N (left
+N)`, `sent N` for a throw that is sent, and `local` for the game's own launch
+method. Those five numbers end the guessing.
+
+Arming is checked against the live published index (`snowballArmedIndex`) rather
+than a remembered flag, so the game clearing the index (its own release, an
+equipment change, the other hand's pickup) cannot leave the rig empty.
+
+
 **v1.11.50 - the room's own FX limiter is the ceiling, so the throws are paced
 to it.** This is what `FXSystem` does with a projectile event on the receiving
 end:

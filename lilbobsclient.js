@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.50";
+const CLIENT_VERSION = "1.11.51";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3881,8 +3881,10 @@ Il2Cpp.perform(() => {
         const snowball = {
             throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
             hash: null, made: 0, pool: 0, sized: {}, funFrame: -1, spamNext: 0,
-            throwCalls: null, gameThrows: 0, server: 0, missed: 0, dumped: false,
+            throwCalls: null, gameThrows: 0, server: 0, sent: 0, missed: 0, dumped: false,
             routes: {}, tracker: undefined,
+            // the room's own FX budget, read off the rig: what it will draw
+            budget: undefined,
             eventCode: undefined,
             // the two the user sets: seconds between two throws, and metres a
             // second a thrown snowball leaves the hand with
@@ -3896,7 +3898,7 @@ Il2Cpp.perform(() => {
             // a walk of the rig, the maker and the scene
             heldRight: undefined, heldLeft: undefined, prefab: undefined, prefabAt: 0,
             // the game's own launch into the room, and the client it sits on
-            sender: undefined, source: undefined,
+            sender: undefined, source: undefined, sourceLeft: undefined, sourceChecked: false,
             // the held snowball is switched on once per press, not per throw
             armedKey: "", armed: false, armAt: 0,
             // when the last throw the room was told about went out: the FX
@@ -4123,22 +4125,81 @@ Il2Cpp.perform(() => {
         // and changes the hand's equipment, so calling it on every throw of a
         // spam was dozens of those a second. It is called when the hand's
         // snowball changes, not otherwise.
+        //
+        // The index it publishes is the whole of what the room reads:
+        // RoomSystem's receiver calls GetRightHandThrowable(), which is
+        // `rightHandThrowables[myRig.RightThrowableProjectileIndex]`. Plenty of
+        // things that are not this menu clear that index - the game's own
+        // release, an equipment change, the other hand's pickup - and a cached
+        // "already armed" flag survived every one of them, so once it went to
+        // -1 the rig stayed empty and every later throw was drawn on nobody
+        // else's screen. snowballArm checks the live index against the
+        // snowball's own throwableMakerIndex and only touches the rig when it
+        // is wrong, so an armed hand costs nothing.
+        function snowballDockLength(left) {
+            try {
+                const dock = LocalRig.field("myBodyDockPositions").value;
+                if (!dock || dock.isNull())
+                    return -1;
+                const f = dock.tryField(left ? "leftHandThrowables" : "rightHandThrowables");
+                const arr = f ? f.value : null;
+                if (!arr || arr.isNull())
+                    return -1;
+                return Number(arr.length);
+            }
+            catch (_) {
+                return -1;
+            }
+        }
+        // Which hand a throwable belongs to, from its own field: a snowball's
+        // maker index only means something against the array for its own hand.
+        function snowballIsLeft(t) {
+            try {
+                return !!t.field("isLeftHanded").value;
+            }
+            catch (_) { }
+            return false;
+        }
         function snowballArm(t) {
             if (!t || t.isNull())
                 return false;
-            let key = "";
+            const left = snowballIsLeft(t);
+            let makerIndex = NaN;
             try {
-                key = String(t.handle);
+                makerIndex = Number(t.field("throwableMakerIndex").value);
             }
-            catch (_) {
+            catch (_) { }
+            if (!Number.isFinite(makerIndex) || makerIndex < 0) {
+                // no maker index to check the published one against: the
+                // object's own key is all there is to go on
+                let key = "";
+                try {
+                    key = String(t.handle);
+                }
+                catch (_) {
+                    return false;
+                }
+                if (snowball.armedKey === key && snowball.armed && snowballArmedIndex(left) >= 0)
+                    return true;
+                const on = snowballShow(t, true);
+                snowball.armedKey = key;
+                snowball.armed = !!on;
+                return on;
+            }
+            const len = snowballDockLength(left);
+            if (len > 0 && makerIndex >= len) {
+                errOnce("snowball arm", "this snowball's throwableMakerIndex is " + makerIndex +
+                    " but that hand holds " + len + " throwables - the room would index past the end");
                 return false;
             }
-            if (snowball.armedKey === key && snowball.armed)
+            if (snowball.armed && snowballArmedIndex(left) === makerIndex)
                 return true;
-            const on = snowballShow(t, true);
-            snowball.armedKey = key;
-            snowball.armed = !!on;
-            return on;
+            snowball.armedKey = String(t.handle);
+            snowball.armed = !!snowballShow(t, true) && snowballArmedIndex(left) === makerIndex;
+            if (!snowball.armed)
+                errOnce("snowball arm", "the rig still publishes " + snowballArmedIndex(left) +
+                    " after arming a snowball whose maker index is " + makerIndex);
+            return snowball.armed;
         }
         // Whether this client is in a room: the game sends a throw to the room
         // only when it is, and a launch outside one has nothing to send to.
@@ -4197,15 +4258,35 @@ Il2Cpp.perform(() => {
         }
         // The index this rig publishes as the snowball it holds: the room reads
         // exactly this. -1 means the hand is empty, and an empty hand is a throw
-        // nobody draws.
-        function snowballArmedIndex() {
+        // nobody draws. It is a property (`RightThrowableProjectileIndex`) over
+        // `reliableState.rThrowableProjectileIndex`, so both are tried, and -2
+        // says this build answered neither.
+        function snowballArmedIndex(left) {
             try {
-                const v = Number(LocalRig.field("RightThrowableProjectileIndex").value);
-                return Number.isFinite(v) ? v : -2;
+                const v = Number(LocalRig.method(left ? "get_LeftThrowableProjectileIndex"
+                    : "get_RightThrowableProjectileIndex", 0).invoke());
+                if (Number.isFinite(v))
+                    return v;
             }
-            catch (_) {
-                return -2;
+            catch (_) { }
+            try {
+                const v = Number(LocalRig.field(left ? "LeftThrowableProjectileIndex"
+                    : "RightThrowableProjectileIndex").value);
+                if (Number.isFinite(v))
+                    return v;
             }
+            catch (_) { }
+            try {
+                const st = LocalRig.field("reliableState").value;
+                if (st && !st.isNull()) {
+                    const v = Number(st.field(left ? "lThrowableProjectileIndex"
+                        : "rThrowableProjectileIndex").value);
+                    if (Number.isFinite(v))
+                        return v;
+                }
+            }
+            catch (_) { }
+            return -2;
         }
         // One of the dock's own snowballs is kept switched on, and a plain one is
         // picked over the growing one, because RoomSystem refuses a
@@ -4230,8 +4311,10 @@ Il2Cpp.perform(() => {
                     errOnce("snowball growing",
                         "every right-hand snowball this rig carries is a GrowingSnowballThrowable - RoomSystem draws none of them for the room");
                 }
-                if (held && String(held.handle) === String(pick.handle))
+                if (held && String(held.handle) === String(pick.handle)) {
+                    snowball.armedThrowable = pick;
                     return snowballArm(held);
+                }
                 // switching: the hand's snowball goes off first, or the rig is
                 // left holding two
                 if (held)
@@ -4241,6 +4324,7 @@ Il2Cpp.perform(() => {
                 // just switched off, which is still a live object: without this
                 // the next throw would launch the old one
                 snowball.heldRight = pick;
+                snowball.armedThrowable = pick;
                 return snowballArm(pick);
             }
             catch (e) {
@@ -4424,18 +4508,19 @@ Il2Cpp.perform(() => {
         }
         function snowballRateNext(step) {
             snowball.spamEvery = snowballCycle(SNOWBALL_RATES, snowball.spamEvery, step);
-            // the rate the room is told is the one above SNOWBALL_SEND_EVERY:
+            // the rate the room is told is the one its own FX limiter draws at:
             // below that the extra events are dropped on the receiving end, so
             // the label says both rather than promising a stream that will not
             // arrive
-            const eff = Math.max(snowball.spamEvery, SNOWBALL_SEND_EVERY);
+            const room = snowballRoomEvery();
+            const eff = snowballEveryNow();
             snowballLabel("Snowball Rate",
                 "Snowball Rate: " + snowball.spamEvery + "s" +
                 (eff > snowball.spamEvery ? " (" + eff + "s to the room)" : ""));
             sendNotification("Snowballs every " + eff + "s" +
                 (eff > snowball.spamEvery ? " (the room's limit)" : ""), false, 4);
             console.log("[Lilbobs] snowballs: every " + snowball.spamEvery + "s, " +
-                eff + "s to the room");
+                eff + "s to the room" + (room > 0 ? "" : " (no limit read)"));
         }
         function snowballPowerNext(step) {
             snowball.power = snowballCycle(SNOWBALL_POWERS, snowball.power, step);
@@ -4510,17 +4595,92 @@ Il2Cpp.perform(() => {
             snowball.routes[n] = true;
             console.log("[Lilbobs] snowball throw: route " + n + " answered");
         }
-        // The room draws a projectile through FXSystem, which rate-limits each
-        // rig and each FX type with a CallLimiter - `CheckCallSpam` - and drops
-        // the call before OnPlayFX is ever reached once the budget is spent. So
-        // a faster stream is not more snowballs: it is the same handful drawn
-        // and the rest thrown away on their machines, plus an RPC count that
-        // trips the receiver's own MonkeAgent. One throw per SNOWBALL_SEND_EVERY
-        // is what the room will actually draw, and 0.3 s is the rate that showed
-        // up best when it was tested.
-        const SNOWBALL_SEND_EVERY = 0.3;
+        // ---- how fast the room will actually draw a throw -------------------
+        // The receiver never looks at a projectile event directly: it hands it
+        // to FXSystem.PlayFXForRig, which is
+        //
+        //   if (settings.forLocalRig) context.OnPlayFX();
+        //   else if (CheckCallSpam(settings, (int)fxType, info.SentServerTime)) ...
+        //
+        // and CheckCallSpam is a CallLimiter - a ring of `callHistoryLength`
+        // timestamps, each written as `now + timeCooldown`. A call is dropped
+        // unless `callHistoryLength` calls fit in one `timeCooldown`. So the
+        // rate that is actually drawn is
+        //
+        //     callHistoryLength / timeCooldown   throws per second
+        //
+        // and anything faster than that is not more snowballs on their screen,
+        // it is the same handful drawn and the rest discarded - plus RPC count
+        // against the receiver's own MonkeAgent. The numbers are read off this
+        // build's own FXSystemSettings (the same asset every rig's copy is made
+        // from), because a hard-coded guess at them is what made the rate
+        // setting useless: it was below the real budget on some builds and far
+        // above it on others.
+        function snowballFxBudget() {
+            if (snowball.budget !== undefined)
+                return snowball.budget;
+            snowball.budget = null;
+            let why = "no fxSettings on the rig";
+            try {
+                const settings = LocalRig ? LocalRig.field("fxSettings").value : null;
+                if (settings && !settings.isNull()) {
+                    // FXType.Projectile is 4 in the game's own enum order, and
+                    // callSettings is indexed by it
+                    const arr = settings.field("callSettings").value;
+                    if (!arr || arr.isNull())
+                        why = "no callSettings array";
+                    else {
+                        const entry = arr.get(4);
+                        if (!entry || entry.isNull())
+                            why = "no limiter for projectiles";
+                        else {
+                            const limiter = entry.field("CallLimitSettings").value;
+                            if (!limiter || limiter.isNull())
+                                why = "no CallLimiter for projectiles";
+                            else {
+                                const len = Number(limiter.field("callHistoryLength").value);
+                                const cool = Number(limiter.field("timeCooldown").value);
+                                if (Number.isFinite(len) && len > 0 && Number.isFinite(cool) && cool >= 0) {
+                                    // a hair under the budget, not exactly on
+                                    // it: sent at exactly N/C the phase drifts
+                                    // and the limiter drops every other one
+                                    const every = cool > 0 ? (cool / len) * 1.05 : 0;
+                                    snowball.budget = { len, cool, every };
+                                    console.log("[Lilbobs] snowball rate: the room draws " +
+                                        (every > 0 ? (1 / every).toFixed(2) : "unlimited") +
+                                        "/s (" + len + " per " + cool + "s)");
+                                }
+                                else
+                                    why = "callHistoryLength " + len + ", timeCooldown " + cool;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (e) {
+                why = String(e);
+            }
+            if (!snowball.budget) {
+                errOnce("snowball rate", "the room's FX budget could not be read (" + why +
+                    "), pacing at 0.3s");
+                snowball.budget = { len: 1, cool: 0.3, every: 0.3 };
+            }
+            return snowball.budget;
+        }
+        // The shortest gap the room will draw at. A zero cooldown is an
+        // unlimited limiter, and then only the setting matters.
+        function snowballRoomEvery() {
+            const b = snowballFxBudget();
+            return b.every > 0 ? b.every : 0;
+        }
+        // The gap a throw is actually sent at: the setting, unless the room's
+        // own budget is slower than it.
+        function snowballEveryNow() {
+            const room = snowballRoomEvery();
+            return room > snowball.spamEvery ? room : snowball.spamEvery;
+        }
         function snowballSendDue() {
-            return Date.now() - (snowball.lastAt || 0) >= SNOWBALL_SEND_EVERY * 1000;
+            return Date.now() - (snowball.lastAt || 0) >= snowballEveryNow() * 1000;
         }
         function snowballThrow(pos, vel) {
             // the budget is the room's, not ours: spend one throw on it, not
@@ -4533,9 +4693,12 @@ Il2Cpp.perform(() => {
                 snowballRoute(1);
                 return true;
             }
-            const t = snowballHeld(false) ?? snowballHeld(true);
+            // the rig's own dock snowball, kept armed: the room's receiver
+            // reads the rig's published index, and an empty hand is a throw it
+            // draws nothing for - so the throw goes out only when the rig is
+            // actually holding one
+            const t = snowball.armedThrowable ?? snowball.heldRight ?? snowballHeld(false);
             if (t) {
-                snowballArm(t);
                 if (snowballGameOwnThrow(t, vel)) {
                     snowball.gameThrows++;
                     snowball.server++;
@@ -4686,38 +4849,61 @@ Il2Cpp.perform(() => {
                 return null;
             }
         }
+        // The source a throw is sent as, and this is the whole reason nobody
+        // saw a snowball. RoomSystem's receiver switches on it:
+        //
+        //   case ProjectileSource.RightHand:
+        //       tempThrowableGO = targetRig.myBodyDockPositions.GetRightHandThrowable();
+        //   default:
+        //       return;                      // <- nothing is ever spawned
+        //
+        // and the three values are `ProjectileWeapon = 0, LeftHand = 1,
+        // RightHand = 2` in the game's own order. Reading them off the nested
+        // enum answered nothing on this build, so every throw went out as
+        // source 0 - ProjectileWeapon - and the receiver took its `default:
+        // return` branch and drew nothing at all. The numbers are the game's
+        // own declaration order now, with the enum cross-checked when it does
+        // answer.
         function snowballProjectileSource(left) {
-            // a value that was found is kept; a miss is retried, in case the
-            // first throw happened before the game had built its room
-            if (snowball.source != null)
-                return snowball.source;
+            // resolved once: this is on the throw path, and a class walk there
+            // is a class walk per throw
+            if (snowball.sourceChecked)
+                return left ? snowball.sourceLeft : snowball.source;
+            snowball.sourceChecked = true;
+            // the game's own declaration order is ProjectileWeapon = 0,
+            // LeftHand = 1, RightHand = 2, and a throw with the wrong one is a
+            // throw the receiver drops
+            snowball.source = 2;
+            snowball.sourceLeft = 1;
             try {
-                const k = clsAny(AssemblyCSharp, "RoomSystem")
-                    ?? findClassEndingWith("RoomSystem");
-                if (!k)
-                    return null;
-                // ProjectileSource is a nested enum: its values are static
-                // fields on the nested class, found by the end of its name
+                const k = clsAny(AssemblyCSharp, "RoomSystem") ?? findClassEndingWith("RoomSystem");
                 let src = null;
-                try {
-                    src = clsAny(AssemblyCSharp, "RoomSystem.ProjectileSource");
-                }
-                catch (_) { }
-                if (!src)
+                if (k) {
                     try {
-                        src = k.nested("ProjectileSource");
+                        src = clsAny(AssemblyCSharp, "RoomSystem.ProjectileSource");
                     }
                     catch (_) { }
-                if (!src)
-                    return null;
-                const v = Number(src.field(left ? "LeftHand" : "RightHand").value);
-                if (Number.isFinite(v))
-                    snowball.source = v;
-                return Number.isFinite(v) ? v : null;
+                    if (!src) {
+                        try {
+                            src = k.nested("ProjectileSource");
+                        }
+                        catch (_) { }
+                    }
+                }
+                if (src) {
+                    const right = Number(src.field("RightHand").value);
+                    const lft = Number(src.field("LeftHand").value);
+                    if (Number.isFinite(right) && right >= 0)
+                        snowball.source = right;
+                    if (Number.isFinite(lft) && lft >= 0)
+                        snowball.sourceLeft = lft;
+                }
             }
-            catch (_) {
-                return null;
-            }
+            catch (_) { }
+            console.log("[Lilbobs] snowball source: the room is told " + snowball.source +
+                " (right hand) and " + snowball.sourceLeft + " (left)" +
+                (snowball.source === 2 ? " - the game's own declaration order" : " - read off the enum"));
+            return left ? snowball.sourceLeft : snowball.source;
         }
         // The colour a throw goes out with. The rig answers with a Color32 and
         // Launch takes a Color: those are different structs, and a Color32
@@ -4807,7 +4993,8 @@ Il2Cpp.perform(() => {
                     return false;
                 const src = snowballProjectileSource(false);
                 const c = snowballColourBytes(t, false);
-                send.invoke(pos, vel, src === null ? 0 : src, count, false, c[0], c[1], c[2], c[3]);
+                send.invoke(pos, vel, src, count, false, c[0], c[1], c[2], c[3]);
+                snowball.sent++;
                 return true;
             }
             catch (e) {
@@ -4851,9 +5038,17 @@ Il2Cpp.perform(() => {
             }
         }
         function snowballGameThrow(pos, vel) {
-            const t = snowballHeld(false) ?? snowballHeld(true);
             const pools = snowballPoolClass();
             const projCls = snowballProjectileClass();
+            // the arm the room reads: it draws a throw only from a rig that is
+            // holding a snowball, and it is one broadcast, not one per throw.
+            // This runs FIRST because the throwable it arms is the one the
+            // throw is launched from: the room builds its own copy of the
+            // projectile from THAT throwable's own projectilePrefab, so a
+            // launch from a different snowball than the rig publishes is a
+            // snowball of the wrong size and shape on their screen.
+            snowballKeepArmed();
+            const t = snowball.armedThrowable ?? snowball.heldRight ?? snowballHeld(false);
             if (!t) {
                 errOnce("snowball hand", "no snowball on the hands in this build");
                 return false;
@@ -4867,9 +5062,6 @@ Il2Cpp.perform(() => {
             // a rig thrown-index change and a hand-equipment change - all of it
             // broadcast - dozens of times a second, which is what made the
             // fastest rates worse than the slow ones.
-            // the arm the room reads: it draws a throw only from a rig that is
-            // holding a snowball, and it is one broadcast, not one per throw
-            snowballKeepArmed();
             // the size the game itself launches with: the throwable's own world
             // scale, so a big rig throws a big snowball, and Big Snowballs
             // multiplies it the way its own size level does to the held one
@@ -5112,21 +5304,24 @@ Il2Cpp.perform(() => {
             if (r)
                 snowballDumpMethods(r);
             const calls = r ? snowballThrowCalls(r) : [];
+            const b = snowballFxBudget();
             return "right " + (r ? "snowball" : "none") + ", left " + (l ? "snowball" : "none") +
                 ", throw " + (calls.length ? calls.map(c => c.name + "/" + c.argc).join("+") : "NONE") +
-                ", template " + (snowballTemplate(false) ? "yes" : "NONE") +
                 ", tracker " + (snowballTrackerMethod() ? "yes" : "NONE") +
                 ", room " + (snowballInRoom() ? "yes" : "no") +
-                ", sent " + (snowball.lastAt ? Math.max(0, Math.round((Date.now() - snowball.lastAt) / 100)) / 10 + "s ago" : "never") +
                 ", send " + (snowballSendMethod() ? "yes" : "NONE") +
+                ", source " + snowballProjectileSource(false) +
+                ", budget " + (b.every > 0 ? (1 / b.every).toFixed(1) + "/s" : "none") +
+                ", every " + snowballEveryNow() + "s" +
                 ", held " + (r ? (snowballIsGrowing(r) ? "GROWING (the room will not draw it)" : "plain") : "none") +
-                ", arm " + (snowballArmedIndex() < 0 ? "NONE" : snowballArmedIndex()) +
+                ", arm " + (snowballArmedIndex(false) < 0 ? "NONE" : snowballArmedIndex(false)) +
+                " (left " + (snowballArmedIndex(true) < 0 ? "NONE" : snowballArmedIndex(true)) + ")" +
                 ", local " + (r && snowballLocalLaunchMethod(r) ? "yes" : "NONE") +
                 ", server " + snowball.server +
+                ", sent " + snowball.sent +
                 ", game " + snowball.gameThrows +
                 ", pool " + snowball.pool +
-                ", missed " + snowball.missed +
-                ", event " + (snowball.eventCode === null ? "NONE" : snowball.eventCode);
+                ", missed " + snowball.missed;
         }
         function snowballAim() {
             try {
@@ -5330,27 +5525,35 @@ Il2Cpp.perform(() => {
             snowball.funFrame = frameCount;
             for (const left of [true, false]) {
                 const t = snowballOnHand(left);
-                if (!t)
-                    continue;
-                if (snowballFun.big && snowballIsGrowing(t))
+                if (t && snowballFun.big && snowballIsGrowing(t))
                     snowballSize(t, true);
                 if (!snowballFun.on || !(left ? leftGrab : rightGrab))
                     continue;
-                if (!snowballShow(t, true)) {
-                    errOnce("snowballs everywhere", "the throwable has no call to switch it on");
+                // The rig's own dock snowball, kept armed: the room's receiver
+                // reads the rig's published index for the hand the throw names,
+                // and an empty hand is a throw it draws nothing for. The throw
+                // goes out as the RIGHT hand whatever hand threw it, so it is
+                // the right dock snowball the room builds: the right hand is
+                // what stays armed either way.
+                if (!snowballKeepArmed()) {
+                    errOnce("snowballs everywhere",
+                        "no right-hand snowball could be armed - the room draws nothing for this throw");
                     continue;
                 }
                 if (snowball.said !== "in hand") {
                     snowball.said = "in hand";
-                    console.log("[Lilbobs] snowballs everywhere: in hand");
+                    console.log("[Lilbobs] snowballs everywhere: in hand, arm " + snowballArmedIndex(false));
                     sendNotification("Snowballs Everywhere: in hand", false, 2);
                 }
                 // and it is launched forwards, at the rate and the power the
                 // menu shows: the hand itself is the throw, so a snowball goes
-                // out of the palm along it every interval while the grip holds
-                if (time < snowball.gripNext)
+                // out of the palm along it every interval while the grip holds.
+                // Each hand keeps its own clock, or one hand's throw spends the
+                // other hand's interval too.
+                const key = left ? "gripNextLeft" : "gripNextRight";
+                if (time < snowball[key])
                     continue;
-                snowball.gripNext = time + snowball.spamEvery;
+                snowball[key] = time + snowballEveryNow();
                 try {
                     const h = left ? leftHandTransform : rightHandTransform;
                     const p = posOf(h);
@@ -5363,7 +5566,7 @@ Il2Cpp.perform(() => {
                         // the same wait as the trigger spam: a failed throw is
                         // not retried on the next frame, because a frame is
                         // 14 ms and the interval can be 20
-                        snowball.gripNext = time + snowball.spamEvery;
+                        snowball[key] = time + snowballEveryNow();
                 }
                 catch (e) {
                     errOnce("snowballs everywhere throw", e);
@@ -8252,7 +8455,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Snowball Rate",
                 isTogglable: false,
-                toolTip: "Press to change how often a snowball is fired: 1, 0.5, 0.3, 0.2, 0.15, 0.1, 0.05, 0.02 s between two throws. Below 0.3 s the room draws at 0.3 s regardless - its own FX limiter drops the rest - and the label says so.",
+                toolTip: "Press to change how often a snowball is fired: 1, 0.5, 0.3, 0.2, 0.15, 0.1, 0.05, 0.02 s between two throws. The room's own FX limiter drops anything faster than its budget, which is read off your rig - the label shows the setting and what the room will actually draw.",
                 method: () => {
                     snowballRateNext(1);
                 },
@@ -8281,14 +8484,10 @@ Il2Cpp.perform(() => {
                     if (!snowball.pressed) {
                         snowball.pressed = true;
                         snowball.spamNext = 0;
-                        try {
-                            const t = snowballOnHand(false) ?? snowballOnHand(true);
-                            if (t)
-                                snowballShow(t, true);
-                        }
-                        catch (e) {
-                            errOnce("snowball spam", e);
-                        }
+                        // the rig's own dock snowball, kept armed: the room
+                        // reads the rig's published index, and an empty hand is
+                        // a throw nobody draws
+                        snowballKeepArmed();
                     }
                     // and while the trigger holds, one leaves the palm
                     // forwards, at the rate and the power the menu shows: the
@@ -8296,7 +8495,7 @@ Il2Cpp.perform(() => {
                     // grip throw launches them
                     if (time < snowball.spamNext)
                         return;
-                    snowball.spamNext = time + snowball.spamEvery;
+                    snowball.spamNext = time + snowballEveryNow();
                     try {
                         const h = rightHandTransform;
                         const p = posOf(h);
@@ -8312,7 +8511,7 @@ Il2Cpp.perform(() => {
                             // was hundreds of failed attempts a second - each
                             // one a pool lookup - whenever the build answered
                             // none of the game's routes.
-                            snowball.spamNext = time + snowball.spamEvery;
+                            snowball.spamNext = time + snowballEveryNow();
                     }
                     catch (e) {
                         errOnce("snowball spam throw", e);
@@ -8335,7 +8534,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (!snowball.on || time < snowball.next)
                         return;
-                    snowball.next = time + snowball.spamEvery;
+                    snowball.next = time + snowballEveryNow();
                     try {
                         const p = posOf(bodyCollider);
                         const f = getTransform(headCollider).method("get_forward").invoke();
@@ -8352,7 +8551,7 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < snowball.next)
                         return;
-                    snowball.next = time + snowball.spamEvery;
+                    snowball.next = time + snowballEveryNow();
                     // the same beam the other guns draw, and the same hammer:
                     // a throw that cannot be aimed still goes somewhere
                     let ray = null;
