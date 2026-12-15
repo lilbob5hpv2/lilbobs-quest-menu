@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.46";
+const CLIENT_VERSION = "1.11.47";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -1062,6 +1062,27 @@ Il2Cpp.perform(() => {
         // line is used instead, and the nearest head or hand to it is taken.
         // Without that, every gun that aims at a player said "not aimed at a
         // remote player" while it was pointed straight at one.
+        // Where a gun should aim on a player. A rig's own transform sits at the
+        // feet, and a snowball thrown at the feet lands in front of them, so the
+        // chest is taken when the rig answers with one - the biggest part of a
+        // player to hit from any angle.
+        function aimPointOf(rig) {
+            if (!rig || rig.isNull())
+                return null;
+            try {
+                const chest = antiReportChest(antiReportRigTargets(rig));
+                if (chest)
+                    return [chest[0], chest[1] - 0.1, chest[2]];
+            }
+            catch (_) { }
+            try {
+                const p = posOf(rig);
+                if (p)
+                    return [p.field("x").value, p.field("y").value + 0.8, p.field("z").value];
+            }
+            catch (_) { }
+            return null;
+        }
         function gunAimRig(ray, hand) {
             try {
                 if (ray) {
@@ -1302,6 +1323,9 @@ Il2Cpp.perform(() => {
         // the crash gun: one pull a half second, so a held trigger does not
         // queue the same player over and over
         let crashGunNext = 0;
+        // the fling gun's own timer: it shared tagGunDelay with the Tag Gun, so
+        // whichever fired first blocked the other
+        let flingGunNext = 0;
         // one rename a second at most: the Spoof ID button is a one-shot now,
         // and this keeps a re-press from renaming twice in the same moment
         let spoofIdNext = 0;
@@ -1315,7 +1339,7 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
                 if (!view || view.isNull())
-                    view = rig.method("GetComponent", 0).inflate(PhotonView).invoke();
+                    view = getComponent(rig, PhotonView);
                 return view && !view.isNull() ? view : null;
             }
             catch (_) {
@@ -1377,7 +1401,7 @@ Il2Cpp.perform(() => {
         // number is read off the view and off the net player instead, and the
         // player is looked up by that number three ways.
         function photonPlayerByActor(actor) {
-            if (!actor)
+            if (!actor || actor === 0)
                 return null;
             const same = (p) => {
                 if (!p || p.isNull())
@@ -1389,9 +1413,16 @@ Il2Cpp.perform(() => {
                     return true;
                 }
             };
+            // resolved through photonNet(), the same way every host call is:
+            // PhotonNetwork is a null class handle on this build, so asking it
+            // for the room threw here and the kick gun answered "no connection
+            // for that player" while the player was standing in front of it
+            const net = photonNet();
+            if (!net)
+                return null;
             let room = null;
             try {
-                room = PhotonNetwork.method("get_CurrentRoom").invoke();
+                room = net.method("get_CurrentRoom").invoke();
             }
             catch (_) { }
             if (room && !room.isNull()) {
@@ -1406,8 +1437,8 @@ Il2Cpp.perform(() => {
             }
             // the list of everyone in the room
             try {
-                const list = PhotonNetwork.method("get_PlayerList").invoke();
-                for (let i = 0; i < list.length; i++) {
+                const list = net.method("get_PlayerList").invoke();
+                for (let i = 0; list && i < list.length; i++) {
                     const p = list.get(i);
                     if (same(p))
                         return p;
@@ -1478,6 +1509,24 @@ Il2Cpp.perform(() => {
             catch (_) {
                 return "";
             }
+        }
+        // The name of the player a rig belongs to, for the guns' own messages:
+        // the Photon player when it resolves, the rig's nametag text otherwise,
+        // so a gun never says "player" when it knows who it is aiming at.
+        function kickPlayerNamer(rigOrPlayer) {
+            if (!rigOrPlayer)
+                return "player";
+            let name = kickPlayerName(rigOrPlayer.method ? rigOrPlayer : null);
+            if (name)
+                return name;
+            try {
+                const player = kickPlayerPhoton(rigOrPlayer);
+                name = kickPlayerName(player);
+                if (name)
+                    return name;
+            }
+            catch (_) { }
+            return "player";
         }
         // ---- kicking ---------------------------------------------------------
         // One queue for every kick this script asks for - the gun's target and
@@ -1797,12 +1846,32 @@ Il2Cpp.perform(() => {
             GTPlayer.method("TeleportTo", 4).invoke(world2Player(position), getTransform(GTPlayer).method("get_rotation").invoke(), false, false);
         }
         function sendAllOutgoing() {
-            MonkeAgentInst.field("rpcErrorMax").value = Number.MAX_SAFE_INTEGER;
-            MonkeAgentInst.field("rpcCallLimit").value = Number.MAX_SAFE_INTEGER;
-            MonkeAgentInst.field("logErrorMax").value = Number.MAX_SAFE_INTEGER;
-            PhotonNetwork.method("set_MaxResendsBeforeDisconnect").invoke(Number.MAX_SAFE_INTEGER);
-            PhotonNetwork.method("set_QuickResends").invoke(Number.MAX_SAFE_INTEGER);
-            PhotonNetwork.method("SendAllOutgoingCommands").invoke();
+            // The flush is a nicety, so none of it may throw: `PhotonNetwork` is
+            // a null class handle on this build, and the throw here used to
+            // escape into hostKick, where it threw away the result of a
+            // CloseConnection that had already succeeded - so a kick that went
+            // through was reported as refused.
+            try {
+                MonkeAgentInst.field("rpcErrorMax").value = Number.MAX_SAFE_INTEGER;
+                MonkeAgentInst.field("rpcCallLimit").value = Number.MAX_SAFE_INTEGER;
+                MonkeAgentInst.field("logErrorMax").value = Number.MAX_SAFE_INTEGER;
+            }
+            catch (_) { }
+            const p = photonNet();
+            if (!p)
+                return;
+            try {
+                p.method("set_MaxResendsBeforeDisconnect").invoke(Number.MAX_SAFE_INTEGER);
+            }
+            catch (_) { }
+            try {
+                p.method("set_QuickResends").invoke(Number.MAX_SAFE_INTEGER);
+            }
+            catch (_) { }
+            try {
+                p.method("SendAllOutgoingCommands").invoke();
+            }
+            catch (_) { }
         }
         function serialize() {
             PhotonNetwork.method("RunViewUpdate").invoke();
@@ -2995,14 +3064,16 @@ Il2Cpp.perform(() => {
                 return false;
             try {
                 p.method("SetMasterClient", 1).invoke(p.method("get_LocalPlayer").invoke());
-                sendAllOutgoing();
-                console.log("[Lilbobs] asked for the host");
-                return true;
             }
             catch (e) {
                 console.log("[Lilbobs] SetMasterClient: " + e);
                 return false;
             }
+            // asked for, and only then flushed: the flush used to sit inside
+            // the same try, so its own failure read as the request failing
+            sendAllOutgoing();
+            console.log("[Lilbobs] asked for the host");
+            return true;
         }
         // What the kick is working with, right now: whether the client was
         // found, whether you hold the host, how many players are in the room,
@@ -3034,7 +3105,8 @@ Il2Cpp.perform(() => {
         function hostCloseRoom() {
             let room = null;
             try {
-                room = PhotonNetwork.method("get_CurrentRoom").invoke();
+                const p = photonNet();
+                room = p ? p.method("get_CurrentRoom").invoke() : null;
             }
             catch (_) { }
             if (!room || room.isNull())
@@ -3059,7 +3131,8 @@ Il2Cpp.perform(() => {
         function hostOpenRoom() {
             let room = null;
             try {
-                room = PhotonNetwork.method("get_CurrentRoom").invoke();
+                const p = photonNet();
+                room = p ? p.method("get_CurrentRoom").invoke() : null;
             }
             catch (_) { }
             if (!room || room.isNull())
@@ -3092,7 +3165,12 @@ Il2Cpp.perform(() => {
                 return false;
             try {
                 const closed = !!p.method("CloseConnection", 1).invoke(player);
-                sendAllOutgoing();
+                // the flush cannot undo the close, and it must not report it as
+                // one that did not happen
+                try {
+                    sendAllOutgoing();
+                }
+                catch (_) { }
                 return closed;
             }
             catch (e) {
@@ -3820,7 +3898,7 @@ Il2Cpp.perform(() => {
             // the game's own launch into the room, and the client it sits on
             sender: undefined, source: undefined,
             // the held snowball is switched on once per press, not per throw
-            armedKey: "", armed: false,
+            armedKey: "", armed: false, armAt: 0,
         };
         function snowballThrowableClass() {
             if (snowball.throwable === undefined)
@@ -4076,6 +4154,76 @@ Il2Cpp.perform(() => {
             catch (_) {
                 return false;
             }
+        }
+        // Whether a throwable belongs to this player's rig. A snowball on
+        // somebody else's rig is not ours to switch on.
+        function snowballIsMine(t) {
+            try {
+                const f = t.tryField("targetRig");
+                const rig = f ? f.value : null;
+                if (rig && !rig.isNull())
+                    return playerIsLocal(rig);
+            }
+            catch (_) { }
+            return true;
+        }
+        // The room draws a snowball only if the sender's rig is HOLDING one.
+        // This is read off RoomSystem's own receiver: it asks the sender's rig
+        // for GetRightHandThrowable() and gives up when that answers nothing,
+        // and it refuses a GrowingSnowballThrowable outright. A throw from a rig
+        // with an empty hand therefore reaches nobody - which is why the room
+        // saw almost none of them. One snowball is kept armed, once, and a plain
+        // one is preferred over the growing one.
+        function snowballKeepArmed() {
+            const t = snowballHeld(false);
+            if (t && !snowballIsGrowing(t) && snowballArm(t))
+                return true;
+            const now = Date.now();
+            if (now - (snowball.armAt || 0) < 2000)
+                return !!snowball.armed;
+            snowball.armAt = now;
+            // a plain snowball near the right hand, off this rig: the growing
+            // one is what this season hands out, and the room will not draw it
+            const all = snowballFindThrowables(false);
+            let best = null, bestD = 4;
+            let hx = 0, hy = 0, hz = 0, haveHand = false;
+            try {
+                const h = posOf(rightHandTransform);
+                if (h) {
+                    hx = h.field("x").value;
+                    hy = h.field("y").value;
+                    hz = h.field("z").value;
+                    haveHand = true;
+                }
+            }
+            catch (_) { }
+            for (let i = 0; i < all.length; i++) {
+                const c = all[i];
+                if (!liveUnity(c) || snowballIsGrowing(c) || !snowballIsMine(c))
+                    continue;
+                let d = 0;
+                if (haveHand) {
+                    const p = antiReportPos(getTransform(c));
+                    if (p)
+                        d = Math.hypot(p[0] - hx, p[1] - hy, p[2] - hz);
+                }
+                if (d < bestD) {
+                    bestD = d;
+                    best = c;
+                }
+            }
+            if (best && snowballArm(best)) {
+                if (snowball.said !== "plain")
+                    console.log("[Lilbobs] snowballs: holding a plain snowball, so the room draws the throw");
+                snowball.said = "plain";
+                return true;
+            }
+            if (t && snowballIsGrowing(t)) {
+                snowballArm(t);
+                errOnce("snowball growing",
+                    "the snowball in this hand is a GrowingSnowballThrowable - the room does not draw a throw of one. Big Snowballs is a growing snowball.");
+            }
+            return !!snowball.armed;
         }
         function snowballMaxSize(t) {
             try {
@@ -4613,6 +4761,9 @@ Il2Cpp.perform(() => {
             // a rig thrown-index change and a hand-equipment change - all of it
             // broadcast - dozens of times a second, which is what made the
             // fastest rates worse than the slow ones.
+            // the arm the room reads: it draws a throw only from a rig that is
+            // holding a snowball, and it is one broadcast, not one per throw
+            snowballKeepArmed();
             try {
                 // the prefab is the throwable's own field: the game instantiates
                 // the prefab itself, not a hash of it. It is the same object for
@@ -4853,6 +5004,7 @@ Il2Cpp.perform(() => {
                 ", tracker " + (snowballTrackerMethod() ? "yes" : "NONE") +
                 ", room " + (snowballInRoom() ? "yes" : "no") +
                 ", send " + (snowballSendMethod() ? "yes" : "NONE") +
+                ", held " + (r ? (snowballIsGrowing(r) ? "GROWING (the room will not draw it)" : "plain") : "none") +
                 ", server " + snowball.server +
                 ", game " + snowball.gameThrows +
                 ", pool " + snowball.pool +
@@ -4870,10 +5022,43 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return null;
         }
-        function snowballDirFrom(from, to, speed) {
+        // The velocity that carries a snowball to a point. What was here aimed
+        // like a laser - the direction times the power, plus a flat 2 m/s lift -
+        // and a snowball falls: at 18 m/s across 10 m it is in the air for over
+        // half a second and drops about a metre and a half, so every gun shot
+        // under the player it was aimed at and the Power setting looked dead.
+        // This solves the arc instead: the power is the flat speed, and the
+        // vertical speed is whatever makes the ball arrive at the target after
+        // the time that flat speed takes.
+        function snowballAimVelocity(from, to, speed) {
+            const g = snowballGravity();
             const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
-            const len = Math.hypot(dx, dy, dz) || 1;
-            return [dx / len * speed, dy / len * speed + 2.0, dz / len * speed];
+            const flat = Math.hypot(dx, dz);
+            const v = Math.max(2, speed);
+            // straight up or straight down: there is no flat term to time it by
+            const t = Math.max(0.04, flat / v);
+            let vy = (dy + 0.5 * g * t * t) / t;
+            // a lob is a lob, not a mortar: past this the ball is still thrown
+            // flat and falls short, which looks better than firing at the sky
+            const cap = Math.max(12, v * 1.6);
+            if (vy > cap)
+                vy = cap;
+            if (vy < -cap)
+                vy = -cap;
+            return [dx / t, vy, dz / t];
+        }
+        // The gravity a thrown snowball actually falls under, from the game's
+        // own Physics.gravity, so a low-gravity lobby throws flat without being
+        // told to.
+        function snowballGravity() {
+            try {
+                const g = Physics.method("get_gravity").invoke();
+                const y = Number(g.field("y").value);
+                if (Number.isFinite(y) && y < -0.1)
+                    return Math.abs(y);
+            }
+            catch (_) { }
+            return 9.81;
         }
         // ---- client-sided, no host needed --------------------------------------
         // The game's own gravity, scaled here: Physics.gravity is the world's,
@@ -6230,27 +6415,46 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Kick Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim the beam at a player, pull trigger to kick. Host only: closing a player's connection is the host's call, so without the host the queue says so and gives up.",
+                toolTip: "Hold grab, aim the beam at a player, pull trigger to kick. Host only: closing a player's connection is the host's call. The gun asks for the host itself and says if the beam is on nobody.",
                 method: () => {
                     if (!rightGrab)
                         return;
-                    const gunData = renderGun();
-                    const ray = gunData.ray;
+                    // the beam is drawn by the shared gun renderer, and a build
+                    // that will not draw it must not take the gun down with it:
+                    // the throw below uses the hand when there is no beam
+                    let ray = null;
+                    try {
+                        ray = renderGun()?.ray ?? null;
+                    }
+                    catch (e) {
+                        errOnce("kick gun beam", e);
+                    }
                     if (rightTrigger && !kickGunPrevTrigger) {
                         kickGunPrevTrigger = true;
                         try {
-                            const gunTarget = gunAimRig(ray);
-                            if (gunTarget) {
-                                const name = kickQueueAdd(gunTarget);
-                                console.log("[Lilbobs Client] Kick Gun: " + (name || "player") + " queued");
-                                sendNotification("Kick: " + (name || "player"), false, 3);
+                            const gunTarget = gunAimRig(ray, "right");
+                            if (!gunTarget) {
+                                console.log("[Lilbobs Client] Kick Gun: no player on the beam (" +
+                                    (ray ? "the hit is not a rig" : "nothing hit") + ")");
+                                sendNotification("Kick: nobody on the beam", false, 4);
+                                return;
                             }
-                            else {
-                                console.log("[Lilbobs Client] Kick Gun: no player on the beam (" + (ray ? "the hit is not a rig" : "nothing hit") + ")");
-                            }
+                            // the player behind the rig, resolved here so the gun
+                            // can say whether it has one before queueing: the
+                            // queue re-resolves it on the frame the host lands,
+                            // because a rig that answers nothing now may answer
+                            // then
+                            const player = kickPlayerPhoton(gunTarget);
+                            const name = kickPlayerNamer(player || gunTarget);
+                            kickQueueAdd(gunTarget);
+                            console.log("[Lilbobs Client] Kick Gun: " + name + " queued" +
+                                (hostIsMaster() ? " (host)" : " - asking for the host"));
+                            sendNotification("Kick: " + name +
+                                (hostIsMaster() ? "" : " (asking for host)"), false, 4);
                         }
                         catch (e) {
                             console.log("[Lilbobs Client] Kick Gun failed: " + e);
+                            sendNotification("Kick failed: " + e, false, 6);
                         }
                     }
                     if (!rightTrigger)
@@ -6260,7 +6464,7 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Crash Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim at a player, pull the trigger. As host it closes their connection through the kick queue; without the host it throws a burst of snowballs at them, because closing a connection is the host's call.",
+                toolTip: "Hold grab, aim at a player, pull the trigger: a fan of the game's own snowballs is thrown at their chest, along the arc gravity will carry it. Host only for a real kick - as host it closes their connection instead, because closing a connection is the host's call.",
                 method: () => {
                     if (!rightGrab || !rightTrigger || time < crashGunNext)
                         return;
@@ -6281,18 +6485,17 @@ Il2Cpp.perform(() => {
                             return;
                         }
                         // no host: what a client can do to another player is
-                        // the game's own snowball, so the gun throws a burst
-                        // out of the right hand, which is where the guns aim
-                        // from: a throw from the chest is a snowball that
-                        // leaves from the wrong place
+                        // the game's own snowball, out of the right hand and at
+                        // their chest - a burst, because one that misses is a
+                        // gun that does nothing
                         const mine = posOf(rightHandTransform) ?? posOf(headCollider);
-                        const theirs = posOf(target);
-                        if (!mine || !theirs)
+                        const to = aimPointOf(target);
+                        if (!mine || !to)
                             return;
                         const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
-                        const to = [theirs.field("x").value, theirs.field("y").value + 0.4, theirs.field("z").value];
-                        for (let i = 0; i < 4; i++)
-                            snowballThrow(from, snowballDirFrom(from, to, snowball.power + i));
+                        for (let i = 0; i < 5; i++)
+                            snowballThrow(from, snowballAimVelocity(from,
+                                [to[0], to[1] + (i - 2) * 0.12, to[2]], snowball.power + i));
                         sendNotification("Crash Gun: a burst of snowballs (no host)", false, 3);
                     }
                     catch (e) {
@@ -7031,12 +7234,7 @@ Il2Cpp.perform(() => {
                         sendAllOutgoing();
                         // the list itself is only authoritative on master, so say
                         // when this client is rewriting a copy
-                        let isMaster = false;
-                        try {
-                            isMaster = !!PhotonNetwork.method("get_IsMasterClient").invoke();
-                        }
-                        catch (_) { }
-                        sendNotification(isMaster ? "Untagged all" : "Untag is master only", false, 4);
+                        sendNotification(hostIsMaster() ? "Untagged all" : "Untag is master only", false, 4);
                     }
                     catch (e) {
                         console.log("[Lilbobs] Untag All: " + e);
@@ -7254,11 +7452,11 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Fling Gun",
                 isTogglable: true,
-                toolTip: "Hold grab, aim at a player, pull the trigger: a snowball is thrown at them from your chest. With nothing aimed at, it goes where you look, so the trigger always throws one.",
+                toolTip: "Hold grab, aim at a player, pull the trigger: three of the game's own snowballs leave your right hand in a fan, arced onto their chest. With nothing on the beam they go where you look.",
                 method: () => {
-                    if (!rightGrab || !rightTrigger || time < tagGunDelay)
+                    if (!rightGrab || !rightTrigger || time < flingGunNext)
                         return;
-                    tagGunDelay = time + snowball.spamEvery;
+                    flingGunNext = time + snowball.spamEvery;
                     // the beam the other guns draw: a build that will not
                     // draw it leaves the aim to the hand, never the gun dead
                     let ray = null;
@@ -7269,28 +7467,34 @@ Il2Cpp.perform(() => {
                     try {
                         // a remote rig has no body of its own here - its
                         // transform is written from the network - so a force on
-                        // it was never applied to anything. What knocks a
-                        // player around in this game is a snowball.
-                        // out of the right hand, which is where the guns aim
-                        // from: a throw from the chest is a snowball that
-                        // leaves from the wrong place
+                        // it was never applied to anything. What reaches another
+                        // player from a client is the game's own snowball, out of
+                        // the right hand, which is where the guns aim from
                         const mine = posOf(rightHandTransform) ?? posOf(headCollider);
                         if (!mine)
                             return;
                         const from = [mine.field("x").value, mine.field("y").value, mine.field("z").value];
                         const target = gunAimRig(ray, "right");
-                        let to = null;
-                        if (target && !target.handle.isNull() && !playerIsLocal(target)) {
-                            const theirs = posOf(target);
-                            if (theirs)
-                                to = [theirs.field("x").value, theirs.field("y").value + 0.4, theirs.field("z").value];
-                        }
+                        let to = target && !playerIsLocal(target) ? aimPointOf(target) : null;
                         if (!to) {
+                            // nothing on the beam: it goes where you look, so the
+                            // trigger always throws
                             const f = getTransform(headCollider).method("get_forward").invoke();
                             to = [from[0] + f.field("x").value * 10, from[1] + f.field("y").value * 10,
                                 from[2] + f.field("z").value * 10];
                         }
-                        snowballThrow(from, snowballDirFrom(from, to, snowball.power));
+                        // three in a fan, not one: a single snowball at a moving
+                        // player is a miss, and a miss is a gun that "does
+                        // nothing"
+                        const speed = snowball.power * 1.4;
+                        snowballThrow(from, snowballAimVelocity(from, to, speed));
+                        const side = [to[0] - from[0], 0, to[2] - from[2]];
+                        const sl = Math.hypot(side[0], side[2]) || 1;
+                        for (const k of [-1, 1]) {
+                            const off = [to[0] + (side[2] / sl) * k * 0.6, to[1] + 0.25,
+                                to[2] - (side[0] / sl) * k * 0.6];
+                            snowballThrow(from, snowballAimVelocity(from, off, speed));
+                        }
                     }
                     catch (e) {
                         errOnce("fling gun", e);

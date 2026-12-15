@@ -1,3 +1,45 @@
+**v1.11.47 - the guns, the arc, and why the room barely saw a snowball.** I read
+`RoomSystem.cs` (the receiver) and `ProjectileTracker.cs` out of the same
+decompile, and both answers were in there.
+
+1. **The room only draws a snowball from a rig that is HOLDING one.**
+   `LaunchProjectileContainer.OnPlayFX` asks the *sender's* rig for
+   `myBodyDockPositions.GetRightHandThrowable()`, and if that answers nothing it
+   returns without spawning anything. It also refuses a
+   `GrowingSnowballThrowable` outright. v1.11.46 stopped switching the hand's
+   snowball on at all, so every throw went out from an empty hand and the room
+   drew almost none of them. One snowball is now kept armed - a single broadcast
+   when it changes, not one per throw - and a plain snowball is preferred over
+   the growing one, since the growing one is refused.
+2. **The velocity was aimed like a laser.** It was the direction times the
+   power plus a flat 2 m/s lift, and a snowball falls: at 18 m/s over 10 m it is
+   in the air for more than half a second and drops about 1.5 m, so every gun
+   shot under the player it was aimed at. The throw is ballistic now - the power
+   is the flat speed and the vertical speed is solved so the ball arrives at the
+   target - using the game's own `Physics.gravity`, so a low-gravity lobby
+   throws flat without being told to. Guns aim at the **chest**, not the feet.
+3. **Kick Gun and Crash Gun never found the player they were aiming at.**
+   `photonPlayerByActor` still went through the bare `PhotonNetwork` class
+   handle, which is null on this build - everything else on the kick path was
+   moved to `photonNet()` and that one was missed, so the lookup threw and the
+   gun answered "no connection for that player". It goes through `photonNet()`
+   now.
+4. **A successful kick was being reported as refused.** `hostKick` set
+   `closed = CloseConnection(...)` and then called `sendAllOutgoing()`, which
+   threw on the same null class handle - so the throw discarded a kick that had
+   already gone through. The flush is now incapable of throwing, and
+   `hostAsk` reports the host request separately from the flush.
+5. **Fling Gun shared its cooldown with the Tag Gun** (`tagGunDelay`), so
+   whichever fired first blocked the other. It has its own timer now, throws
+   three in a fan instead of one, and goes where you look when nothing is on the
+   beam.
+6. Kick Gun no longer dies when the beam cannot be drawn, and says whether the
+   beam is on nobody instead of failing silently.
+
+`Snowballs Info` now reads `held plain / GROWING / none` - `GROWING` is the one
+state in which the room will not draw your throws at all.
+
+
 **v1.11.46 - Launch was called on the class, so it never ran once.** I read the
 real signatures out of the game's decompile this time rather than guessing at
 them, and the throw had a bug that made every single one of its "verified"
