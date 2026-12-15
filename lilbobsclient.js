@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.53";
+const CLIENT_VERSION = "1.11.54";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -3880,7 +3880,7 @@ Il2Cpp.perform(() => {
         // ball is this client's alone, and that is not what this menu throws.
         const snowball = {
             throwable: undefined, growing: undefined, maker: undefined, pools: undefined, proj: undefined,
-            hash: null, made: 0, pool: 0, sized: {}, funFrame: -1, spamNext: 0,
+            hash: null, made: 0, pool: 0, sized: {}, funFrame: -1, spamNext: 0, stickFrame: -1,
             throwCalls: null, gameThrows: 0, server: 0, sent: 0, missed: 0, dumped: false,
             routes: {}, tracker: undefined,
             // the room's own FX budget, read off the rig: what it will draw
@@ -4288,12 +4288,36 @@ Il2Cpp.perform(() => {
             catch (_) { }
             return -2;
         }
+        // The hand let go: the rig's thrown index goes back to none and the
+        // snowball the arm was holding is switched off. This is what un-sticks
+        // a snowball from the hand.
+        function snowballDisarm() {
+            for (const left of [false, true]) {
+                try {
+                    const held = snowballHeld(left);
+                    if (held)
+                        snowballShow(held, false);
+                }
+                catch (_) { }
+            }
+            snowball.armed = false;
+            snowball.armedThrowable = null;
+        }
         // One of the dock's own snowballs is kept switched on, and a plain one is
         // picked over the growing one, because RoomSystem refuses a
         // GrowingSnowballThrowable outright. Only ever from the dock array: that
         // is the only set the rig's index can point into.
         function snowballKeepArmed() {
             try {
+                // with no room there is no throw to send the arm for: the arm
+                // anchors a snowball to the hand, and offline that is a
+                // snowball stuck in the hand - so offline the hand is let go
+                // instead of armed
+                if (!inRoom()) {
+                    if (snowball.armed)
+                        snowballDisarm();
+                    return false;
+                }
                 const docked = snowballDockThrowables();
                 const held = snowballHeld(false);
                 if (!docked.length)
@@ -4331,6 +4355,22 @@ Il2Cpp.perform(() => {
                 errOnce("snowball arm", e);
                 return false;
             }
+        }
+        // A ball that stayed in the hand after the room was left: the arm
+        // anchors it to the hand, and nothing outside a snowball mod ever let
+        // it go. This runs on the frame itself, about twice a second, and lets
+        // the hand go whenever there is no room to throw into.
+        function snowballUnstickTick() {
+            if (snowball.stickFrame >= 0 && frameCount - snowball.stickFrame < 30)
+                return;
+            snowball.stickFrame = frameCount;
+            if (inRoom())
+                return;
+            try {
+                if (snowball.armed || snowballArmedIndex(false) >= 0 || snowballArmedIndex(true) >= 0)
+                    snowballDisarm();
+            }
+            catch (_) { }
         }
         function snowballMaxSize(t) {
             try {
@@ -4644,7 +4684,7 @@ Il2Cpp.perform(() => {
                                     // a hair under the budget, not exactly on
                                     // it: sent at exactly N/C the phase drifts
                                     // and the limiter drops every other one
-                                    const every = cool > 0 ? (cool / len) * 1.05 : 0;
+                                    const every = cool > 0 ? (cool / len) * 1.02 : 0;
                                     snowball.budget = { len, cool, every };
                                     console.log("[Lilbobs] snowball rate: the room draws " +
                                         (every > 0 ? (1 / every).toFixed(2) : "unlimited") +
@@ -5551,9 +5591,11 @@ Il2Cpp.perform(() => {
                 // Each hand keeps its own clock, or one hand's throw spends the
                 // other hand's interval too.
                 const key = left ? "gripNextLeft" : "gripNextRight";
-                if (time < snowball[key])
+                // the room's budget is the only shared clock here too: a frame
+                // before it frees is skipped without spending this hand's
+                // interval, which is what made two hands slower than one
+                if (time < snowball[key] || !snowballSendDue())
                     continue;
-                snowball[key] = time + snowballEveryNow();
                 try {
                     const h = left ? leftHandTransform : rightHandTransform;
                     const p = posOf(h);
@@ -5561,12 +5603,10 @@ Il2Cpp.perform(() => {
                         continue;
                     const from = [p.field("x").value, p.field("y").value, p.field("z").value];
                     const f = h.method("get_forward").invoke();
-                    if (!snowballThrow(from, [f.field("x").value * snowball.power,
-                        f.field("y").value * snowball.power + 2.0, f.field("z").value * snowball.power]))
-                        // the same wait as the trigger spam: a failed throw is
-                        // not retried on the next frame, because a frame is
-                        // 14 ms and the interval can be 20
-                        snowball[key] = time + snowballEveryNow();
+                    // one interval per attempt, thrown or not
+                    snowball[key] = time + snowballEveryNow();
+                    snowballThrow(from, [f.field("x").value * snowball.power,
+                        f.field("y").value * snowball.power + 2.0, f.field("z").value * snowball.power]);
                 }
                 catch (e) {
                     errOnce("snowballs everywhere throw", e);
@@ -8493,9 +8533,12 @@ Il2Cpp.perform(() => {
                     // forwards, at the rate and the power the menu shows: the
                     // hand's own forward, with a little lift, the way the
                     // grip throw launches them
-                    if (time < snowball.spamNext)
+                    // the room's budget is the only shared clock: a frame that
+                    // arrives before it frees is skipped without spending this
+                    // interval, so the setting is the pace instead of the pace
+                    // plus a second wait stacked on top of it
+                    if (time < snowball.spamNext || !snowballSendDue())
                         return;
-                    snowball.spamNext = time + snowballEveryNow();
                     try {
                         const h = rightHandTransform;
                         const p = posOf(h);
@@ -8503,15 +8546,13 @@ Il2Cpp.perform(() => {
                             return;
                         const from = [p.field("x").value, p.field("y").value, p.field("z").value];
                         const f = h.method("get_forward").invoke();
-                        if (!snowballThrow(from, [f.field("x").value * snowball.power,
+                        // one interval per attempt, thrown or not: a throw
+                        // waits exactly one, and a failure waits its own
+                        // instead of retrying hundreds of times a second
+                        snowball.spamNext = time + snowballEveryNow();
+                        snowballThrow(from, [f.field("x").value * snowball.power,
                             f.field("y").value * snowball.power + 2.0,
-                            f.field("z").value * snowball.power]))
-                            // a throw that answered nothing waits its own
-                            // interval out. Retrying it on the very next frame
-                            // was hundreds of failed attempts a second - each
-                            // one a pool lookup - whenever the build answered
-                            // none of the game's routes.
-                            snowball.spamNext = time + snowballEveryNow();
+                            f.field("z").value * snowball.power]);
                     }
                     catch (e) {
                         errOnce("snowball spam throw", e);
@@ -12006,6 +12047,14 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("anti report", e);
+            }
+            // a snowball stuck in the hand with no room to throw it from
+            globalThis.__step = "snowball unstick";
+            try {
+                snowballUnstickTick();
+            }
+            catch (e) {
+                errOnce("snowball unstick", e);
             }
             globalThis.__step = "tag look";
             try {

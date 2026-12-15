@@ -1,3 +1,34 @@
+**v1.11.54 - the pace, and the ball stuck in the hand.**
+
+**Faster firing.** Two clocks were stacked on every throw - the mod's own
+interval and the room's budget - and the second one restarted the first, so
+the sustained rate was the setting stretched by whatever the room's budget
+made it wait. The room's budget is the only shared clock now: a frame that
+arrives before it frees is skipped **without spending the interval**, in both
+Snowball Spam and Snowballs Everywhere (which also means the two hands no
+longer slow each other down - one hand's throw does not eat the other's
+wait). The budget itself is paced at 2% under the room's own
+`callHistoryLength / timeCooldown` instead of 5%, so the setting sits as
+close to what the room actually draws as the limiter allows. The first throw
+on a press is still instant.
+
+**Nothing stuck in the hand without a lobby.** The arm - the rig's published
+snowball index the room reads - anchors a snowball to the hand, and nothing
+outside a snowball mod ever let it go, so a ball armed in a lobby stayed in
+the hand after the room was left. Two pieces:
+
+- arming needs a room: with none, `snowballKeepArmed` lets the hand go
+  instead of arming it, so a throw that cannot be sent never leaves
+  anything holding on;
+- the frame runs an unstick tick twice a second that checks for a published
+  snowball index with no room and lets the hand go if it finds one - a ball
+  stuck from before this build is cleaned the moment the frame loop is
+  running with no lobby.
+
+In a lobby nothing changes: the hand stays armed between throws, because
+that is what the room's receiver needs to draw them.
+
+**v1.11.53 - the Snowball Gun named a function that was not there.** The
 **v1.11.53 - the Snowball Gun named a function that was not there.** The
 `snowballDirFrom` helper was lost in a rewrite of the snowball section, and
 the Snowball Gun was the only mod left calling it - so pressing its trigger
