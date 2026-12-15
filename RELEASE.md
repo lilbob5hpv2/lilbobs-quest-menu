@@ -1,3 +1,22 @@
+**v1.11.52 - the whole file swept for the bugs this session kept finding.**
+Every mod was read against the four bug classes that had actually broken mods
+this session, and the one hit is fixed:
+
+- **`invoke(null)` into a native pointer parameter** - Frida rejects a JS null
+  for a pointer outright, so the call never happened and the exception ate
+  whatever it was clearing. Five sites did it, all clearing an audio clip
+  (`set_clip` on the soundboard's source, `set_AudioClip` on the recorder) -
+  exactly the calls whose failure was the "clip still attached when destroyed"
+  crash. A real null pointer (`globalThis.ptr(0)`, the same fix the snowball
+  owner got) is passed now, at every one of the five.
+- Everything else came back clean: no `GetComponent` asked with the wrong
+  parameter count before its generic type, no instance method invoked bound to
+  a class handle (the `Launch` bug is gone from the snowball path), and the
+  `PhotonNetwork`/`NetworkSystem` calls that remain on the class handle are
+  its statics, which is correct.
+
+**v1.11.51 - three things the room needs were wrong, and all three were read
+off the game instead of guessed.**
 **v1.11.51 - three things the room needs were wrong, and all three were read
 off the game instead of guessed.**
 

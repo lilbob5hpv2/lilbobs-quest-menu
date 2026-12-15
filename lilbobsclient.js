@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.51";
+const CLIENT_VERSION = "1.11.52";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9827,6 +9827,18 @@ Il2Cpp.perform(() => {
             soundJob.block = 0;
             soundJob.tmp = null;
         }
+        // A null pointer, not JS null: a native call that wants a pointer
+        // rejects a JS null outright, and the call never happens - the clip
+        // would stay on the source, and the crash this clear was here to
+        // prevent comes back. Every place that clears an audio clip uses this.
+        const nativeNull = (() => {
+            try {
+                return globalThis.ptr(0);
+            }
+            catch (_) {
+                return null;
+            }
+        })();
         // One clip let go. The local source is stopped and its clip cleared
         // first when it is holding this one, so nothing plays a clip that is
         // being destroyed.
@@ -9838,7 +9850,7 @@ Il2Cpp.perform(() => {
                     const held = soundboard.audio.method("get_clip").invoke();
                     if (held && !held.isNull() && held.handle.equals(clip.handle)) {
                         soundboard.audio.method("Stop", 0).invoke();
-                        soundboard.audio.method("set_clip").invoke(null);
+                        soundboard.audio.method("set_clip").invoke(nativeNull);
                     }
                 }
             }
@@ -9867,14 +9879,14 @@ Il2Cpp.perform(() => {
             try {
                 if (liveUnity(soundboard.audio)) {
                     soundboard.audio.method("Stop", 0).invoke();
-                    soundboard.audio.method("set_clip").invoke(null);
+                    soundboard.audio.method("set_clip").invoke(nativeNull);
                 }
             }
             catch (_) { }
             try {
                 const rec = soundboard.recorder;
                 if (liveUnity(rec))
-                    rec.method("set_AudioClip").invoke(null);
+                    rec.method("set_AudioClip").invoke(nativeNull);
             }
             catch (_) { }
             // only now are they let go, and destroyed
@@ -10988,7 +11000,7 @@ Il2Cpp.perform(() => {
                 try {
                     const oldRec = soundboard.recorder;
                     if (liveUnity(oldRec))
-                        oldRec.method("set_AudioClip").invoke(null);
+                        oldRec.method("set_AudioClip").invoke(nativeNull);
                 }
                 catch (_) { }
                 unhold(soundboard.voiceClip);
@@ -11290,7 +11302,7 @@ Il2Cpp.perform(() => {
             // made a sound play once and never again.
             if (liveUnity(rec) && soundboard.recorderOrig != null) {
                 try {
-                    rec.method("set_AudioClip").invoke(null);
+                    rec.method("set_AudioClip").invoke(nativeNull);
                 }
                 catch (_) { }
                 try {
