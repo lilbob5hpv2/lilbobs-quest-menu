@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.47";
+const CLIENT_VERSION = "1.11.48";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4155,75 +4155,90 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
-        // Whether a throwable belongs to this player's rig. A snowball on
-        // somebody else's rig is not ours to switch on.
-        function snowballIsMine(t) {
+        // The right-hand throwables this rig carries, off the game's own dock
+        // array. This is the whole of what the room can draw: RoomSystem's
+        // receiver calls the sender rig's GetRightHandThrowable(), and that is
+        // `return rightHandThrowables[myRig.RightThrowableProjectileIndex]` -
+        // the rig's index, used as an index into THIS array. A snowball found
+        // anywhere else in the scene is not in this array at all, so arming one
+        // publishes an index that points at no snowball and the room draws
+        // nothing. That is what broke the throws completely.
+        function snowballDockThrowables() {
+            const out = [];
             try {
-                const f = t.tryField("targetRig");
-                const rig = f ? f.value : null;
-                if (rig && !rig.isNull())
-                    return playerIsLocal(rig);
+                const dock = LocalRig.field("myBodyDockPositions").value;
+                if (!dock || dock.isNull())
+                    return out;
+                const f = dock.tryField("rightHandThrowables");
+                const arr = f ? f.value : null;
+                if (!arr || arr.isNull())
+                    return out;
+                const c = snowballThrowableClass();
+                if (!c)
+                    return out;
+                const n = Number(arr.length);
+                for (let i = 0; i < n; i++) {
+                    const go = arr.get(i);
+                    if (!go || go.isNull())
+                        continue;
+                    const t = getComponent(go, c);
+                    if (t && !t.isNull())
+                        out.push(t);
+                }
             }
-            catch (_) { }
-            return true;
+            catch (e) {
+                errOnce("snowball dock list", e);
+            }
+            return out;
         }
-        // The room draws a snowball only if the sender's rig is HOLDING one.
-        // This is read off RoomSystem's own receiver: it asks the sender's rig
-        // for GetRightHandThrowable() and gives up when that answers nothing,
-        // and it refuses a GrowingSnowballThrowable outright. A throw from a rig
-        // with an empty hand therefore reaches nobody - which is why the room
-        // saw almost none of them. One snowball is kept armed, once, and a plain
-        // one is preferred over the growing one.
-        function snowballKeepArmed() {
-            const t = snowballHeld(false);
-            if (t && !snowballIsGrowing(t) && snowballArm(t))
-                return true;
-            const now = Date.now();
-            if (now - (snowball.armAt || 0) < 2000)
-                return !!snowball.armed;
-            snowball.armAt = now;
-            // a plain snowball near the right hand, off this rig: the growing
-            // one is what this season hands out, and the room will not draw it
-            const all = snowballFindThrowables(false);
-            let best = null, bestD = 4;
-            let hx = 0, hy = 0, hz = 0, haveHand = false;
+        // The index this rig publishes as the snowball it holds: the room reads
+        // exactly this. -1 means the hand is empty, and an empty hand is a throw
+        // nobody draws.
+        function snowballArmedIndex() {
             try {
-                const h = posOf(rightHandTransform);
-                if (h) {
-                    hx = h.field("x").value;
-                    hy = h.field("y").value;
-                    hz = h.field("z").value;
-                    haveHand = true;
+                const v = Number(LocalRig.field("RightThrowableProjectileIndex").value);
+                return Number.isFinite(v) ? v : -2;
+            }
+            catch (_) {
+                return -2;
+            }
+        }
+        // One of the dock's own snowballs is kept switched on, and a plain one is
+        // picked over the growing one, because RoomSystem refuses a
+        // GrowingSnowballThrowable outright. Only ever from the dock array: that
+        // is the only set the rig's index can point into.
+        function snowballKeepArmed() {
+            try {
+                const docked = snowballDockThrowables();
+                const held = snowballHeld(false);
+                if (!docked.length)
+                    return held ? snowballArm(held) : false;
+                let pick = null;
+                for (const t of docked)
+                    if (!snowballIsGrowing(t)) {
+                        pick = t;
+                        break;
+                    }
+                if (!pick) {
+                    // every snowball this rig can hold is a growing one: the room
+                    // refuses those, and there is nothing else to arm
+                    pick = docked[0];
+                    errOnce("snowball growing",
+                        "every right-hand snowball this rig carries is a GrowingSnowballThrowable - RoomSystem draws none of them for the room");
                 }
+                if (held && String(held.handle) === String(pick.handle))
+                    return snowballArm(held);
+                // switching: the hand's snowball goes off first, or the rig is
+                // left holding two
+                if (held)
+                    snowballShow(held, false);
+                snowball.armed = false;
+                return snowballArm(pick);
             }
-            catch (_) { }
-            for (let i = 0; i < all.length; i++) {
-                const c = all[i];
-                if (!liveUnity(c) || snowballIsGrowing(c) || !snowballIsMine(c))
-                    continue;
-                let d = 0;
-                if (haveHand) {
-                    const p = antiReportPos(getTransform(c));
-                    if (p)
-                        d = Math.hypot(p[0] - hx, p[1] - hy, p[2] - hz);
-                }
-                if (d < bestD) {
-                    bestD = d;
-                    best = c;
-                }
+            catch (e) {
+                errOnce("snowball arm", e);
+                return false;
             }
-            if (best && snowballArm(best)) {
-                if (snowball.said !== "plain")
-                    console.log("[Lilbobs] snowballs: holding a plain snowball, so the room draws the throw");
-                snowball.said = "plain";
-                return true;
-            }
-            if (t && snowballIsGrowing(t)) {
-                snowballArm(t);
-                errOnce("snowball growing",
-                    "the snowball in this hand is a GrowingSnowballThrowable - the room does not draw a throw of one. Big Snowballs is a growing snowball.");
-            }
-            return !!snowball.armed;
         }
         function snowballMaxSize(t) {
             try {
@@ -5005,6 +5020,7 @@ Il2Cpp.perform(() => {
                 ", room " + (snowballInRoom() ? "yes" : "no") +
                 ", send " + (snowballSendMethod() ? "yes" : "NONE") +
                 ", held " + (r ? (snowballIsGrowing(r) ? "GROWING (the room will not draw it)" : "plain") : "none") +
+                ", arm " + (snowballArmedIndex() < 0 ? "NONE" : snowballArmedIndex()) +
                 ", server " + snowball.server +
                 ", game " + snowball.gameThrows +
                 ", pool " + snowball.pool +

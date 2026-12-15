@@ -1,3 +1,38 @@
+**v1.11.48 - the blackout in 1.11.47 was mine, and `BodyDockPositions` says why.**
+I read the dock's own code this time and the room's lookup is an **array
+subscript**, not a search:
+
+```csharp
+internal GameObject GetRightHandThrowable()
+    => GetRightHandThrowable(myRig.RightThrowableProjectileIndex);
+
+internal GameObject GetRightHandThrowable(int throwableIndex) {
+    if (throwableIndex < 0 || throwableIndex >= rightHandThrowables.Length) { ... return null; }
+    return rightHandThrowables[throwableIndex];
+}
+```
+
+So the receiver takes the sender rig's published index and reads
+`rightHandThrowables[index]`. 1.11.47 armed a snowball it had found by walking
+the **scene**, which is not in that array at all: the index published pointed
+past the end (or at a growing entry), `GetRightHandThrowable()` answered null,
+and the room drew **nothing**. That is the "no one can see the snowballs".
+
+1. Fixed. Only a snowball out of the rig's own `rightHandThrowables` array is
+   ever armed - that array is the only set the published index can point into -
+   and the plain one is picked over the growing one, because `RoomSystem`
+   refuses a `GrowingSnowballThrowable` outright. Nothing in the scene is
+   armed any more.
+2. `Snowballs Info` gained `arm N`: the index this rig publishes right now.
+   `arm NONE` means your hand is empty, and an empty hand is a throw nobody
+   draws. That one number is the whole question.
+
+If `held` says GROWING and `arm` shows a number, the room is being handed a
+growing snowball and will skip it - the season's own snowball is the growing
+one, and a plain one has to be in your dock's right-hand list for the room to
+draw anything at all.
+
+
 **v1.11.47 - the guns, the arc, and why the room barely saw a snowball.** I read
 `RoomSystem.cs` (the receiver) and `ProjectileTracker.cs` out of the same
 decompile, and both answers were in there.
