@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.54";
+const CLIENT_VERSION = "1.11.55";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -4356,10 +4356,13 @@ Il2Cpp.perform(() => {
                 return false;
             }
         }
-        // A ball that stayed in the hand after the room was left: the arm
-        // anchors it to the hand, and nothing outside a snowball mod ever let
-        // it go. This runs on the frame itself, about twice a second, and lets
-        // the hand go whenever there is no room to throw into.
+        // A ball this menu armed that stayed in the hand after the room was
+        // left: the arm anchors it, and only a snowball mod ever let it go.
+        // This runs on the frame itself, about twice a second, and lets the
+        // hand go when there is no room to throw into. Only what THIS menu
+        // armed is released - a snowball the game itself put in the hand (a
+        // real pickup offline) is the player's, and the index alone does not
+        // say who armed it, so the flag is the only thing read here.
         function snowballUnstickTick() {
             if (snowball.stickFrame >= 0 && frameCount - snowball.stickFrame < 30)
                 return;
@@ -4367,7 +4370,7 @@ Il2Cpp.perform(() => {
             if (inRoom())
                 return;
             try {
-                if (snowball.armed || snowballArmedIndex(false) >= 0 || snowballArmedIndex(true) >= 0)
+                if (snowball.armed)
                     snowballDisarm();
             }
             catch (_) { }

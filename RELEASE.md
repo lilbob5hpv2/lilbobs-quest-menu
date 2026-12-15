@@ -1,3 +1,18 @@
+**v1.11.55 - the read-through of the whole file, and one regression caught in
+it.** Every mod was read against what this session learned about the game's
+own code, and the sweep found one bug in the unstick tick shipped in v1.11.54:
+it checked the rig's published snowball index, which the **game** also sets
+when a snowball is picked up by hand - so offline, a snowball the player was
+legitimately holding would have been ripped out of the hand every half
+second. Only what **this menu armed** is released now (its own flag is the
+only thing read); a snowball the game itself put in the hand is the player's,
+and stays. Everything else came back correct: the send path refuses to count
+a throw the room is not told about, the arm verifies the published index
+against the snowball's own maker index, the disarm clears both hands and the
+arm's memory, and the launch, tracker and colour paths match the decompiled
+flow.
+
+**v1.11.54 - the pace, and the ball stuck in the hand.**
 **v1.11.54 - the pace, and the ball stuck in the hand.**
 
 **Faster firing.** Two clocks were stacked on every throw - the mod's own
