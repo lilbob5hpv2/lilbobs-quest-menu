@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.55";
+const CLIENT_VERSION = "1.11.56";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -2325,7 +2325,15 @@ Il2Cpp.perform(() => {
         }
         // Push the networked rig out of tag range, flush the view update, put it
         // back where the headset says it is - so no one's hit test lands on you.
+        let safetyHideFrame = -1;
         function safetyHidePosition() {
+            // a serialize is a pass over every PhotonView in the room, and this
+            // ran one per frame while the mod was on - which is a lag source of
+            // its own. Ten a second keeps the rig hidden for the tag checks
+            // without the pass on every frame.
+            if (frameCount - safetyHideFrame < 6)
+                return;
+            safetyHideFrame = frameCount;
             try {
                 const t = getTransform(LocalRig);
                 const real = t.method("get_position").invoke();
@@ -4318,8 +4326,26 @@ Il2Cpp.perform(() => {
                         snowballDisarm();
                     return false;
                 }
-                const docked = snowballDockThrowables();
+                // the cheap check first: a held snowball still published at its
+                // own maker index is armed already, and the dock array is not
+                // walked - which ran once a frame per hand while a grip held
                 const held = snowballHeld(false);
+                if (held && snowball.armed) {
+                    let idx = -2, maker = -1;
+                    try {
+                        idx = snowballArmedIndex(false);
+                    }
+                    catch (_) { }
+                    try {
+                        maker = Number(held.field("throwableMakerIndex").value);
+                    }
+                    catch (_) { }
+                    if (Number.isFinite(idx) && idx === maker && maker >= 0) {
+                        snowball.armedThrowable = held;
+                        return true;
+                    }
+                }
+                const docked = snowballDockThrowables();
                 if (!docked.length)
                     return held ? snowballArm(held) : false;
                 let pick = null;
@@ -12097,10 +12123,22 @@ Il2Cpp.perform(() => {
                     // points at one mod instead of the whole menu
                     globalThis.__step = "mod " + e.name;
                     try {
+                        const runAt = Date.now();
                         e.run();
                         // a run that worked clears the streak
                         e.errs = 0;
                         globalThis.__step = "";
+                        // a mod that eats the frame names itself into the log,
+                        // once every five seconds - which is how the lag is
+                        // found without a profiler
+                        const runMs = Date.now() - runAt;
+                        if (runMs > 8) {
+                            const last = e.slowAt || 0;
+                            if (nowMs - last > 5000) {
+                                e.slowAt = nowMs;
+                                console.log("[mods] " + e.name + " is slow: " + runMs + " ms");
+                            }
+                        }
                     }
                     catch (error) {
                         globalThis.__step = "";
@@ -12120,6 +12158,15 @@ Il2Cpp.perform(() => {
                     CI.currentRoom.v = "";
                 }
             }
+            // a frame that ate the budget names the phase it was in: this is
+            // the line that says what the lag is, without a profiler
+            try {
+                const frameMs = Date.now() - nowMs;
+                if (frameMs > 20)
+                    console.log("[Lilbobs] slow frame: " + frameMs + " ms in " +
+                        (globalThis.__step || "frame"));
+            }
+            catch (_) { }
             // Ghost Monkey: press B (rightSecondary) to toggle
             const btn = getIndex("Ghost Monkey");
             if (btn?.enabled) {

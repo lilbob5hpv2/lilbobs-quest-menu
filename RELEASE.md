@@ -1,3 +1,24 @@
+**v1.11.56 - the lag, three pieces.**
+
+1. **Anti Tag serialized the whole room every frame.** Its hide works by
+   moving the rig away, running one `serialize()` - a full pass over every
+   PhotonView in the room - and moving it back, and it did that **per frame**
+   while the mod was on. That is a lag source of its own, and it ran the
+   whole time the switch was on. It runs ten times a second now, which keeps
+   the rig hidden for the tag checks without the pass on every frame.
+2. **The armed-snowball check walked the dock array every frame** per hand
+   while a grip held (Snowballs Everywhere), each entry a `GetComponent`
+   into the game. The cheap check comes first now - a held snowball still
+   published at its own maker index is armed already, and the array is not
+   walked - so the common frame does one field read instead of a walk.
+3. **The lag names itself now.** A frame that eats more than 20 ms logs
+   `[Lilbobs] slow frame: N ms in <step>`, and a mod that eats more than 8 ms
+   logs `[mods] NAME is slow: N ms` (once every five seconds). One log line
+   points at the step that is eating the frame, which is how the next lag
+   fix is exact instead of a guess.
+
+**v1.11.55 - the read-through of the whole file, and one regression caught in
+it.** Every mod was read against what this session learned about the game's
 **v1.11.55 - the read-through of the whole file, and one regression caught in
 it.** Every mod was read against what this session learned about the game's
 own code, and the sweep found one bug in the unstick tick shipped in v1.11.54:
