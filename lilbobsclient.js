@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.56";
+const CLIENT_VERSION = "1.11.57";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9972,6 +9972,7 @@ Il2Cpp.perform(() => {
         // filled from are unpinned.
         function soundJobCancel() {
             const clip = soundJob.clip;
+            soundMp3Release();
             soundJobClear();
             soundboardRelease();
             soundJobDrop(clip);
@@ -10053,6 +10054,249 @@ Il2Cpp.perform(() => {
                 soundJobCancel();
                 return false;
             }
+        }
+        // ---- MP3 and the other containers the OS decodes -----------------------
+        // Unity's own MPEG decoder does not answer on this build - an mp3 went to
+        // the engine routes and came back as nothing - so the OS's decoder is
+        // used instead: MediaExtractor hands the file's frames to MediaCodec,
+        // which is the decoder every Android music app runs, and the PCM it
+        // hands back is written into the clip's own float array one block a
+        // frame, the way the wav loader does. This covers every container the
+        // phone carries a decoder for: mp3, m4a and aac, ogg, flac.
+        // The codec's own constants are inlined as the numbers the Android API
+        // fixes them at (EOS 4, TRY_AGAIN -1, FORMAT_CHANGED -2, BUFFERS_CHANGED
+        // -3), and the MediaFormat keys as their own strings, so nothing here
+        // depends on a Java static field reading correctly.
+        const soundMp3St = { ex: null, dec: null, mime: "", jbuf: null, inputDone: false, outputDone: false, made: false };
+        function soundMp3Release() {
+            const m = soundMp3St;
+            if (!m.dec && !m.ex)
+                return;
+            try {
+                Java.perform(() => {
+                    try {
+                        if (m.dec) {
+                            m.dec.stop();
+                            m.dec.release();
+                        }
+                    }
+                    catch (_) { }
+                    try {
+                        if (m.ex)
+                            m.ex.release();
+                    }
+                    catch (_) { }
+                });
+            }
+            catch (_) { }
+            m.dec = null;
+            m.ex = null;
+            m.jbuf = null;
+            m.inputDone = false;
+            m.outputDone = false;
+            m.made = false;
+        }
+        function soundMp3Start(path, name, local) {
+            if (!path || !Java.available)
+                return false;
+            soundMp3Release();
+            let ok = false, why = "";
+            Java.perform(() => {
+                try {
+                    const MediaExtractor = Java.use("android.media.MediaExtractor");
+                    const MediaCodec = Java.use("android.media.MediaCodec");
+                    const ex = MediaExtractor.$new();
+                    ex.setDataSource(path);
+                    let track = -1, mime = "", fmt = null;
+                    for (let i = 0; i < ex.getTrackCount(); i++) {
+                        const f = ex.getTrackFormat(i);
+                        const km = String(f.getString("mime") ?? "");
+                        if (km.indexOf("audio/") === 0) {
+                            track = i;
+                            mime = km;
+                            fmt = f;
+                            break;
+                        }
+                    }
+                    if (track < 0) {
+                        why = "no audio track in the file";
+                        return;
+                    }
+                    ex.selectTrack(track);
+                    const dec = MediaCodec.createDecoderByType(mime);
+                    dec.configure(fmt, null, null, 0);
+                    dec.start();
+                    soundMp3St.ex = Java.retain(ex);
+                    soundMp3St.dec = Java.retain(dec);
+                    soundMp3St.mime = mime;
+                    ok = true;
+                }
+                catch (e) {
+                    why = String(e);
+                }
+            });
+            if (!ok) {
+                console.log("[soundboard] os decode: " + (why || "no decoder for this file"));
+                return false;
+            }
+            soundJobCancel();
+            const job = soundJob;
+            job.phase = "mp3";
+            job.local = !!local;
+            job.name = name;
+            job.path = path;
+            job.info = null;
+            soundboard.clip = null;
+            soundboard.status = "loading " + name + " (os)";
+            console.log("[soundboard] os decode: " + name + " (" + soundMp3St.mime + ")");
+            return true;
+        }
+        // One pump of the OS decoder, one block a frame. The clip is made on the
+        // first PCM the decoder hands back, because only then are its rate and
+        // its channel count known for certain: they are read off the decoder's
+        // own output format, and the length from the file's own duration.
+        function soundMp3Block() {
+            const m = soundMp3St;
+            const job = soundJob;
+            if (!m || !m.dec)
+                return true;
+            let done = false, err = "";
+            Java.perform(() => {
+                try {
+                    done = soundMp3Pump(m, job);
+                }
+                catch (e) {
+                    err = String(e);
+                }
+            });
+            if (err) {
+                soundboard.lastError = "os decode: " + err;
+                throw new Error(err);
+            }
+            return done;
+        }
+        function soundMp3Pump(m, job) {
+            const dec = m.dec, ex = m.ex;
+            const Bi = Java.use("android.media.MediaCodec$BufferInfo");
+            const bi = Bi.$new();
+            // feed: up to four frames of the file into the decoder's input
+            for (let i = 0; i < 4 && !m.inputDone; i++) {
+                const idx = dec.dequeueInputBuffer(0);
+                if (idx < 0)
+                    break;
+                const buf = dec.getInputBuffer(idx);
+                const size = ex.readSampleData(buf, 0);
+                if (size < 0) {
+                    dec.queueInputBuffer(idx, 0, 0, 0, 4);   // BUFFER_FLAG_END_OF_STREAM
+                    m.inputDone = true;
+                }
+                else {
+                    dec.queueInputBuffer(idx, 0, size, ex.getSampleTime(), 0);
+                    ex.advance();
+                }
+            }
+            // drain: the PCM that came back, into the clip's own array, up to a
+            // block's worth this frame
+            let written = 0;
+            for (let i = 0; i < 8; i++) {
+                const oi = dec.dequeueOutputBuffer(bi, 0);
+                if (oi === -2) {
+                    // INFO_OUTPUT_FORMAT_CHANGED: read once, when it happens
+                    continue;
+                }
+                if (oi < 0)
+                    break;   // TRY_AGAIN_LATER (-1) or BUFFERS_CHANGED (-3)
+                const n = bi.size;
+                if (n > 0 && !m.made) {
+                    const of = dec.getOutputFormat();
+                    const rate = Number(of.getInteger("sample-rate")) || 44100;
+                    const ch = Math.max(1, Number(of.getInteger("channel-count")) || 2);
+                    let frames = 0;
+                    try {
+                        const dur = Number(of.getLong("durationUs"));
+                        if (Number.isFinite(dur) && dur > 0)
+                            frames = Math.round(dur / 1000000 * rate);
+                    }
+                    catch (_) { }
+                    const cap = Math.min(rate * SOUND_MAX_SECONDS, Math.floor(SOUND_MAX_SAMPLES / ch));
+                    if (!(frames > 0))
+                        frames = cap;
+                    frames = Math.min(frames, cap);
+                    if (frames <= 0) {
+                        m.outputDone = true;
+                        dec.releaseOutputBuffer(oi, false);
+                        break;
+                    }
+                    const clipCls = soundboardFindClass("UnityEngine.AudioClip");
+                    if (!clipCls || !soundboardCanCreateClip())
+                        throw new Error("this build cannot make an AudioClip");
+                    const clip = clipCls.method("Create", 5)
+                        .invoke(Il2Cpp.string(job.name), frames, ch, rate, false);
+                    if (!clip || clip.isNull())
+                        throw new Error("AudioClip.Create returned null");
+                    const made = soundboardFloatArray(frames * ch);
+                    job.clip = clip;
+                    job.arr = made.arr;
+                    job.base = made.base;
+                    job.frames = frames;
+                    job.channels = ch;
+                    job.total = frames * ch;
+                    job.block = soundBlockSize(job.total);
+                    job.pos = 0;
+                    job.peak = 0;
+                    job.sumSq = 0;
+                    job.gain = 1;
+                    job.seconds = frames / rate;
+                    job.info = { channels: ch, rate, bits: 16, bytesPer: 2, dataStart: 0 };
+                    job.wantVoice = !job.local && soundboard.server;
+                    job.wantMono = micRoute.on;
+                    soundboard.clip = clip;
+                    console.log("[soundboard] os decode: " + frames + " x" + ch + " at " + rate +
+                        " Hz (" + Math.ceil(job.total / (job.block || WAV_BLOCK_MIN)) + " blocks)");
+                    m.made = true;
+                }
+                if (m.made && n > 0 && job.pos < job.total) {
+                    const buf = dec.getOutputBuffer(oi);
+                    buf.position(0);
+                    buf.limit(n);
+                    if (!m.jbuf)
+                        m.jbuf = Java.retain(Java.array('byte', new Array(65536).fill(0)));
+                    const leftSamples = Math.min(job.total - job.pos, WAV_BLOCK_MAX - written);
+                    const take = Math.max(0, Math.min(n, leftSamples * 2, 65536));
+                    const even = take - (take % 2);
+                    if (even > 0) {
+                        buf.get(m.jbuf, 0, even);
+                        const tmp = job.tmp || (job.tmp = new Float32Array(WAV_BLOCK_MAX + 8));
+                        let peak = job.peak, sumSq = job.sumSq;
+                        const samples = Math.min(even >> 1, job.total - job.pos);
+                        for (let s = 0; s < samples; s++) {
+                            const o = s * 2;
+                            let t = (m.jbuf[o] & 0xff) | (m.jbuf[o + 1] << 8);
+                            if (t & 0x8000)
+                                t |= -65536;
+                            const v = t / 32768;
+                            tmp[s] = v;
+                            const mag = v < 0 ? -v : v;
+                            if (mag > peak)
+                                peak = mag;
+                            sumSq += v * v;
+                        }
+                        job.base.add(job.pos * 4).writeByteArray(tmp.buffer.slice(0, samples * 4));
+                        job.peak = peak;
+                        job.sumSq = sumSq;
+                        job.pos += samples;
+                        written += samples;
+                    }
+                }
+                dec.releaseOutputBuffer(oi, false);
+                if ((bi.flags & 4) !== 0 || job.pos >= job.total) {
+                    m.outputDone = true;
+                    break;
+                }
+                if (written >= WAV_BLOCK_MIN)
+                    break;
+            }
+            return m.outputDone;
         }
         // Decode one block: convert the file's samples straight into the clip's
         // float array, tracking peak and loudness as they go. NaN, Inf and
@@ -10240,6 +10484,21 @@ Il2Cpp.perform(() => {
         function soundJobRun() {
             const job = soundJob;
             switch (job.phase) {
+            case "mp3": {
+                if (soundMp3Block()) {
+                    if (!job.clip)
+                        throw new Error("the OS decoder returned no audio");
+                    // the loudness is over what actually decoded, which can be
+                    // shorter than the clip when the file's own duration
+                    // overshot: the rest of the clip is silence either way
+                    job.rms = job.pos > 0 ? Math.sqrt(job.sumSq / job.pos) : 0;
+                    soundboard.track = { id: ++soundboardTrackSerial, clip: holdObj(job.clip), path: job.path, name: job.name, gain: 1, peak: job.peak, total: job.total };
+                    soundboard.trackClip = soundboard.track.clip;
+                    job.pos = 0;
+                    job.phase = "voice0";
+                }
+                return;
+            }
             case "decode": {
                 if (soundDecodeBlock()) {
                     job.rms = job.frames > 0 ? Math.sqrt(job.sumSq / Math.max(1, job.total)) : 0;
@@ -10498,6 +10757,12 @@ Il2Cpp.perform(() => {
             // freezes the game while the whole track is read, decoded and levelled
             // in one go. Anything else goes to whichever decoder this build kept.
             if (soundWavStart(file.path, file.name))
+                return;
+            // not a wav: the OS's own decoder, which is the one that carries
+            // mp3, m4a/aac, ogg and flac on this build - Unity's own MPEG
+            // decoder does not answer here, and the OS's is what every music
+            // app on the phone runs
+            if (soundMp3Start(file.path, file.name))
                 return;
             if (!soundboardStart())
                 sendNotification("Can't load " + file.name + (soundboard.lastError ? " - " + soundboard.lastError : "") +
@@ -11584,7 +11849,8 @@ Il2Cpp.perform(() => {
                     // no decoded clip in hand (the web routes): decode it here, in
                     // blocks over the next frames, and play only locally
                     soundboardStop(true);
-                    const started = soundWavStart(soundboard.path, soundboard.name, true);
+                    const started = soundWavStart(soundboard.path, soundboard.name, true) ||
+                        soundMp3Start(soundboard.path, soundboard.name, true);
                     sendNotification(started ? "Local test: loading " + soundboard.name : "Local test: not decodable here - see log", false, 6);
                 },
             }),

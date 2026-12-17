@@ -1,3 +1,26 @@
+**v1.11.57 - MP3 support, by the phone's own decoder.** An mp3 went to Unity's
+MPEG decoder, and on this build that decoder answers with nothing - which is
+why mp3 was listed but never played. The **OS's own decoder** is used now:
+`MediaExtractor` hands the file's frames to `MediaCodec` - the same decoder
+every music app on the phone runs - and the PCM it returns is written into the
+clip's own float array **one block a frame**, exactly the way the wav loader
+works: nothing is read or decoded in one go, so pressing an mp3 does not
+freeze the game.
+
+What this covers: **mp3, m4a and aac, ogg, flac** - every container the phone
+carries a decoder for. The clip is made on the decoder's first output, when
+its sample rate and channel count are known for certain, and its length comes
+from the file's own duration. The voice clip (server route) and the
+microphone route build from it downstream the same way they do from a wav.
+
+Order of the routes on a press: **wav decoded here → the OS's decoder → the
+engine's routes** (which still carry a build where they work). The Test Local
+Sound button takes the same two routes. If the OS decoder says no - a file
+with no audio track, or a codec the phone lacks - the log names it
+(`os decode: no audio track in the file`) and the engine routes get their
+try as before.
+
+**v1.11.56 - the lag, three pieces.**
 **v1.11.56 - the lag, three pieces.**
 
 1. **Anti Tag serialized the whole room every frame.** Its hide works by
