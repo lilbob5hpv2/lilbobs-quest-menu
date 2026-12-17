@@ -1,3 +1,18 @@
+**v1.11.59 - the cut-out was our own ceiling, not the game's.** Every sound
+was truncated at **30 seconds** at decode - the cap set after the original
+crash, when a whole track was read in one frame. The block loader already
+spreads the decode over frames, so the cap's original job (no frozen frame)
+is done by the loader, and the number was still sitting where the crash era
+left it. It is **90 seconds** now, and the sample ceiling raised with it
+(eight million samples - a ninety-second stereo track, a hundred-ish
+megabytes at the very worst with the voice and mic copies on top, which the
+headset takes). A sound longer than that still truncates, and now it says so:
+`os decode: capped at 90s of 154s` in the log and on screen.
+
+So: sounds up to a minute and a half play end to end now, server route and
+local. If yours are longer than that, the notification names the real length.
+
+**v1.11.58 - the double-check of the OS decoder, and one bug it caught.** The
 **v1.11.58 - the double-check of the OS decoder, and one bug it caught.** The
 read-through of the MediaCodec pump found that a decoder output buffer bigger
 than one frame's block budget was **released with its unwritten tail still in

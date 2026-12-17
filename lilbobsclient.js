@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.58";
+const CLIENT_VERSION = "1.11.59";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9850,11 +9850,14 @@ Il2Cpp.perform(() => {
         // file the app killed for the memory it asked for. It is a job now: one
         // block of samples a frame, straight into the clip's own array, and
         // nothing bigger than that block held in JS on the way.
-        const SOUND_MAX_SECONDS = 30;
+        const SOUND_MAX_SECONDS = 90;
         // Whatever the rate, one track holds at most this many samples: at four
         // bytes a sample, this is the ceiling on what pressing a sound can ask
-        // the app for.
-        const SOUND_MAX_SAMPLES = 4000000;
+        // the app for. Eight million is a ninety-second stereo track, and the
+        // voice clip and the mic track built from it land near another hundred
+        // megabytes on top of that at the very worst - which the headset takes,
+        // and the block loader spreads the decode so the frame never freezes.
+        const SOUND_MAX_SAMPLES = 8000000;
         // Samples a frame. The block grows with the track, so a load is over in
         // about a second even for a long file and the per-frame cost stays at a
         // fraction of a millisecond: at most 64 blocks a pass, 16k to 64k
@@ -10236,7 +10239,14 @@ Il2Cpp.perform(() => {
                     const cap = Math.min(rate * SOUND_MAX_SECONDS, Math.floor(SOUND_MAX_SAMPLES / ch));
                     if (!(frames > 0))
                         frames = cap;
+                    const full = frames;
                     frames = Math.min(frames, cap);
+                    if (full > cap) {
+                        console.log("[soundboard] os decode: capped at " +
+                            Math.round(cap / rate) + "s of " + Math.round(full / rate) + "s (" + job.name + ")");
+                        sendNotification("Sound capped at " + Math.round(cap / rate) +
+                            "s of " + Math.round(full / rate) + "s", false, 4);
+                    }
                     if (frames <= 0) {
                         m.outputDone = true;
                         dec.releaseOutputBuffer(oi, false);
