@@ -1,3 +1,12 @@
+**v1.11.62 - Sound Loop.** A switch in the sound tab: when a track ends it
+starts again from its top, through the same routes it took - voice channel,
+microphone route or local. A long chained sound goes back to its first window
+and plays the whole chain again. The replay is the same play path as pressing
+the file again, so the volume, the level buttons and the routes all behave
+the same on every pass. Press Stop, or switch the loop off, to end it; a file
+that stops loading replays nothing further rather than notifying forever.
+
+**v1.11.61 - sounds up to twenty minutes, played as a chain.** Twenty minutes
 **v1.11.61 - sounds up to twenty minutes, played as a chain.** Twenty minutes
 of float PCM is over two hundred megabytes, and one clip of it is the memory
 wall that killed the app in the crash era - so a long sound is not one clip.

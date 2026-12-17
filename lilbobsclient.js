@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.61";
+const CLIENT_VERSION = "1.11.62";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9337,7 +9337,7 @@ Il2Cpp.perform(() => {
         };
         const SOUND_PAGE_SIZE = 18;
         const soundboard = {
-            files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "",
+            files: [], page: 0, volume: 1.0, server: true, status: "not scanned", error: "", root: "", loop: false,
             request: null, types: [], name: "", path: "", method: null, lastError: "", size: 0, plainUrl: false,
             clip: null, audio: null, recorder: null, recorderOrig: null, transmitOrig: undefined, until: 0,
             lastType: 13, recWarned: false, track: null, trackClip: null,
@@ -11856,6 +11856,14 @@ Il2Cpp.perform(() => {
             soundboard.until = 0;
             if (soundChainAdvance())
                 return;
+            // the loop switch: the track that just ended starts again from its
+            // top, through the same routes it took - a chained long sound goes
+            // back to its first window
+            if (soundboard.loop && soundboard.path) {
+                console.log("[soundboard] loop: replaying " + soundboard.name);
+                soundboardPlay({ path: soundboard.path, name: soundboard.name });
+                return;
+            }
             console.log("[soundboard] track finished: microphone back");
             soundboardStop();
             sendNotification("Sound finished", false, 2);
@@ -11993,6 +12001,19 @@ Il2Cpp.perform(() => {
                     const started = soundWavStart(soundboard.path, soundboard.name, true) ||
                         soundMp3Start(soundboard.path, soundboard.name, true);
                     sendNotification(started ? "Local test: loading " + soundboard.name : "Local test: not decodable here - see log", false, 6);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Sound Loop",
+                isTogglable: true,
+                toolTip: "When a track ends it starts again from its beginning, through the same routes it took - a long chained sound goes back to its first part. Press Stop to end it.",
+                enableMethod: () => {
+                    soundboard.loop = true;
+                    sendNotification("Sound loop on", false, 4);
+                },
+                disableMethod: () => {
+                    soundboard.loop = false;
+                    sendNotification("Sound loop off");
                 },
             }),
             new ButtonInfo({
