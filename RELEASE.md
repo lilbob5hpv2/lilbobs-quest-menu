@@ -1,3 +1,17 @@
+**v1.11.58 - the double-check of the OS decoder, and one bug it caught.** The
+read-through of the MediaCodec pump found that a decoder output buffer bigger
+than one frame's block budget was **released with its unwritten tail still in
+it** - the rest of that buffer's audio thrown away, a dropout at every block
+boundary on a long mp3. MediaCodec's output buffers stay valid until they are
+released, so the unfinished buffer is kept now and finished on the next
+frame, and only then handed back to the codec. Everything else in the pump
+came back correct: the constants inlined are the numbers the Android API
+fixes them at, the clip is made from the decoder's own output format, the
+duration read is capped by the same ceiling the wav loader has, the EOS path
+ends the pump exactly once, and a decoder that returns no audio is a stated
+error, not a silent one.
+
+**v1.11.57 - MP3 support, by the phone's own decoder.** An mp3 went to Unity's
 **v1.11.57 - MP3 support, by the phone's own decoder.** An mp3 went to Unity's
 MPEG decoder, and on this build that decoder answers with nothing - which is
 why mp3 was listed but never played. The **OS's own decoder** is used now:

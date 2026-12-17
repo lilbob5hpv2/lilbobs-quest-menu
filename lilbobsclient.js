@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.57";
+const CLIENT_VERSION = "1.11.58";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -10067,7 +10067,7 @@ Il2Cpp.perform(() => {
         // fixes them at (EOS 4, TRY_AGAIN -1, FORMAT_CHANGED -2, BUFFERS_CHANGED
         // -3), and the MediaFormat keys as their own strings, so nothing here
         // depends on a Java static field reading correctly.
-        const soundMp3St = { ex: null, dec: null, mime: "", jbuf: null, inputDone: false, outputDone: false, made: false };
+        const soundMp3St = { ex: null, dec: null, mime: "", jbuf: null, inputDone: false, outputDone: false, made: false, pending: null };
         function soundMp3Release() {
             const m = soundMp3St;
             if (!m.dec && !m.ex)
@@ -10092,6 +10092,7 @@ Il2Cpp.perform(() => {
             m.dec = null;
             m.ex = null;
             m.jbuf = null;
+            m.pending = null;
             m.inputDone = false;
             m.outputDone = false;
             m.made = false;
@@ -10195,18 +10196,32 @@ Il2Cpp.perform(() => {
                     ex.advance();
                 }
             }
-            // drain: the PCM that came back, into the clip's own array, up to a
-            // block's worth this frame
-            let written = 0;
-            for (let i = 0; i < 8; i++) {
-                const oi = dec.dequeueOutputBuffer(bi, 0);
-                if (oi === -2) {
-                    // INFO_OUTPUT_FORMAT_CHANGED: read once, when it happens
-                    continue;
+            // drain: the PCM that came back, into the clip's own array. A buffer
+            // bigger than this frame writes is kept and finished next frame -
+            // releasing it here would throw away the rest of its audio, which
+            // was a dropout at every block boundary. MediaCodec's output
+            // buffers stay valid until they are released, so holding one across
+            // a frame is safe.
+            let written = 0, spins = 0;
+            for (;;) {
+                if (++spins > 32)
+                    break;
+                let oi, from, n, eos;
+                if (m.pending) {
+                    oi = m.pending.oi;
+                    from = m.pending.pos;
+                    n = m.pending.n;
+                    eos = m.pending.eos;
                 }
-                if (oi < 0)
-                    break;   // TRY_AGAIN_LATER (-1) or BUFFERS_CHANGED (-3)
-                const n = bi.size;
+                else {
+                    oi = dec.dequeueOutputBuffer(bi, 0);
+                    if (oi === -2)
+                        continue;   // INFO_OUTPUT_FORMAT_CHANGED, once
+                    if (oi < 0)
+                        break;      // TRY_AGAIN_LATER (-1) or BUFFERS_CHANGED (-3)
+                    n = bi.size;
+                    eos = (bi.flags & 4) !== 0;
+                }
                 if (n > 0 && !m.made) {
                     const of = dec.getOutputFormat();
                     const rate = Number(of.getInteger("sample-rate")) || 44100;
@@ -10257,12 +10272,13 @@ Il2Cpp.perform(() => {
                 }
                 if (m.made && n > 0 && job.pos < job.total) {
                     const buf = dec.getOutputBuffer(oi);
-                    buf.position(0);
+                    buf.position(from);
                     buf.limit(n);
                     if (!m.jbuf)
                         m.jbuf = Java.retain(Java.array('byte', new Array(65536).fill(0)));
                     const leftSamples = Math.min(job.total - job.pos, WAV_BLOCK_MAX - written);
-                    const take = Math.max(0, Math.min(n, leftSamples * 2, 65536));
+                    const avail = n - from;
+                    const take = Math.max(0, Math.min(avail, leftSamples * 2, 65536));
                     const even = take - (take % 2);
                     if (even > 0) {
                         buf.get(m.jbuf, 0, even);
@@ -10287,9 +10303,17 @@ Il2Cpp.perform(() => {
                         job.pos += samples;
                         written += samples;
                     }
+                    const consumed = from + even;
+                    if (consumed < n) {
+                        // this buffer is not finished: keep it, finish it on the
+                        // next frame, and only then give it back to the codec
+                        m.pending = { oi, pos: consumed, n, eos };
+                        break;
+                    }
                 }
                 dec.releaseOutputBuffer(oi, false);
-                if ((bi.flags & 4) !== 0 || job.pos >= job.total) {
+                m.pending = null;
+                if (eos || job.pos >= job.total) {
                     m.outputDone = true;
                     break;
                 }
