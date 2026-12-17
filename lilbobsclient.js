@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.60";
+const CLIENT_VERSION = "1.11.61";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -10070,7 +10070,16 @@ Il2Cpp.perform(() => {
         // fixes them at (EOS 4, TRY_AGAIN -1, FORMAT_CHANGED -2, BUFFERS_CHANGED
         // -3), and the MediaFormat keys as their own strings, so nothing here
         // depends on a Java static field reading correctly.
-        const soundMp3St = { ex: null, dec: null, mime: "", jbuf: null, inputDone: false, outputDone: false, made: false, pending: null };
+        const soundMp3St = { ex: null, dec: null, mime: "", jbuf: null, inputDone: false, outputDone: false, made: false, pending: null, totalUs: 0 };
+        // A long sound is played as a chain of windows, not as one clip: twenty
+        // minutes of float PCM is over two hundred megabytes, and one clip of it
+        // is the memory wall that killed the app in the crash era. A window is
+        // sixty seconds - about thirty megabytes at the worst rate - decoded,
+        // routed, played, and the next window picked up when it ends. Memory
+        // stays at one window however long the file is.
+        const SOUND_CHAIN_WINDOW_US = 60000000;
+        const soundChain = { on: false, path: "", name: "", local: false,
+            startUs: 0, endUs: 0, totalUs: 0, seq: 0 };
         function soundMp3Release() {
             const m = soundMp3St;
             if (!m.dec && !m.ex)
@@ -10100,11 +10109,11 @@ Il2Cpp.perform(() => {
             m.outputDone = false;
             m.made = false;
         }
-        function soundMp3Start(path, name, local) {
+        function soundMp3Start(path, name, local, winStartUs, winEndUs) {
             if (!path || !Java.available)
                 return false;
             soundMp3Release();
-            let ok = false, why = "";
+            let ok = false, why = "", totalUs = 0;
             Java.perform(() => {
                 try {
                     const MediaExtractor = Java.use("android.media.MediaExtractor");
@@ -10126,13 +10135,28 @@ Il2Cpp.perform(() => {
                         why = "no audio track in the file";
                         return;
                     }
+                    try {
+                        const dur = Number(fmt.getLong("durationUs"));
+                        if (Number.isFinite(dur) && dur > 0)
+                            totalUs = dur;
+                    }
+                    catch (_) { }
                     ex.selectTrack(track);
+                    // the second window and every one after it seeks to its
+                    // start; the closest sync point is at most a fraction of a
+                    // second away from it
+                    if (Number.isFinite(winStartUs) && winStartUs > 0)
+                        try {
+                            ex.seekTo(winStartUs, 2);   // SEEK_TO_CLOSEST_SYNC
+                        }
+                        catch (_) { }
                     const dec = MediaCodec.createDecoderByType(mime);
                     dec.configure(fmt, null, null, 0);
                     dec.start();
                     soundMp3St.ex = Java.retain(ex);
                     soundMp3St.dec = Java.retain(dec);
                     soundMp3St.mime = mime;
+                    soundMp3St.totalUs = totalUs;
                     ok = true;
                 }
                 catch (e) {
@@ -10152,6 +10176,24 @@ Il2Cpp.perform(() => {
             job.info = null;
             soundboard.clip = null;
             soundboard.status = "loading " + name + " (os)";
+            // a fresh start of a long file opens the chain; a window asked for
+            // by the chain keeps the chain's own bounds
+            if (Number.isFinite(winStartUs)) {
+                soundChain.startUs = winStartUs;
+                soundChain.endUs = winEndUs;
+            }
+            else {
+                soundChain.on = totalUs > SOUND_CHAIN_WINDOW_US;
+                soundChain.path = path;
+                soundChain.name = name;
+                soundChain.local = !!local;
+                soundChain.startUs = 0;
+                soundChain.totalUs = totalUs;
+                soundChain.endUs = soundChain.on ? Math.min(totalUs, SOUND_CHAIN_WINDOW_US) : totalUs;
+                if (soundChain.on)
+                    console.log("[soundboard] chain: " + Math.round(totalUs / 1000000) +
+                        "s as " + Math.ceil(totalUs / SOUND_CHAIN_WINDOW_US) + " parts");
+            }
             console.log("[soundboard] os decode: " + name + " (" + soundMp3St.mime + ")");
             return true;
         }
@@ -10183,8 +10225,19 @@ Il2Cpp.perform(() => {
             const dec = m.dec, ex = m.ex;
             const Bi = Java.use("android.media.MediaCodec$BufferInfo");
             const bi = Bi.$new();
-            // feed: up to four frames of the file into the decoder's input
+            // feed: up to four frames of the file into the decoder's input, and
+            // never past this window's end
             for (let i = 0; i < 4 && !m.inputDone; i++) {
+                if (soundChain.on && ex.getSampleTime() >= soundChain.endUs) {
+                    // the window's audio is all fed: end of stream for the
+                    // decoder, and the rest of the file belongs to the next
+                    // window
+                    const idx = dec.dequeueInputBuffer(0);
+                    if (idx >= 0)
+                        dec.queueInputBuffer(idx, 0, 0, 0, 4);   // BUFFER_FLAG_END_OF_STREAM
+                    m.inputDone = true;
+                    break;
+                }
                 const idx = dec.dequeueInputBuffer(0);
                 if (idx < 0)
                     break;
@@ -10230,18 +10283,24 @@ Il2Cpp.perform(() => {
                     const rate = Number(of.getInteger("sample-rate")) || 44100;
                     const ch = Math.max(1, Number(of.getInteger("channel-count")) || 2);
                     let frames = 0;
-                    try {
-                        const dur = Number(of.getLong("durationUs"));
-                        if (Number.isFinite(dur) && dur > 0)
-                            frames = Math.round(dur / 1000000 * rate);
+                    if (soundChain.on) {
+                        // a window's length is its own bounds, not the file's
+                        frames = Math.max(1, Math.round((soundChain.endUs - soundChain.startUs) / 1000000 * rate));
                     }
-                    catch (_) { }
+                    else {
+                        try {
+                            const dur = Number(of.getLong("durationUs"));
+                            if (Number.isFinite(dur) && dur > 0)
+                                frames = Math.round(dur / 1000000 * rate);
+                        }
+                        catch (_) { }
+                    }
                     const cap = Math.min(rate * SOUND_MAX_SECONDS, Math.floor(SOUND_MAX_SAMPLES / ch));
                     if (!(frames > 0))
                         frames = cap;
                     const full = frames;
                     frames = Math.min(frames, cap);
-                    if (full > cap) {
+                    if (full > cap && !soundChain.on) {
                         console.log("[soundboard] os decode: capped at " +
                             Math.round(cap / rate) + "s of " + Math.round(full / rate) + "s (" + job.name + ")");
                         sendNotification("Sound capped at " + Math.round(cap / rate) +
@@ -11212,6 +11271,10 @@ Il2Cpp.perform(() => {
             // whether this device actually started it is the return value, so the
             // caller can say so instead of claiming a sound nobody heard
             const heard = soundboardLocally(clip, true);
+            const len = isFinite(seconds) && seconds > 0 ? seconds : 20;
+            // the track's end is watched on every route, so a chained sound
+            // picks up its next window whatever route carried it
+            soundboard.until = Date.now() + len * 1000 + 700;
             // The microphone first: it is the route the +/- buttons change while
             // the track plays, because its samples are scaled as they are copied.
             // The voice channel is the fallback, since a clip there is built
@@ -11663,6 +11726,9 @@ Il2Cpp.perform(() => {
             }
         }
         function soundboardStop(keepMic) {
+            // a stop ends the chain: a sound the user stopped does not keep
+            // playing its next window
+            soundChain.on = false;
             // a track that is still decoding never plays: its clip and the samples
             // it was being filled from are let go here rather than left to the GC
             soundJobCancel();
@@ -11759,11 +11825,37 @@ Il2Cpp.perform(() => {
         }
         // Hand the microphone back when the track is over. Without this the
         // recorder keeps the clip after it ends and your own voice stays dead
-        // until Stop is pressed.
+        // until Stop is pressed. A chained sound is not over when a window is:
+        // the next window is decoded and routed in its place, until the file's
+        // last one has played.
+        function soundChainAdvance() {
+            if (!soundChain.on)
+                return false;
+            if (soundChain.endUs >= soundChain.totalUs) {
+                soundChain.on = false;
+                return false;
+            }
+            const startUs = soundChain.endUs;
+            const endUs = Math.min(soundChain.totalUs, startUs + SOUND_CHAIN_WINDOW_US);
+            soundChain.seq++;
+            console.log("[soundboard] chain: part " + soundChain.seq +
+                " from " + Math.round(startUs / 1000000) + "s of " +
+                Math.round(soundChain.totalUs / 1000000) + "s");
+            soundChain.startUs = startUs;
+            soundChain.endUs = endUs;
+            const started = soundMp3Start(soundChain.path, soundChain.name, soundChain.local, startUs, endUs);
+            if (!started) {
+                soundChain.on = false;
+                return false;
+            }
+            return true;
+        }
         function soundboardWatch() {
             if (!soundboard.until || Date.now() < soundboard.until)
                 return;
             soundboard.until = 0;
+            if (soundChainAdvance())
+                return;
             console.log("[soundboard] track finished: microphone back");
             soundboardStop();
             sendNotification("Sound finished", false, 2);

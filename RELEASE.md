@@ -1,3 +1,26 @@
+**v1.11.61 - sounds up to twenty minutes, played as a chain.** Twenty minutes
+of float PCM is over two hundred megabytes, and one clip of it is the memory
+wall that killed the app in the crash era - so a long sound is not one clip.
+It is a **chain of sixty-second windows** through the OS decoder: decode a
+window, route it, play it, and when it ends the next window is decoded in its
+place - `chain: part 3 from 120s of 1200s` in the log - until the file's last
+one has played. Memory stays at one window however long the file is, so the
+length is bounded by the file, not by the headset. Each handover is a small
+hiccup in the sound, once a minute; that is the cost of a track this long
+surviving.
+
+With this:
+
+- a stop ends the chain - pressing Stop, or playing another sound, is a full
+  stop;
+- the end-of-track watch drives the chain on **every route** - the voice
+  channel, the microphone route and local-only alike. One change that comes
+  with it: a track on the microphone route now plays **once and ends** (or
+  chains to its next window) instead of looping forever until Stop;
+- the engine routes (a container only Unity could decode) are still one clip
+  at their own length, since their clip is built by the engine.
+
+**v1.11.60 - the transmit switch that was never switched.** The recorder route
 **v1.11.60 - the transmit switch that was never switched.** The recorder route
 only forced transmission **on** when the getter had answered "off" before the
 track. When that getter **fails** - which it does on this build - the answer
