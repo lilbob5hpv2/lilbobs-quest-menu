@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.62";
+const CLIENT_VERSION = "1.11.63";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -11242,11 +11242,14 @@ Il2Cpp.perform(() => {
                 micRoute.nextAt = now + Math.max(15, (count / micRoute.rate) * 1000);
             }
             catch (e) {
-                micRoute.on = false;
-                micRoute.samples = null;
                 console.log("[soundboard] mic route: " + e);
                 // a mic clip that will not take samples does not have to end the
-                // track: it goes out through the voice channel instead
+                // track: it goes out through the voice channel instead - ONCE.
+                // The route itself is switched off with it, or it failed and
+                // fell back on every clip period, which re-sent the whole track
+                // to the room for as long as the failure lasted, while this
+                // device heard only its first pass.
+                micRouteDisable();
                 let fellBack = false;
                 try {
                     if (soundboard.server && soundboard.clip) {
@@ -11260,6 +11263,20 @@ Il2Cpp.perform(() => {
                 }
                 catch (_) { }
                 sendNotification(fellBack ? "Mic route failed - using the voice channel" : "Mic route stopped: " + e, false, 6);
+            }
+        }
+        // The Mic Route switch ends where its route ends: the toggle is switched
+        // off with it, so it keeps claiming a route that is no longer running.
+        function micRouteDisable() {
+            micRoute.on = false;
+            micRoute.samples = null;
+            micRoute.pos = 0;
+            micRoute.nextAt = 0;
+            micRoute.retryAt = 0;
+            const micEntry = MOD_TABS.find(t => t.title === "Sound").mods.find(e => e.name === "Mic Route");
+            if (micEntry) {
+                micEntry.enabled = false;
+                micEntry.on.v = false;
             }
         }
         // The local AudioSource is what puts the sound in your ears, and it is
@@ -11809,18 +11826,7 @@ Il2Cpp.perform(() => {
                 micRoute.retryAt = 0;
             }
             else {
-                micRoute.on = false;
-                micRoute.samples = null;
-                micRoute.pos = 0;
-                micRoute.nextAt = 0;
-                micRoute.retryAt = 0;
-                // the Mic Route button is switched off with it, or it keeps
-                // claiming a route that is no longer running
-                const micEntry = MOD_TABS.find(t => t.title === "Sound").mods.find(e => e.name === "Mic Route");
-                if (micEntry) {
-                    micEntry.enabled = false;
-                    micEntry.on.v = false;
-                }
+                micRouteDisable();
             }
         }
         // Hand the microphone back when the track is over. Without this the
@@ -11865,7 +11871,9 @@ Il2Cpp.perform(() => {
                 return;
             }
             console.log("[soundboard] track finished: microphone back");
-            soundboardStop();
+            // the Mic Route choice is kept: it belongs to the next track, and
+            // ending a sound is not the same as switching the route off
+            soundboardStop(true);
             sendNotification("Sound finished", false, 2);
         }
         // Ten percent a step in the range where hearing the difference matters,

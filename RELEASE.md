@@ -1,3 +1,15 @@
+**v1.11.63 - the sound that played to the room forever, and never here.** When
+the microphone route's write failed, the fallback handed the track to the
+voice channel **but left the failing route on** - so it failed and fell back
+again on every clip period, re-sending the whole track to the room for as
+long as the failure lasted, minutes on end, while this device heard only its
+first pass. The failing route is switched off with the fallback now: the
+track goes out through the voice channel **once**, and ends like any other.
+Two more: the end-of-track stop keeps your **Mic Route** choice for the next
+track instead of switching the button off with every sound, and the
+Sound Loop replay path was already correct.
+
+**v1.11.62 - Sound Loop.** A switch in the sound tab: when a track ends it
 **v1.11.62 - Sound Loop.** A switch in the sound tab: when a track ends it
 starts again from its top, through the same routes it took - voice channel,
 microphone route or local. A long chained sound goes back to its first window
