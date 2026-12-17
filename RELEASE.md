@@ -1,3 +1,15 @@
+**v1.11.60 - the transmit switch that was never switched.** The recorder route
+only forced transmission **on** when the getter had answered "off" before the
+track. When that getter **fails** - which it does on this build - the answer
+was recorded as "unknown" and transmission was left exactly as it was: if
+that was off, the track played in your own ears and **nobody in the room
+heard anything**, with no error anywhere. Transmission is switched on for the
+track now whatever the getter answered (and left alone when it was already
+on), and the log line after a start says what the recorder is really doing -
+`recorder: source 1, 42.0s, transmit true`. At stop, "off" goes back off and
+an unknown one stays on, which is the game's own talking state.
+
+**v1.11.59 - the cut-out was our own ceiling, not the game's.** Every sound
 **v1.11.59 - the cut-out was our own ceiling, not the game's.** Every sound
 was truncated at **30 seconds** at decode - the cap set after the original
 crash, when a whole track was read in one frame. The block loader already

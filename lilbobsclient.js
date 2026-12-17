@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.59";
+const CLIENT_VERSION = "1.11.60";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -11503,7 +11503,14 @@ Il2Cpp.perform(() => {
                 // in and out and never gets loud. Detection is switched off for the
                 // length of the track and put back exactly as it was afterwards.
                 voiceGateOff(rec);
-                if (soundboard.transmitOrig === false)
+                // Transmission is switched on for the track whatever the getter
+                // answered: when the getter fails (transmitOrig null) it used to
+                // be left exactly as it was, and transmit off is a track nobody
+                // in the room hears while this device plays it fine in its own
+                // ears. When it was already on, nothing is touched here, and at
+                // stop it is restored - off goes back off, and an unknown one
+                // stays on, which is the game's own talking state.
+                if (soundboard.transmitOrig !== true)
                     try {
                         rec.method("set_TransmitEnabled").invoke(true);
                     }
@@ -11527,7 +11534,15 @@ Il2Cpp.perform(() => {
                 // until Stop is pressed
                 soundboard.until = Date.now() + len * 1000 + 700;
                 soundboard.status = "server: " + soundboard.name;
-                console.log("[soundboard] recorder: source " + member + ", " + len.toFixed(1) + "s");
+                // what the recorder is actually doing, said into the log: this
+                // is the line that says whether the room was being sent the
+                // track or the route only played it here
+                let tx = "?";
+                try {
+                    tx = String(!!rec.method("get_TransmitEnabled").invoke());
+                }
+                catch (_) { }
+                console.log("[soundboard] recorder: source " + member + ", " + len.toFixed(1) + "s, transmit " + tx);
                 sendNotification("Everyone hears " + soundboard.name, false, 4);
                 return true;
             }
