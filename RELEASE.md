@@ -1,3 +1,22 @@
+**v1.11.69 - the check that guarded the destroy could itself fail open.**
+Double-checking v1.11.68 found the last place a clip can still be freed while
+something points at it: the guard asks the local source for `get_clip` and the
+recorder for `get_AudioClip`, and if either getter **throws** it recorded
+`null` - which read as "nothing is holding this clip, safe to destroy". A build
+that renames the property, or a source caught mid-destruction, would therefore
+free a clip still attached to it: the exact native crash the guard exists to
+prevent, through the guard itself.
+
+Now a getter that fails marks the source **unknown**, and an unknown source
+blocks the free: the clip waits and is re-checked. Only a source that answered,
+and answered with a different clip, lets one go. A clip still blocked after
+thirty seconds is unpinned rather than destroyed, so nothing leaks.
+
+Clean elsewhere in the read: the window handover path, the recorder hand-back,
+the loop replay, and the stop path all order their detach-then-free the same
+way, and every clip they touch is read off the object holding it.
+
+
 **v1.11.68 - the park was on a timer, and a timer is not proof.** Double-checking
 v1.11.67 found the park's own hole: it destroyed a parked clip three seconds
 after the window boundary, and three seconds is a guess. The recorder keeps the

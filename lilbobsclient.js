@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.68";
+const CLIENT_VERSION = "1.11.69";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9964,16 +9964,25 @@ Il2Cpp.perform(() => {
             // a handover that took longer than the park's delay would have
             // destroyed a clip still on one of them, which is the same native
             // crash the park was added to stop. Held ones wait another second.
-            let audioClip = null, recClip = null;
+            //
+            // A source whose clip cannot be READ is treated as holding it: a
+            // getter that throws - a build that renamed the property, a source
+            // mid-destruction - leaves us not knowing, and "not knowing" must not
+            // mean "safe to destroy". That is the same crash by another route.
+            let audioClip = null, recClip = null, audioKnown = false, recKnown = false;
             try {
-                if (liveUnity(soundboard.audio))
+                if (liveUnity(soundboard.audio)) {
                     audioClip = soundboard.audio.method("get_clip").invoke();
+                    audioKnown = true;
+                }
             }
             catch (_) { }
             try {
                 const rec = soundboard.recorder;
-                if (liveUnity(rec))
+                if (liveUnity(rec)) {
                     recClip = rec.method("get_AudioClip").invoke();
+                    recKnown = true;
+                }
             }
             catch (_) { }
             const held = (clip, by) => {
@@ -9984,12 +9993,17 @@ Il2Cpp.perform(() => {
                     return false;
                 }
             };
+            const blocked = (clip) =>
+                held(clip, audioClip) || held(clip, recClip) ||
+                (!audioKnown && liveUnity(soundboard.audio)) ||
+                (!recKnown && liveUnity(soundboard.recorder));
             for (let i = soundGrave.length - 1; i >= 0; i--) {
                 const g = soundGrave[i];
                 if (now < g.at)
                     continue;
-                if (held(g.clip, audioClip) || held(g.clip, recClip)) {
-                    // still on a source or the recorder: not yet
+                if (blocked(g.clip)) {
+                    // still on a source or the recorder, or a source that will
+                    // not say: not yet
                     g.at = now + 1000;
                     if (g.waits === undefined)
                         g.waits = 0;
