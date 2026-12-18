@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.63";
+const CLIENT_VERSION = "1.11.64";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -10990,7 +10990,7 @@ Il2Cpp.perform(() => {
         // microphone clip's own format, read off the clip itself: the route used to
         // write this track's sample count and rate into that clip, which is what left
         // it faint and half filled for everyone else.
-        const micRoute = { on: false, clip: null, samples: null, gain: 1, count: 0, channels: 1, rate: 0, pos: 0, buf: null, bufBase: null, bufLen: 0, out: null, mono: null, nextAt: 0, retryAt: 0, frame: 0 };
+        const micRoute = { on: false, clip: null, samples: null, gain: 1, count: 0, channels: 1, rate: 0, pos: 0, buf: null, bufBase: null, bufLen: 0, out: null, mono: null, nextAt: 0, retryAt: 0, frame: 0, checkAt: 0 };
         // An Il2Cpp float[] with its data pointer, for AudioClip GetData/SetData.
         function soundboardFloatArray(count) {
             const arr = Il2Cpp.array(Il2Cpp.corlib.class("System.Single"), Math.max(1, count));
@@ -11149,6 +11149,17 @@ Il2Cpp.perform(() => {
                 // the route has to be switched on here, or nothing ever writes the
                 // samples into the microphone clip and the track is silent
                 micRoute.on = true;
+                // and the recorder has to be reading the microphone while it is
+                // written: a track that left it on the AudioClip source wrote the
+                // samples into a clip nothing was recording from, which is a
+                // track this device plays and the room never hears
+                if (!micRouteTakeRecorder()) {
+                    micRoute.on = false;
+                    soundboard.lastError = "the recorder will not switch to the microphone";
+                    console.log("[soundboard] mic route: the recorder is not on the microphone - " +
+                        "the track would be written into a clip nothing records from");
+                    return false;
+                }
                 micRoute.frame = 0;
                 console.log("[soundboard] mic route: clip " + count + " x" + channels + " at " + rate +
                     " Hz, track " + built.out.length + " samples, level x" + built.gain.toFixed(2) +
@@ -11187,6 +11198,15 @@ Il2Cpp.perform(() => {
             const target = micRouteTarget();
             if (!target)
                 return;
+            // the recorder is checked while the route runs, not only when it
+            // starts: the voice-channel route leaves it on the AudioClip source,
+            // and a microphone clip written while nothing records from it is a
+            // track this device plays and the room never hears
+            if (now >= (micRoute.checkAt || 0)) {
+                micRoute.checkAt = now + 1000;
+                if (!micRouteTakeRecorder())
+                    console.log("[soundboard] mic route: the recorder is not on the microphone");
+            }
             if (now < micRoute.nextAt)
                 return;
             try {
@@ -11504,6 +11524,71 @@ Il2Cpp.perform(() => {
                 catch (_) { }
             return off;
         }
+        // A member of the Recorder's source enum, read off the runtime enum the
+        // setter takes. The value is what the game itself would pass, so a build
+        // that numbers it differently still works.
+        function recorderSourceMember(rec, name, fallback) {
+            try {
+                const v = rec.method("set_SourceType", 1).parameters[0].type.class.field(name).value;
+                if (typeof v === "number")
+                    return v;
+            }
+            catch (_) { }
+            try {
+                const cur = rec.method("get_SourceType").invoke();
+                const v = cur.class.field(name).value;
+                if (typeof v === "number")
+                    return v;
+            }
+            catch (_) { }
+            return fallback;
+        }
+        // The microphone route only reaches the room if the recorder is actually
+        // reading the microphone. A track leaves it on the AudioClip source, and
+        // the samples written into the microphone clip then go nowhere at all -
+        // this device plays the file fine and nobody else hears a thing.
+        function micRouteTakeRecorder() {
+            const rec = soundboardRecorder();
+            if (!rec)
+                return false;
+            const mic = recorderSourceMember(rec, "Microphone", 0);
+            let cur = null;
+            try {
+                cur = rec.method("get_SourceType").invoke();
+            }
+            catch (_) { }
+            if (cur === null || typeof cur !== "number" || cur !== mic) {
+                try {
+                    rec.method("set_SourceType").invoke(mic);
+                }
+                catch (e) {
+                    console.log("[soundboard] mic route: recorder source: " + e);
+                    return false;
+                }
+                try {
+                    rec.method("RestartRecording", 1).invoke(true);
+                }
+                catch (_) { }
+                console.log("[soundboard] mic route: recorder put back on the microphone");
+            }
+            // voice can be off in the game's own settings, and transmit off is a
+            // microphone nobody in the room hears whatever is written into it.
+            // It is switched on for the track and put back as it was at the end.
+            if (soundboard.transmitOrig === undefined) {
+                try {
+                    soundboard.transmitOrig = !!rec.method("get_TransmitEnabled").invoke();
+                }
+                catch (_) {
+                    soundboard.transmitOrig = null;
+                }
+            }
+            if (soundboard.transmitOrig !== true)
+                try {
+                    rec.method("set_TransmitEnabled").invoke(true);
+                }
+                catch (_) { }
+            return true;
+        }
         // Server sided: the clip goes into the Photon Voice recorder, so the
         // server relays it to everyone. The enum member is read off the runtime
         // enum rather than guessed, so a build that numbers it differently works.
@@ -11578,6 +11663,9 @@ Il2Cpp.perform(() => {
                         send = voice;
                 }
                 rec.method("set_AudioClip").invoke(send);
+                // the recorder is put back on the microphone by the route that
+                // needs it (micRouteTakeRecorder); on the voice-channel route it
+                // stays on the clip, which is what makes the server relay it
                 // Photon Voice drops the frames it does not judge to be speech, and a
                 // music track is mostly not speech: that is heard as a track that fades
                 // in and out and never gets loud. Detection is switched off for the

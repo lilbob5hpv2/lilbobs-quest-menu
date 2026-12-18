@@ -1,3 +1,32 @@
+**v1.11.64 - the microphone route was writing into a clip nothing recorded from.**
+The route works by filling the game's microphone clip with the track, so the
+game's own recorder picks it up and Photon Voice sends it. But the recorder is
+left on the **AudioClip** source by the voice-channel route - and a recorder on
+`AudioClip` is not reading the microphone, so every sample written into that
+clip went nowhere. This device played the file from its own AudioSource and the
+room heard silence. That is the whole complaint.
+
+1. **The route now puts the recorder back on the microphone** before it starts
+   writing, using the enum member read off the runtime enum (`Microphone`), and
+   restarts the recording so the switch takes. If the switch fails the route
+   says so and hands the track to the voice channel instead of writing into a
+   clip nobody reads.
+2. **And it is re-checked once a second while the route runs**, because the
+   voice-channel route can leave the recorder on the clip again mid-track.
+3. **Transmission is switched on for the route too.** A recorder with transmit
+   off is a microphone nobody hears, whatever is written into it; it is put back
+   as it was found when the track ends.
+4. The voice-channel route no longer leaves the recorder's source changed
+   behind it - it says so in the code, and the microphone route owns that
+   switch now.
+
+If the room still hears nothing after this, the log line
+`[soundboard] mic route: recorder put back on the microphone` says the switch
+happened, and `[soundboard] recorder: source N, ... transmit true` says what the
+recorder was doing. Those two lines together decide whether the failure is the
+source, the transmit flag, or the game's own voice setting.
+
+
 **v1.11.63 - the sound that played to the room forever, and never here.** When
 the microphone route's write failed, the fallback handed the track to the
 voice channel **but left the failing route on** - so it failed and fell back
