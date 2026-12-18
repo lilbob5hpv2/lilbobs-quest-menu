@@ -1,3 +1,35 @@
+**v1.11.65 - the sound stopped at sixty seconds because the handover killed
+itself.** A long sound plays as a chain of sixty-second windows, and every
+handover called `soundMp3Start`, which did this, in this order:
+
+```js
+soundMp3Release();      // releases the decoder
+... create the new MediaCodec, retain it into soundMp3St.dec ...
+soundJobCancel();       // -> soundMp3Release() -> releases the NEW decoder
+```
+
+So the new decoder was created and then immediately released. The pump found
+`soundMp3St.dec` null, answered "done" with no audio, and the job threw *"the
+OS decoder returned no audio"*. The first window played, the handover at sixty
+seconds died, and the track ended there. That is "sounds stop after about a
+minute", exactly.
+
+Two fixes:
+
+1. **The old job is cancelled first, before the new decoder exists.**
+   `soundJobCancel(true)` runs at the top of `soundMp3Start`, so nothing can
+   release the decoder that was just made.
+2. **A handover no longer releases the track that is still playing.**
+   `soundJobCancel` gained `keepPlaying`: a window handover clears the job but
+   leaves the playing clip, the voice clip and the microphone samples alone.
+   Before, the handover released and destroyed the clip that was in your ears
+   and the samples the microphone route was writing - so even a handover that
+   worked would have cut the sound.
+3. **A handover that fails says so**: `chain: part N would not start - track
+   ends here`, plus a notification with the second it stopped at, instead of a
+   long sound going quiet with nothing on screen.
+
+
 **v1.11.64 - the microphone route was writing into a clip nothing recorded from.**
 The route works by filling the game's microphone clip with the track, so the
 game's own recorder picks it up and Photon Voice sends it. But the recorder is

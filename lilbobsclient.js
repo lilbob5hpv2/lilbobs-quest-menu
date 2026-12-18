@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.64";
+const CLIENT_VERSION = "1.11.65";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9973,10 +9973,17 @@ Il2Cpp.perform(() => {
         // A job that is stopped or replaced lets go of everything it was holding:
         // the clip goes back, since nothing plays it, and the samples it was being
         // filled from are unpinned.
-        function soundJobCancel() {
+        function soundJobCancel(keepPlaying) {
             const clip = soundJob.clip;
             soundMp3Release();
             soundJobClear();
+            // A handover to the next window of a long sound is not a stop: the
+            // clip that is playing, the voice clip and the microphone samples
+            // belong to the track that is still going, and releasing them here
+            // ended the sound at the first window boundary - a track that stops
+            // after a minute.
+            if (keepPlaying)
+                return;
             soundboardRelease();
             soundJobDrop(clip);
             soundPrepared = null;
@@ -10112,7 +10119,14 @@ Il2Cpp.perform(() => {
         function soundMp3Start(path, name, local, winStartUs, winEndUs) {
             if (!path || !Java.available)
                 return false;
-            soundMp3Release();
+            // The old job goes FIRST, and the track that is still playing is
+            // kept: soundJobCancel releases the OS decoder, so calling it after
+            // the new decoder was created released the new one as well -
+            // soundMp3St.dec came back null, the pump answered "done" with no
+            // audio, and the job threw "the OS decoder returned no audio". A
+            // long sound's first window played and the handover at sixty
+            // seconds died, which is a track that stops after a minute.
+            soundJobCancel(true);
             let ok = false, why = "", totalUs = 0;
             Java.perform(() => {
                 try {
@@ -10167,7 +10181,6 @@ Il2Cpp.perform(() => {
                 console.log("[soundboard] os decode: " + (why || "no decoder for this file"));
                 return false;
             }
-            soundJobCancel();
             const job = soundJob;
             job.phase = "mp3";
             job.local = !!local;
@@ -11940,6 +11953,10 @@ Il2Cpp.perform(() => {
             const started = soundMp3Start(soundChain.path, soundChain.name, soundChain.local, startUs, endUs);
             if (!started) {
                 soundChain.on = false;
+                // a handover that fails ends the track there: say so instead of
+                // letting a long sound go quiet with nothing on screen
+                console.log("[soundboard] chain: part " + soundChain.seq + " would not start - track ends here");
+                sendNotification("Sound stopped at " + Math.round(startUs / 1000000) + "s - see log", false, 8);
                 return false;
             }
             return true;
