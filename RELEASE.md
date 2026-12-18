@@ -1,3 +1,21 @@
+**v1.11.67 - the random crash is a clip destroyed under a reader.** v1.11.66
+freed a finished window by destroying its clip immediately, on the frame the
+window ended. Two things are wrong with that at a window boundary:
+
+1. **Photon Voice reads the clip on its own thread.** Destroying it in the same
+   frame the handover happens is a native use-after-free in the encoder - no
+   JavaScript exception, nothing catchable, just a crash at a moment that looks
+   random. That is what "randomly crash" is.
+2. **The local monitor was stopped and detached** as part of freeing the window,
+   which is also wrong at a boundary: the next window is what should be playing.
+
+The fix is a deferred free. At a window boundary the finished window's clips are
+**parked**, not destroyed: they are unpinned and destroyed three seconds later
+from the frame loop, when nothing can still be reading them. A stop, a new track
+and a failed load still free everything immediately - the reader is gone by
+then. At most two windows of memory exist at any moment.
+
+
 **v1.11.66 - the crash a minute and a half in was pinned memory, one window at
 a time.** v1.11.65 fixed the handover dying, but it did it by *keeping* the
 previous window alive. Two things piled up from that:

@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.66";
+const CLIENT_VERSION = "1.11.67";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9941,7 +9941,36 @@ Il2Cpp.perform(() => {
         // update, which is what killed the app on the third sound in a row.
         // Before this, a played track's clip was unpinned and left on the
         // source, so the collector was free to take it while it was playing.
-        function soundboardRelease() {
+        // A clip is not destroyed the moment its window ends: Photon Voice
+        // streams that clip on its own thread, and destroying it under a reader
+        // is a native crash with nothing catchable - which is a crash at a
+        // random moment during a long sound, not at a fixed point. The window
+        // that has ended is parked here and destroyed a few seconds later, once
+        // nothing can still be reading it. Two windows of memory at most.
+        const soundGrave = [];
+        const SOUND_GRAVE_MS = 3000;
+        function soundGraveBury(clip) {
+            if (!clip)
+                return;
+            soundGrave.push({ clip, at: Date.now() + SOUND_GRAVE_MS });
+        }
+        function soundGraveFlush() {
+            if (!soundGrave.length)
+                return;
+            const now = Date.now();
+            for (let i = soundGrave.length - 1; i >= 0; i--) {
+                const g = soundGrave[i];
+                if (now < g.at)
+                    continue;
+                soundGrave.splice(i, 1);
+                try {
+                    unhold(g.clip);
+                    soundJobDrop(g.clip);
+                }
+                catch (_) { }
+            }
+        }
+        function soundboardRelease(deferClips) {
             const track = soundboard.trackClip;
             const voice = soundboard.voiceClip;
             soundboard.trackClip = null;
@@ -9956,6 +9985,18 @@ Il2Cpp.perform(() => {
             micRoute.samples = null;
             micRoute.mono = null;
             micRoute.pos = 0;
+            if (deferClips) {
+                // A window boundary is not a stop: the local source and the
+                // recorder are left exactly as they are, and the next window's
+                // clip simply replaces what they hold. Clearing them here stopped
+                // the monitor and detached a clip Photon Voice can be reading on
+                // its own thread, which is the random crash during a long sound.
+                for (const c of [track, voice]) {
+                    if (c)
+                        soundGraveBury(c);
+                }
+                return;
+            }
             try {
                 if (liveUnity(soundboard.audio)) {
                     soundboard.audio.method("Stop", 0).invoke();
@@ -9983,12 +10024,19 @@ Il2Cpp.perform(() => {
         // handover happens when the window has ended, so nothing of the old one is
         // still playing, and holding it would pin a window's worth of samples per
         // minute for the length of the sound.
-        function soundJobCancel() {
+        //
+        // handedOver: this is a window boundary, not a stop. The ended window's
+        // clips are parked rather than destroyed here, because Photon Voice can
+        // still be reading one on its own thread and destroying it there is a
+        // native crash - a crash at a random moment, which is what a long sound
+        // does now.
+        function soundJobCancel(handedOver) {
             const clip = soundJob.clip;
             soundMp3Release();
             soundJobClear();
-            soundboardRelease();
-            soundJobDrop(clip);
+            soundboardRelease(!!handedOver);
+            if (!handedOver)
+                soundJobDrop(clip);
             soundPrepared = null;
         }
         // Start decoding a wav into its own clip, one block per frame. A file
@@ -10108,23 +10156,24 @@ Il2Cpp.perform(() => {
                             m.ex.release();
                     }
                     catch (_) { }
-                    // and the JS handles are let go. Java.retain pins a Java
-                    // object for the whole life of the script unless it is
-                    // unretained, and every window of a long sound retained a
-                    // fresh decoder and extractor: a twenty minute sound pinned
-                    // forty of them, and the pinned references are memory the
-                    // collector can never take back - which is a crash a minute
-                    // or two in, once a few windows have gone by.
-                    try {
-                        if (m.dec)
-                            Java.unretain(m.dec);
+                    // and the JS handles are let go, where this bridge has the
+                    // call: Java.retain pins a Java object for the life of the
+                    // script unless it is unretained, and every window of a long
+                    // sound retained a fresh decoder and extractor. Guarded by a
+                    // type check - a build of the bridge without it would throw
+                    // here, and there is nothing to fall back on.
+                    if (typeof Java.unretain === "function") {
+                        try {
+                            if (m.dec)
+                                Java.unretain(m.dec);
+                        }
+                        catch (_) { }
+                        try {
+                            if (m.ex)
+                                Java.unretain(m.ex);
+                        }
+                        catch (_) { }
                     }
-                    catch (_) { }
-                    try {
-                        if (m.ex)
-                            Java.unretain(m.ex);
-                    }
-                    catch (_) { }
                 });
             }
             catch (_) { }
@@ -10153,7 +10202,7 @@ Il2Cpp.perform(() => {
             // one was never let go, so a long sound pinned thirty megabytes a
             // minute until the app was killed, which is the crash after a minute
             // and a half.
-            soundJobCancel();
+            soundJobCancel(true);
             let ok = false, why = "", totalUs = 0;
             Java.perform(() => {
                 try {
@@ -10904,6 +10953,12 @@ Il2Cpp.perform(() => {
         // The request finishes on Unity's side, so this runs every frame until
         // it is done rather than blocking.
         function soundboardPoll() {
+            // windows whose sound has ended are destroyed here, a few seconds
+            // after they stopped, not while anything can still read them
+            try {
+                soundGraveFlush();
+            }
+            catch (_) { }
             if (soundJob.phase)
                 try {
                     soundJobRun();
