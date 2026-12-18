@@ -1,3 +1,34 @@
+**v1.11.66 - the crash a minute and a half in was pinned memory, one window at
+a time.** v1.11.65 fixed the handover dying, but it did it by *keeping* the
+previous window alive. Two things piled up from that:
+
+1. **Every window pinned its own clip.** `soundboard.track` holds the window's
+   clip with `holdObj` (a Frida `ref()`), and a handover left the old one
+   pinned and never let it go. A sixty-second stereo window is about thirty
+   megabytes, so a long sound pinned roughly thirty megabytes a minute with
+   nothing able to reclaim it - the app is killed for memory a minute or two
+   in. That is the crash.
+2. **Every window retained its own MediaCodec and MediaExtractor.** They were
+   stopped and released (correct) but the `Java.retain` pins were never
+   unretained, so forty of them accumulated over a twenty-minute sound.
+
+Fixed by going back to releasing the finished window - which is safe, because a
+handover happens when the window has **ended**, so nothing of it is still
+playing - plus the pieces that were missing:
+
+- `soundJobCancel()` releases the whole track at the start of a new window:
+  clip unpinned and destroyed, voice clip let go, and the microphone route's
+  resampled samples dropped. Those samples are a second thirty-megabyte copy
+  per window and were never released on a handover either.
+- `soundboardRelease()` clears `micRoute.samples` / `micRoute.mono` itself, so
+  the biggest allocation of a window cannot outlive it.
+- `soundMp3Release()` **unretains** the decoder and the extractor after
+  releasing them, so the Java handles do not accumulate across windows.
+
+So a long sound now holds one window's memory at a time, which is what the
+chain was built for in the first place.
+
+
 **v1.11.65 - the sound stopped at sixty seconds because the handover killed
 itself.** A long sound plays as a chain of sixty-second windows, and every
 handover called `soundMp3Start`, which did this, in this order:
