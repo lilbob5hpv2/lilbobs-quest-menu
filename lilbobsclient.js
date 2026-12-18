@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.67";
+const CLIENT_VERSION = "1.11.68";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -9958,10 +9958,53 @@ Il2Cpp.perform(() => {
             if (!soundGrave.length)
                 return;
             const now = Date.now();
+            // A parked clip is only destroyed once NOTHING holds it. The recorder
+            // keeps the voice clip it was handed until the next window's arrives,
+            // and the local source keeps the track clip until it is replaced - so
+            // a handover that took longer than the park's delay would have
+            // destroyed a clip still on one of them, which is the same native
+            // crash the park was added to stop. Held ones wait another second.
+            let audioClip = null, recClip = null;
+            try {
+                if (liveUnity(soundboard.audio))
+                    audioClip = soundboard.audio.method("get_clip").invoke();
+            }
+            catch (_) { }
+            try {
+                const rec = soundboard.recorder;
+                if (liveUnity(rec))
+                    recClip = rec.method("get_AudioClip").invoke();
+            }
+            catch (_) { }
+            const held = (clip, by) => {
+                try {
+                    return !!(by && !by.isNull() && by.handle && clip.handle && by.handle.equals(clip.handle));
+                }
+                catch (_) {
+                    return false;
+                }
+            };
             for (let i = soundGrave.length - 1; i >= 0; i--) {
                 const g = soundGrave[i];
                 if (now < g.at)
                     continue;
+                if (held(g.clip, audioClip) || held(g.clip, recClip)) {
+                    // still on a source or the recorder: not yet
+                    g.at = now + 1000;
+                    if (g.waits === undefined)
+                        g.waits = 0;
+                    // a clip that is still held after half a minute is a stale
+                    // reference, not a live read: let it go then rather than
+                    // leaking a whole window for the life of the session
+                    if (++g.waits > 30) {
+                        soundGrave.splice(i, 1);
+                        try {
+                            unhold(g.clip);
+                        }
+                        catch (_) { }
+                    }
+                    continue;
+                }
                 soundGrave.splice(i, 1);
                 try {
                     unhold(g.clip);

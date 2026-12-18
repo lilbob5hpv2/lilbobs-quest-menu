@@ -1,3 +1,22 @@
+**v1.11.68 - the park was on a timer, and a timer is not proof.** Double-checking
+v1.11.67 found the park's own hole: it destroyed a parked clip three seconds
+after the window boundary, and three seconds is a guess. The recorder keeps the
+voice clip it was handed until the **next window's clip arrives**, and the local
+source keeps the track clip until it is replaced - so a handover that took longer
+than three seconds (a slow decode, a seek landing badly, a frame hitch) would
+have destroyed a clip still attached to one of them. That is the same native
+crash the park exists to prevent, just with a longer fuse.
+
+The flush now checks first: a parked clip that is still the local source's clip,
+or still the recorder's clip, is **held and re-checked a second later** instead
+of destroyed. Only a clip nothing points at is freed. And a clip still held
+after half a minute is let go unpinned rather than destroyed, so a stale
+reference cannot leak a whole window for the rest of the session.
+
+Every other number in that path is read, not assumed: the clips come from
+`get_clip` and `get_AudioClip` on the objects that own them.
+
+
 **v1.11.67 - the random crash is a clip destroyed under a reader.** v1.11.66
 freed a finished window by destroying its clip immediately, on the frame the
 window ended. Two things are wrong with that at a window boundary:
