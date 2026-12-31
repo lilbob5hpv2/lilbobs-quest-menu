@@ -1,3 +1,39 @@
+**v1.11.70 - Bots: what Photon allows from inside this script, and what it does not.**
+
+Server-sided photon bots cannot be made from a Frida script in the game's own
+process, and this is the whole reason:
+
+- Photon's room player list lives on the server. A client cannot add an actor
+  to it: `PhotonNetwork.RaiseEvent` is stamped with the sender's own actor
+  number by the server, and the join/leave events (255/254) are the server's.
+- Gorilla Tag's own rig serializer drops a rig that is not owned by a player in
+  the room: `VRRigSerializer.OnSpawnSetupCheck` asks
+  `NetworkSystem.GetPlayer(senderID)`, and `NetworkSystemPUN.GetPlayer` answers
+  null when that actor is not in `PhotonNetwork.CurrentRoom.Players`.
+- A second connection on the same account is refused: Photon keys a player by
+  its user id (and the game's Photon auth - PlayFab ticket + single-use
+  Mothership nonce - is account-bound anyway).
+
+Every working "photon bot" engine is a separate program fronting one Steam
+account per bot (Steam -> Mothership -> PlayFab -> Photon), then joins the room
+and sends PUN Instantiate (event 202) for the "Player Network Controller"
+prefab plus rig serialization. That is not something one connection can do.
+
+So what this build adds is a **local bot** (with a real gorilla rig, not a
+placeholder):
+
+- **Spawn Bot** (Fun): copies your own rig - current pose frozen - and places
+  it 1.2 m in front of you. The copy's PhotonViews are destroyed (the same view
+  ids as your rig would otherwise be registered twice) and every script on it
+  is switched off (it has no network player behind it to read).
+- **Bots Follow**: the bots walk behind you (1.2 m apart) as you move.
+- **Clear Bots**: removes every bot.
+- **Bots Info**: how many bots exist, and what they are.
+
+Local only: you see the bits, the room does not. The log line is
+`[Lilbobs] bot: spawned (local only), N bot(s), at x, y, z`.
+
+
 **v1.11.69 - the check that guarded the destroy could itself fail open.**
 Double-checking v1.11.68 found the last place a clip can still be freed while
 something points at it: the guard asks the local source for `get_clip` and the

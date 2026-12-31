@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.69";
+const CLIENT_VERSION = "1.11.70";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -5653,6 +5653,180 @@ Il2Cpp.perform(() => {
                 this.enabled = config.enabled ?? false;
             }
         }
+        // ---- Bots ----------------------------------------------------------
+        // A bot the whole room sees would have to be a second authenticated
+        // Photon player. Photon keeps the room's player list on the server and a
+        // client cannot add an actor to it: the game's own rig serializer drops a
+        // rig whose sender is not in that list (VRRigSerializer.OnSpawnSetupCheck
+        // asks NetworkSystem.GetPlayer, which answers null for an actor that is
+        // not in the room), and a second connection on the same account is
+        // refused because Photon keys a player by its user id. The working bot
+        // engines are a separate program with a Steam account per bot for that
+        // reason. This client has one account and one connection, so what is
+        // here is a local bot: a copy of your own gorilla that only you draw.
+        const botState = { list: [], follow: false, frame: -1 };
+
+        function botClone() {
+            let rigGo = null;
+            let rigWasActive = false;
+            try {
+                if (!LocalRig || LocalRig.handle.isNull())
+                    return null;
+                rigGo = getTransform(LocalRig).method("get_gameObject").invoke();
+                if (!rigGo || rigGo.isNull())
+                    return null;
+                // the source is switched off for the copy. An active rig's copy
+                // wakes up holding the same PhotonView ids as the original, and
+                // PUN registers a view the moment it wakes - two views on one id
+                // is the game's own lookup broken. Off, nothing wakes until the
+                // ids have been taken off it.
+                try {
+                    rigWasActive = !!rigGo.method("get_activeSelf").invoke();
+                }
+                catch (_) { }
+                if (rigWasActive)
+                    rigGo.method("SetActive").invoke(false);
+                let copy = null;
+                try {
+                    copy = boundGeneric(Object, "Instantiate", 1, GameObject).invoke(rigGo);
+                }
+                catch (e) {
+                    errOnce("bot clone generic", e);
+                }
+                if (!copy || copy.isNull()) {
+                    try {
+                        copy = Object.method("Instantiate", 1).invoke(rigGo);
+                    }
+                    catch (e) {
+                        errOnce("bot clone", e);
+                    }
+                }
+                if (!copy || copy.isNull())
+                    return null;
+                try {
+                    if (PhotonView) {
+                        const views = boundGeneric(copy, "GetComponentsInChildren", 1, PhotonView).invoke(true);
+                        for (let i = 0; i < views.length; i++) {
+                            const v = views.get(i);
+                            if (v && !v.isNull())
+                                Destroy(v);
+                        }
+                    }
+                }
+                catch (e) {
+                    errOnce("bot views", e);
+                }
+                // every script on the copy is switched off: it is a statue of
+                // the pose it was copied in. Left running, VRRig reads the
+                // network player behind the rig - and a copy has none.
+                try {
+                    const mbClass = findClassAnywhere("UnityEngine.MonoBehaviour") || findClassEndingWith("MonoBehaviour");
+                    if (mbClass) {
+                        const scripts = boundGeneric(copy, "GetComponentsInChildren", 1, mbClass).invoke(true);
+                        for (let i = 0; i < scripts.length; i++) {
+                            const s = scripts.get(i);
+                            if (s && !s.isNull())
+                                s.method("set_enabled").invoke(false);
+                        }
+                    }
+                }
+                catch (e) {
+                    errOnce("bot scripts", e);
+                }
+                copy.method("SetActive").invoke(true);
+                return copy;
+            }
+            catch (e) {
+                errOnce("bot clone", e);
+                return null;
+            }
+            finally {
+                if (rigGo && rigWasActive) {
+                    try {
+                        rigGo.method("SetActive").invoke(true);
+                    }
+                    catch (_) { }
+                }
+            }
+        }
+
+        function botSpawn() {
+            try {
+                if (!LocalRig || !liveUnity(LocalRig))
+                    return null;
+                const me = posOf(LocalRig);
+                const fwd = getTransform(LocalRig).method("get_forward").invoke();
+                const fx = Number(fwd.field("x").value), fz = Number(fwd.field("z").value);
+                const len = Math.hypot(fx, fz) || 1;
+                const at = [
+                    Number(me.field("x").value) + (fx / len) * 1.2,
+                    Number(me.field("y").value),
+                    Number(me.field("z").value) + (fz / len) * 1.2,
+                ];
+                const b = botClone();
+                if (!b)
+                    return null;
+                getTransform(b).method("set_position").invoke(at);
+                botState.list.push(b);
+                console.log("[Lilbobs] bot: spawned (local only), " + botState.list.length + " bot(s), at " +
+                    at.map((n) => n.toFixed(1)).join(", "));
+                return b;
+            }
+            catch (e) {
+                errOnce("bot spawn", e);
+                return null;
+            }
+        }
+
+        function botClear() {
+            for (let i = 0; i < botState.list.length; i++) {
+                try {
+                    const b = botState.list[i];
+                    if (b && !b.isNull())
+                        Destroy(b);
+                }
+                catch (_) { }
+            }
+            botState.list.length = 0;
+        }
+
+        function botsTick() {
+            if (botState.frame === frameCount)
+                return;
+            botState.frame = frameCount;
+            if (!botState.list.length)
+                return;
+            // a scene change takes the copies with it: drop the handles that
+            // point at nothing now
+            for (let i = botState.list.length - 1; i >= 0; i--) {
+                if (!liveUnity(botState.list[i]))
+                    botState.list.splice(i, 1);
+            }
+            if (!botState.follow || !botState.list.length)
+                return;
+            if (!LocalRig || !liveUnity(LocalRig))
+                return;
+            try {
+                const me = posOf(LocalRig);
+                const fwd = getTransform(LocalRig).method("get_forward").invoke();
+                const fx = Number(fwd.field("x").value), fz = Number(fwd.field("z").value);
+                const len = Math.hypot(fx, fz) || 1;
+                for (let i = 0; i < botState.list.length; i++) {
+                    const b = botState.list[i];
+                    if (!b || b.isNull())
+                        continue;
+                    const back = 1.2 * (i + 1);
+                    getTransform(b).method("set_position").invoke([
+                        Number(me.field("x").value) - (fx / len) * back,
+                        Number(me.field("y").value),
+                        Number(me.field("z").value) - (fz / len) * back,
+                    ]);
+                }
+            }
+            catch (e) {
+                errOnce("bots follow", e);
+            }
+        }
         let currentCategory = 0;
         let currentPage = 0;
         // ---- mods ---------------------------------------------------------
@@ -6439,6 +6613,43 @@ Il2Cpp.perform(() => {
                         GorillaTagger.method("StartVibration").invoke(false, 0.3, 0.04);
                         GorillaTagger.method("StartVibration").invoke(true, 0.3, 0.04);
                     }
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Spawn Bot",
+                isTogglable: false,
+                toolTip: "Drops a copy of your gorilla in front of you. Local only - you see it, the room does not.",
+                method: () => {
+                    const b = botSpawn();
+                    sendNotification(b ? "Bot spawned (local only)" : "Bot failed - see the log", false, 2);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Bots Follow",
+                isTogglable: true,
+                toolTip: "The bots walk behind you as you move. Local only.",
+                enableMethod: () => { botState.follow = true; },
+                disableMethod: () => { botState.follow = false; },
+                method: () => { },
+            }),
+            new ButtonInfo({
+                buttonText: "Clear Bots",
+                isTogglable: false,
+                toolTip: "Removes every bot you spawned.",
+                method: () => {
+                    const n = botState.list.length;
+                    botClear();
+                    sendNotification("Cleared " + n + " bot(s)", false, 2);
+                },
+            }),
+            new ButtonInfo({
+                buttonText: "Bots Info",
+                isTogglable: false,
+                toolTip: "Says how many bots exist. Photon bots the room sees need their own account, so these are local.",
+                method: () => {
+                    console.log("[Lilbobs] bots: " + botState.list.length + " local, follow " + botState.follow +
+                        ", in room " + inRoom());
+                    sendNotification(botState.list.length + " local bot(s)", false, 2);
                 },
             }),
         ];
@@ -12764,6 +12975,13 @@ Il2Cpp.perform(() => {
             }
             catch (e) {
                 errOnce("snowball unstick", e);
+            }
+            globalThis.__step = "bots";
+            try {
+                botsTick();
+            }
+            catch (e) {
+                errOnce("bots", e);
             }
             globalThis.__step = "tag look";
             try {
