@@ -1,0 +1,64 @@
+name: quest emulator
+
+# A Quest 3S is an Android device (Horizon OS is Android underneath), so this
+# boots an Android emulator on a GitHub runner, roots it with adb (the
+# google_apis image is userdebug), starts frida-server as root, installs the
+# game APK you point it at, attaches the menu and pulls the menu's own log file
+# back as an artifact. The emulator has no VR runtime, so the game may not boot
+# all the way - the logcat and frida.out say where it stopped.
+#
+# Manual only (workflow_dispatch): it costs 10-15 runner minutes and needs an
+# APK URL you own.
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "Direct link to your Gorilla Tag APK (arm64). Empty = emulator, root and frida only."
+        required: false
+        default: ""
+  # the workflow proves itself once: a push that touches it boots the emulator,
+  # roots it and starts frida-server, with no APK
+  push:
+    paths:
+      - ".github/workflows/quest-emulator.yml"
+      - ".github/scripts/quest-emulator.sh"
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # KVM: the emulator is unusable without it on a runner
+      - name: Turn on KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # API 30 x86_64 google_apis: userdebug (so adb root works) and carries the
+      # ARM-to-x86 translation an arm64-only game APK needs
+      - name: Boot the emulator and run the menu
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash .github/scripts/quest-emulator.sh
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-emulator-logs
+          path: |
+            artifacts/
+            frida.out
+            bridge.js
+          if-no-files-found: warn
