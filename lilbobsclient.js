@@ -65,7 +65,7 @@
 //
 // The release workflow reads this one line to name the tag and the release, so a
 // build can only ship under the number it says it is.
-const CLIENT_VERSION = "1.11.70";
+const CLIENT_VERSION = "1.11.71";
 // ---- on-device logs -----------------------------------------------------------// Every console line is also written to a file in the game's own files folder,
 // and a native crash writes a report there, so a run can be read off the
 // headset without a computer. Each launch starts both files fresh.
@@ -5654,17 +5654,61 @@ Il2Cpp.perform(() => {
             }
         }
         // ---- Bots ----------------------------------------------------------
-        // A bot the whole room sees would have to be a second authenticated
-        // Photon player. Photon keeps the room's player list on the server and a
-        // client cannot add an actor to it: the game's own rig serializer drops a
-        // rig whose sender is not in that list (VRRigSerializer.OnSpawnSetupCheck
-        // asks NetworkSystem.GetPlayer, which answers null for an actor that is
-        // not in the room), and a second connection on the same account is
-        // refused because Photon keys a player by its user id. The working bot
-        // engines are a separate program with a Steam account per bot for that
-        // reason. This client has one account and one connection, so what is
-        // here is a local bot: a copy of your own gorilla that only you draw.
+        // Two kinds, and only one of them is something the room receives.
+        //
+        // Server bots: the game spawns a player's rig in the room with one call
+        // - VRRigCache.InstantiateNetworkObject does
+        // `NetworkSystem.Instance.NetInstantiate(prefab, pos, rot, false, 0,
+        // {r, g, b})` where prefab is the PhotonPrefabPool entry named
+        // "Player Network Controller" and the three floats are the rig colour.
+        // PhotonNetwork.Instantiate with that same name goes through the same
+        // prefab pool and sends the same instantiate event to the room, so
+        // every other client builds the rig object too. That is the one
+        // server-sided spawn a single client has.
+        //
+        // Local bots: a copy of your own gorilla that only you draw, for when
+        // there is no room to send anything to.
         const botState = { list: [], follow: false, frame: -1 };
+        const botServerList = [];
+
+        function botServerSpawn(at) {
+            try {
+                if (!inRoom())
+                    return null;
+                if (!PhotonNetwork)
+                    return null;
+                let inst = null;
+                try {
+                    inst = PhotonNetwork.tryMethod("Instantiate", 5);
+                }
+                catch (_) { }
+                if (!inst) {
+                    errOnce("bot server", "no PhotonNetwork.Instantiate(string, Vector3, Quaternion, byte, object[]) in this build");
+                    return null;
+                }
+                let r = 0.4, g = 0.6, b = 1.0;
+                try {
+                    const c = LocalRig.field("playerColor").value;
+                    r = Number(c.field("r").value);
+                    g = Number(c.field("g").value);
+                    b = Number(c.field("b").value);
+                }
+                catch (_) { }
+                // the game's own instantiation data for a rig: three colour
+                // floats, boxed - VRRigSerializer reads them back as float[3]
+                const data = floatArray([r, g, b]);
+                const go = inst.invoke(Il2Cpp.string("Player Network Controller"), at, identityQuaternion, 0, data);
+                if (!go || go.isNull())
+                    return null;
+                botServerList.push(go);
+                console.log("[Lilbobs] bot: server instantiate sent (" + botServerList.length + " in the room)");
+                return go;
+            }
+            catch (e) {
+                errOnce("bot server", e);
+                return null;
+            }
+        }
 
         function botClone() {
             let rigGo = null;
@@ -5753,7 +5797,7 @@ Il2Cpp.perform(() => {
         function botSpawn() {
             try {
                 if (!LocalRig || !liveUnity(LocalRig))
-                    return null;
+                    return "";
                 const me = posOf(LocalRig);
                 const fwd = getTransform(LocalRig).method("get_forward").invoke();
                 const fx = Number(fwd.field("x").value), fz = Number(fwd.field("z").value);
@@ -5763,18 +5807,22 @@ Il2Cpp.perform(() => {
                     Number(me.field("y").value),
                     Number(me.field("z").value) + (fz / len) * 1.2,
                 ];
+                // in a room the game's own Photon instantiate goes out, and that
+                // event is what every other client receives
+                if (inRoom() && botServerSpawn(at))
+                    return "server";
                 const b = botClone();
                 if (!b)
-                    return null;
+                    return "";
                 getTransform(b).method("set_position").invoke(at);
                 botState.list.push(b);
                 console.log("[Lilbobs] bot: spawned (local only), " + botState.list.length + " bot(s), at " +
                     at.map((n) => n.toFixed(1)).join(", "));
-                return b;
+                return "local";
             }
             catch (e) {
                 errOnce("bot spawn", e);
-                return null;
+                return "";
             }
         }
 
@@ -5788,6 +5836,21 @@ Il2Cpp.perform(() => {
                 catch (_) { }
             }
             botState.list.length = 0;
+            for (let i = 0; i < botServerList.length; i++) {
+                try {
+                    const s = botServerList[i];
+                    if (!s || s.isNull())
+                        continue;
+                    try {
+                        PhotonNetwork.method("Destroy", 1).invoke(s);
+                    }
+                    catch (_) {
+                        Destroy(s);
+                    }
+                }
+                catch (_) { }
+            }
+            botServerList.length = 0;
         }
 
         function botsTick() {
@@ -6618,16 +6681,17 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Spawn Bot",
                 isTogglable: false,
-                toolTip: "Drops a copy of your gorilla in front of you. Local only - you see it, the room does not.",
+                toolTip: "Spawns a bot in front of you. In a room it is sent to the whole room with the game's own Photon instantiate ('Player Network Controller'); outside a room it is a copy only you see.",
                 method: () => {
                     const b = botSpawn();
-                    sendNotification(b ? "Bot spawned (local only)" : "Bot failed - see the log", false, 2);
+                    sendNotification(b === "server" ? "Bot spawned (server - sent to the room)"
+                        : b === "local" ? "Bot spawned (local - not in a room)" : "Bot failed - see the log", false, 2);
                 },
             }),
             new ButtonInfo({
                 buttonText: "Bots Follow",
                 isTogglable: true,
-                toolTip: "The bots walk behind you as you move. Local only.",
+                toolTip: "The local bots walk behind you as you move. Local only - a server bot is driven by the game's own rig serializer.",
                 enableMethod: () => { botState.follow = true; },
                 disableMethod: () => { botState.follow = false; },
                 method: () => { },
@@ -6635,9 +6699,9 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Clear Bots",
                 isTogglable: false,
-                toolTip: "Removes every bot you spawned.",
+                toolTip: "Removes every bot you spawned, local and server alike.",
                 method: () => {
-                    const n = botState.list.length;
+                    const n = botState.list.length + botServerList.length;
                     botClear();
                     sendNotification("Cleared " + n + " bot(s)", false, 2);
                 },
@@ -6645,11 +6709,11 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Bots Info",
                 isTogglable: false,
-                toolTip: "Says how many bots exist. Photon bots the room sees need their own account, so these are local.",
+                toolTip: "Says how many bots exist and which kind: server bots were sent to the room with the game's own Photon instantiate, local ones only you see.",
                 method: () => {
-                    console.log("[Lilbobs] bots: " + botState.list.length + " local, follow " + botState.follow +
-                        ", in room " + inRoom());
-                    sendNotification(botState.list.length + " local bot(s)", false, 2);
+                    console.log("[Lilbobs] bots: " + botServerList.length + " server, " + botState.list.length +
+                        " local, follow " + botState.follow + ", in room " + inRoom());
+                    sendNotification(botServerList.length + " server, " + botState.list.length + " local bot(s)", false, 3);
                 },
             }),
         ];

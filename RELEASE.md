@@ -1,3 +1,33 @@
+**v1.11.71 - server bots are sent with the game's own Photon instantiate.**
+
+`Spawn Bot` in a room now sends the game's own networked spawn:
+
+```csharp
+// VRRigCache.InstantiateNetworkObject - the call GT makes for its own player
+NetworkSystem.Instance.NetInstantiate(prefab, pos, rot, false, 0, {r, g, b});
+// prefab = PhotonPrefabPool entry "Player Network Controller"
+```
+
+and from here that is `PhotonNetwork.Instantiate("Player Network Controller", pos,
+identityQuaternion, 0, floatArray([r, g, b]))` - the same prefab pool, the same
+instantiation data (three boxed colour floats, which `VRRigSerializer` reads as
+`instantiationData[0..2]`). That instantiate event is broadcast by Photon, so
+every other client builds the rig object too: it is the one server-sided spawn
+a single client has.
+
+Outside a room there is nothing to send to, so `Spawn Bot` keeps the local copy
+of your gorilla and says so in the notification. `Clear Bots` destroys server
+bots through `PhotonNetwork.Destroy` and local ones through `Object.Destroy`.
+`Bots Info` reports the two counts and whether you are in a room.
+
+What this cannot be - and the reason the local bot exists at all - is an extra
+*actor* in the room's player list: that list is held by Photon's server, so the
+instantiate is owned by your actor. GT binds one rig per player, so the room may
+render this as your own rig being re-bound by the new serializer rather than as
+a second gorilla; the log lines `[Lilbobs] bot: server instantiate sent` and any
+`bot server` error name what happened.
+
+
 **v1.11.70 - Bots: what Photon allows from inside this script, and what it does not.**
 
 Server-sided photon bots cannot be made from a Frida script in the game's own
